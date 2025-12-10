@@ -36,12 +36,7 @@ When working on Swift code, use StrictSwift for static analysis:
    to restore files from backup. Backups are created automatically before
    applying fixes.
 
-7. **Key rules to understand**:
-   - force_unwrap: Use `if let`, `guard let`, or nil coalescing instead
-   - data_race: Protect shared mutable state with actors or locks
-   - retain_cycle: Add `[weak self]` or `[unowned self]` in closures
-   - god_class: Split large classes into smaller, focused components
-   - circular_dependency: Use protocols or dependency injection
+7. **Key rules to understand**: See [copilot-rules-reference.md](copilot-rules-reference.md) for complete rule reference with all 73 rules, patterns, and fix examples
 
 8. **Dead code detection caveats**: The `dead-code` rule uses static analysis and
    may produce false positives, especially for:
@@ -100,3 +95,9 @@ When writing Swift code, follow these Rust-inspired safety patterns:
 - Repeated allocations in loops - preallocate collections
 - String concatenation in loops - use `joined()` or `StringBuilder`
 - Compiling regex in loops - compile once outside the loop
+
+---
+
+## Comprehensive Rule Reference
+
+StrictSwift includes **73 rules** across 8 categories. Below is a complete guide for AI agents.

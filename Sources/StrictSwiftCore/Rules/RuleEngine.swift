@@ -38,15 +38,17 @@ public actor RuleEngine: Sendable {
     /// Get category for a rule ID
     public static func ruleCategory(for ruleId: String) -> RuleCategory {
         switch ruleId {
-        case "force_unwrap", "force_try", "fatal_error", "mutable_static":
+        case "force_unwrap", "force_try", "fatal_error", "mutable_static", "unsafe-documentation", "dynamic-cast", "try-optional-usage", "force-cast", "unimplemented-code", "deprecated-api", "concealed-error":
             return .safety
         case "non_sendable_capture", "unstructured_task", "actor_isolation", "data_race",
-             "unowned_async", "mainactor_blocking":
+             "unowned_async", "mainactor_blocking", "critical-section-await", "task-detached", "main-thread-ui", "fire-and-forget-task", "actor-reentrancy-issue":
             return .concurrency
-        case "layered_dependencies", "circular_dependency", "god_class", "global_state":
+        case "layered_dependencies", "circular_dependency", "god_class", "global_state", "foundation-in-core":
             return .architecture
         case "print_in_production":
             return .safety
+        case "deterministic-code", "protocol-existential", "container-in-loop", "copy-on-write", "large-value-type":
+            return .performance
         case "complexity_analysis":
             return .complexity
         case "enhanced_layered_dependencies":
@@ -56,11 +58,11 @@ public actor RuleEngine: Sendable {
         case "architectural_health":
             return .architecture
         case "escaping_reference", "exclusive_access", "memory_leak", "retain_cycle",
-             "combine_retain_cycle", "notification_observer", "weak_delegate":
+             "combine_retain_cycle", "notification_observer", "weak_delegate", "unowned-capture", "weak-self-capture":
             return .memory
-        case "cyclomatic_complexity", "nesting_depth", "function_length":
+        case "cyclomatic_complexity", "nesting_depth", "function_length", "optional-chaining-depth":
             return .complexity
-        case "module_boundary", "import_direction", "file_length", "type_count":
+        case "module_boundary", "import_direction", "file_length", "type_count", "versioned-type":
             return .architecture
         case "repeated_allocation", "large_struct_copy", "arc_churn", "hot_path_validation":
             return .performance
@@ -256,7 +258,51 @@ extension RuleEngine {
         register(WeakDelegateRule())
         
         // Phase 6 Concurrency Rules (Community Feedback)
+        register(MainThreadUIRule())
+        register(TaskDetachedRule())
+        register(UnownedCaptureRule())
+        
+        // Phase 6 Error Handling Rules
+        register(TryOptionalUsageRule())
         register(UnownedAsyncRule())
         register(MainActorBlockingRule())
+        
+        // Phase 7 Universal Swift Rules
+        register(DeterministicCodeRule())
+        register(UnsafeDocumentationRule())
+        register(ProtocolExistentialRule())
+        
+        // Phase 2 Performance Optimization Rules
+        register(ContainerInLoopRule())
+        register(CopyOnWriteRule())
+        register(LargeValueTypeRule())
+        
+        // Phase 3 Architecture & Concurrency Rules
+        register(CriticalSectionAwaitRule())
+        register(VersionedTypeRule())
+        // Note: ModuleBoundaryRule already registered in Phase 3 Architecture Rules
+        
+        // Phase 4 Advanced Rules
+        register(TaskDetachedRule())
+        register(FoundationInCoreRule())
+        register(DynamicCastRule())
+        
+        // Phase 7 Quick Wins
+        register(ForceCastRule())
+        register(UnimplementedCodeRule())
+        
+        // Phase 8 High-Value Safety Rules
+        register(WeakSelfCaptureRule())
+        register(FireAndForgetTaskRule())
+        register(DeprecatedAPIRule())
+        
+        // Phase 9 Advanced Safety & Concurrency Rules
+        register(ConcealedErrorRule())
+        register(ActorReentrancyIssueRule())
+        register(OptionalChainingDepthRule())
+        
+        // Phase 10 SwiftUI Rules
+        register(StateObjectInitRule())
+        register(ViewBodyComplexityRule())
     }
 }

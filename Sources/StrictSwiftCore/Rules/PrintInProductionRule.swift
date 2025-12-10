@@ -16,7 +16,10 @@ public final class PrintInProductionRule: Rule {
         var violations: [Violation] = []
         let tree = sourceFile.tree
 
-        let visitor = PrintInProductionVisitor(sourceFile: sourceFile)
+        let visitor = PrintInProductionVisitor(
+            sourceFile: sourceFile,
+            annotationTracker: context.annotationTracker()
+        )
         visitor.walk(tree)
         violations = visitor.violations
 
@@ -40,13 +43,15 @@ public final class PrintInProductionRule: Rule {
 /// Syntax visitor that finds print(), dump(), debugPrint() statements
 private final class PrintInProductionVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
+    let annotationTracker: AnnotationScopeTracker
     var violations: [Violation] = []
     
     /// Debug output functions to detect
     private static let debugFunctions: Set<String> = ["print", "dump", "debugPrint"]
 
-    init(sourceFile: SourceFile) {
+    init(sourceFile: SourceFile, annotationTracker: AnnotationScopeTracker) {
         self.sourceFile = sourceFile
+        self.annotationTracker = annotationTracker
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -69,6 +74,11 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
         }
         
         let location = sourceFile.location(of: node)
+        
+        // Allow print() in @TestOnly annotated code
+        if annotationTracker.isInScope(annotation: .testOnly, file: sourceFile.url, line: location.line) {
+            return .visitChildren
+        }
         
         // Generate structured fixes
         let fixes = generateStructuredFixes(for: node, funcName: funcName)

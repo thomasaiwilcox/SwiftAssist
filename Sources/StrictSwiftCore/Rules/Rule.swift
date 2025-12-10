@@ -67,6 +67,11 @@ public final class AnalysisContext: @unchecked Sendable {
     /// Key is a set of type names (order-independent) representing the cycle
     private var _reportedCycles: Set<Set<String>> = []
     private let cycleLock = NSLock()
+    
+    /// Annotation scope tracker for custom annotations
+    /// Lazily built when first accessed
+    private var _annotationTracker: AnnotationScopeTracker?
+    private let annotationLock = NSLock()
 
     public init(configuration: Configuration, projectRoot: URL) {
         self.configuration = configuration
@@ -116,6 +121,23 @@ public final class AnalysisContext: @unchecked Sendable {
         graph.build(from: files)
         _globalGraph = graph
         return graph
+    }
+    
+    /// Get or build the annotation scope tracker
+    /// The tracker is lazily built on first access and cached for reuse
+    public func annotationTracker() -> AnnotationScopeTracker {
+        annotationLock.lock()
+        defer { annotationLock.unlock() }
+        
+        if let existing = _annotationTracker {
+            return existing
+        }
+        
+        // Build the tracker from all source files
+        let files = allSourceFiles
+        let tracker = AnnotationScopeTracker.analyze(files)
+        _annotationTracker = tracker
+        return tracker
     }
     
     // MARK: - Cycle Tracking

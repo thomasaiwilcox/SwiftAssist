@@ -52,7 +52,8 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
             maxLoopAllocations: maxLoopAllocations,
             checkStringConcatenation: checkStringConcatenation,
             checkArrayGrowth: checkArrayGrowth,
-            checkClosureAllocation: checkClosureAllocation
+            checkClosureAllocation: checkClosureAllocation,
+            annotationTracker: context.annotationTracker()
         ))
 
         return violations
@@ -92,7 +93,8 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
         maxLoopAllocations: Int,
         checkStringConcatenation: Bool,
         checkArrayGrowth: Bool,
-        checkClosureAllocation: Bool
+        checkClosureAllocation: Bool,
+        annotationTracker: AnnotationScopeTracker
     ) -> [Violation] {
         var violations: [Violation] = []
 
@@ -105,7 +107,8 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
             maxLoopAllocations: maxLoopAllocations,
             checkStringConcatenation: checkStringConcatenation,
             checkArrayGrowth: checkArrayGrowth,
-            checkClosureAllocation: checkClosureAllocation
+            checkClosureAllocation: checkClosureAllocation,
+            annotationTracker: annotationTracker
         )
         patternAnalyzer.walk(tree)
 
@@ -134,6 +137,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
     private let checkStringConcatenation: Bool
     private let checkArrayGrowth: Bool
     private let checkClosureAllocation: Bool
+    private let annotationTracker: AnnotationScopeTracker
 
     var violations: [Violation] = []
     private var inLoop: Bool = false
@@ -146,7 +150,8 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         maxLoopAllocations: Int,
         checkStringConcatenation: Bool,
         checkArrayGrowth: Bool,
-        checkClosureAllocation: Bool
+        checkClosureAllocation: Bool,
+        annotationTracker: AnnotationScopeTracker
     ) {
         self.sourceFile = sourceFile
         self.ruleConfig = ruleConfig
@@ -154,6 +159,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         self.checkStringConcatenation = checkStringConcatenation
         self.checkArrayGrowth = checkArrayGrowth
         self.checkClosureAllocation = checkClosureAllocation
+        self.annotationTracker = annotationTracker
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -330,16 +336,28 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
 
     private func trackAllocation(location: AbsolutePosition) {
         if inLoop {
+            let locationInfo = sourceFile.location(for: location)
+            
+            // Skip violations in @TestOnly code
+            if annotationTracker.isInScope(annotation: .testOnly, file: sourceFile.url, line: locationInfo.line) {
+                return
+            }
+            
             loopAllocations += 1
+            
+            // Lower threshold in @PerformanceCritical or @HotPath code
+            let inPerformanceCriticalCode = annotationTracker.isInScope(annotation: .performanceCritical, file: sourceFile.url, line: locationInfo.line) ||
+                                           annotationTracker.isInScope(annotation: .hotPath, file: sourceFile.url, line: locationInfo.line)
+            let effectiveThreshold = inPerformanceCriticalCode ? max(1, maxLoopAllocations / 2) : maxLoopAllocations
 
-            if loopAllocations > maxLoopAllocations {
-                let locationInfo = sourceFile.location(for: location)
+            if loopAllocations > effectiveThreshold {
+                let contextNote = inPerformanceCriticalCode ? " (stricter threshold in @PerformanceCritical/@HotPath code)" : ""
                 let violation = ViolationBuilder(
                     ruleId: "repeated_allocation",
                     category: .performance,
                     location: locationInfo
                 )
-                .message("Too many allocations in loop (\(loopAllocations), threshold: \(maxLoopAllocations))")
+                .message("Too many allocations in loop (\(loopAllocations), threshold: \(effectiveThreshold))\(contextNote)")
                 .suggestFix("Move allocations outside loop or use pooling/reuse patterns")
                 .severity(.warning)
                 .build()
