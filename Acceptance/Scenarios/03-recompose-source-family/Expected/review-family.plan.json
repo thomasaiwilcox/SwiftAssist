@@ -1,0 +1,72 @@
+{
+  "approvals" : [
+    {
+      "id" : "recomposition-layout",
+      "reason" : "At least one selected source family requires an explicit cohesion/layout judgement."
+    }
+  ],
+  "assessment" : "review",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "equivalent",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-03-review",
+  "intentSHA256" : "1d4c0d707b2b9809de8cc740b0faff498e9ab2ed22d75d2adf877c18d9a0a490",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 1,
+    "filesReplaced" : 1,
+    "generatedBytes" : 84,
+    "generatedLines" : 6,
+    "intentBytes" : 166,
+    "mechanicalExpansionRatio" : 0.5060240963855421,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+    {
+      "affectedSymbols" : [
+        "Task"
+      ],
+      "expectedSHA256" : "190ecd12a2405696944ea886e17706f3a27b24339cea0ff2c249b2341a720265",
+      "id" : "3d0cd60b318caf43fc395283",
+      "kind" : "delete",
+      "path" : "Sources/Domain/TaskActions.swift"
+    },
+    {
+      "affectedSymbols" : [
+        "Task"
+      ],
+      "blobSHA256" : "4605025b13a1343c9a0c43f6441615b6a407bfd427fbb3da5202aea43caef168",
+      "expectedSHA256" : "c2e3dba9365980cb6d111a574737a67589aeae4ffa4e4c9ac6bc8c932404a164",
+      "id" : "ecd0b40d6041d511b1f2cb34",
+      "kind" : "replace",
+      "outputSHA256" : "4605025b13a1343c9a0c43f6441615b6a407bfd427fbb3da5202aea43caef168",
+      "path" : "Sources/Domain/Task.swift"
+    }
+  ],
+  "ownership" : "in-place",
+  "recipe" : "recompose-source-family@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "4b362d1c348b6c908ae1e80d349b2a551652d19c0143f6d1301435cae315cf29",
+  "topologySHA256" : "f99ee4964ce1c59c3447d449647cb3540223069db05b000f3e84ab7a813247e0",
+  "warnings" : [
+
+  ]
+}

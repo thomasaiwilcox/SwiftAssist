@@ -1,0 +1,65 @@
+{
+  "approvals" : [
+    {
+      "id" : "state-machine-contract",
+      "reason" : "The state/event vocabulary and every legal transition are explicit product policy."
+    }
+  ],
+  "assessment" : "review",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "managed-generation",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-06-drift",
+  "intentSHA256" : "fcb4e62235d92e31d1b1203f22bd10a50d123fcfd9f10dfd2995e9aa1a16801b",
+  "manualExtensionPoints" : [
+    "Keep side effects in handwritten code that observes successful transitions."
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 825,
+    "generatedLines" : 33,
+    "intentBytes" : 410,
+    "mechanicalExpansionRatio" : 2.0121951219512195,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+    {
+      "affectedSymbols" : [
+        "SyncMachine",
+        "SyncMachine.Event",
+        "SyncMachine.State"
+      ],
+      "blobSHA256" : "d1cd5a4f6dd561b3fffeb7af28d842c5c720bb16ad408c1e53cc1f5d0980ee41",
+      "expectedSHA256" : "bf04eb0879ad3b81582bbe4f0c26ed8a49fd568414442fd29fe99e59ae419a90",
+      "id" : "1b17c2f9c9b176fe9793ff1b",
+      "kind" : "replace",
+      "outputSHA256" : "d1cd5a4f6dd561b3fffeb7af28d842c5c720bb16ad408c1e53cc1f5d0980ee41",
+      "path" : "Sources/Generated/SwiftAssist/SyncMachine.swift"
+    }
+  ],
+  "ownership" : "managed",
+  "recipe" : "state-machine@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "130ff96df3b8d3461cdfc48a1848d33a79362193fc021ffdb62ff07d8f0251a7",
+  "topologySHA256" : "e175fc2fa477fd911659ec0ac9c30c21d08d4f4bdc658c01d197d41fc2dfe755",
+  "warnings" : [
+    "Managed state-machine drift will be regenerated."
+  ]
+}

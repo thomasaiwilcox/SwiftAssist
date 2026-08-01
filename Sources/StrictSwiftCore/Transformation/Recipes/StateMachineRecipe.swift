@@ -17,6 +17,22 @@ struct StateMachineRecipe: TransformationRecipe {
         supportedOwnershipModes: [.managed],
         defaultAssessment: .review,
         supportedSourceRoles: [.production, .test],
+        managedOutputRoots: ["Sources/Generated/SwiftAssist", "Tests"],
+        intentSchema: TransformationIntentSchemaDescriptor(fields: [
+            .object("stateMachine", required: true, fields: [
+                .string("initial", required: true),
+                .string("name", required: true),
+            ]),
+            .strings("states", required: true),
+            .strings("events", required: true),
+            .objects("transitions", required: true, fields: [
+                .string("event", required: true),
+                .string("from", required: true),
+                .string("to", required: true),
+            ]),
+            .string("output", required: true),
+            .string("ownership", required: true, allowed: ["managed"]),
+        ]),
         verificationContract: VerificationContractDescriptor(
             changeContract: .managedGeneration,
             requiresBuild: true,

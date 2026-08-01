@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-15-decisions
+recipe: evolve-persistence-schema@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place

@@ -1,0 +1,7 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-05-budget
+recipe: actor-backed-repository@1
+repository: { name: ItemRepository, entity: Item, identifier: Int }
+output: Sources/Domain/ItemRepository.swift
+ownership: managed

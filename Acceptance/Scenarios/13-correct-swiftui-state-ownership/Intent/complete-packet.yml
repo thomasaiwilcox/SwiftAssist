@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-13-complete
+recipe: correct-swiftui-state-ownership@1
+target: { symbol: ExactTarget }
+decisions: { sourceOfTruth: ExactTarget.model, lifetimeOwner: ancestor, creationSite: AppRoot, identity: persistent, mutationRights: action-only }
+evidence: [lifecycle-review.json]
+ownership: in-place

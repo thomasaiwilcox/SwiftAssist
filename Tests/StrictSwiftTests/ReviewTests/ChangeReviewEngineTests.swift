@@ -402,6 +402,33 @@ final class ChangeReviewEngineTests: XCTestCase {
         XCTAssertEqual(report.proposalReference.document, "swiftassist-change-quality-governance-proposal-v0.1.md")
     }
 
+    func testDuplicateUnqualifiedConformanceKeysAreComparedAsMultisets() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let before = """
+        struct First {
+            enum Kind: Codable { case one }
+        }
+        struct Second {
+            enum Kind: Codable { case two }
+        }
+        """
+        let candidate = before + "struct Unrelated {}\n"
+        try fixture.write("Sources/App/Models.swift", in: fixture.before, source: before)
+        try fixture.write("Sources/App/Models.swift", in: fixture.candidate, source: candidate)
+
+        let report = try await ChangeReviewEngine().review(ChangeReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.before
+        ))
+
+        XCTAssertTrue(report.conformances.isEmpty)
+        XCTAssertTrue(report.declarations.contains {
+            $0.kind == .added && $0.after?.qualifiedName == "Unrelated"
+        })
+    }
+
     func testExactHashMoveIsReportedAsMove() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

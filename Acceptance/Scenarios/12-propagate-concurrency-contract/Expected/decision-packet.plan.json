@@ -1,0 +1,86 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 0,
+    "maximumGeneratedBytes" : 0,
+    "maximumGeneratedLines" : 0,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "refactor",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "symbol identity and contract"
+      ],
+      "id" : "boundary",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Name the exact Sendable or isolation boundary."
+    },
+    {
+      "allowedValues" : [
+        "Sendable",
+        "actor",
+        "global actor",
+        "sending"
+      ],
+      "id" : "isolation",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Choose the approved isolation contract."
+    },
+    {
+      "allowedValues" : [
+        "regenerate",
+        "not applicable"
+      ],
+      "id" : "testDoublePolicy",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define managed test-double propagation."
+    },
+    {
+      "allowedValues" : [
+        "forbidden",
+        "individually approved"
+      ],
+      "id" : "uncheckedPolicy",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define policy for every unchecked conformance."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-12-decisions",
+  "intentSHA256" : "c13370fb5a9c8ee8972be0d1f8ef06e6765689a54f7d1e83601a004ab11939b3",
+  "manualExtensionPoints" : [
+    "No source operation is authorised by this evidence-milestone recipe."
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 216,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "propagate-concurrency-contract@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
+  "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
+  "warnings" : [
+
+  ]
+}

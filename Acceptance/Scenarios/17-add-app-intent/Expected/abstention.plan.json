@@ -1,0 +1,57 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 1,
+    "maximumGeneratedBytes" : 7000,
+    "maximumGeneratedLines" : 70,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 1,
+    "maximumTypesIntroduced" : 1
+  },
+  "changeContract" : "additive",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "exact command symbol"
+      ],
+      "id" : "existing-domain-command",
+      "impact" : "Generated intents cannot own or duplicate domain behavior.",
+      "prompt" : "Name an existing domain command present in the selected repository."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-17-abstention",
+  "intentSHA256" : "873bbebfc1f9aae5db41fca3d7e86929d4127a874963e7c7064dea9d0b410f7a",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 484,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "managed",
+  "recipe" : "add-app-intent@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "d36f5eb2305476dead26d247195f9325281468fa40661be4661ede7a278f1a14",
+  "topologySHA256" : "16f03d992fc1e010a69c5a57398280717c57531f672724e8289c53a6cbee1d2b",
+  "warnings" : [
+
+  ]
+}

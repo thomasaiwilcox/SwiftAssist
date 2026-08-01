@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-09-decisions
+recipe: migrate-callback-to-async@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place

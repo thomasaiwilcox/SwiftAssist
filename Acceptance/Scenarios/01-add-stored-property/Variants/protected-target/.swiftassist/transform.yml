@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-policy
+protectedPaths:
+  - Sources/Domain/Models.swift
+verification:
+  build: true
+  test: true
+  strictSwiftCheck: false

@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-07-success
+recipe: propagate-dependency@1
+dependency: { name: weatherService, type: WeatherService }
+providers: { live: LiveWeatherService, test: StubWeatherService, preview: PreviewWeatherService }
+sites:
+  - { path: Sources/App/AppDependencies.swift, symbol: AppDependencies.weatherService, role: owner, anchor: "    // swiftassist:owner" }
+  - { path: Sources/App/AppDependencies.swift, symbol: makeLiveDependencies, role: live, anchor: "    // swiftassist:live" }
+  - { path: Sources/App/AppDependencies.swift, symbol: makeTestDependencies, role: test, anchor: "    // swiftassist:test" }
+  - { path: Sources/App/AppDependencies.swift, symbol: makePreviewDependencies, role: preview, anchor: "    // swiftassist:preview" }
+ownership: in-place

@@ -1,0 +1,102 @@
+{
+  "afterSourceSnapshotSHA256" : "f900454202ce4f2dbdd6bcb0198d887afddef85478c72029267fab300f4df1ec",
+  "appliedOperations" : [
+    "cf67079081adbd91b3bf4a37"
+  ],
+  "approved" : [
+    {
+      "id" : "enum-case-policy",
+      "provenance" : "scenario-SA-SCENARIO-02"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "f6bf07af9ae1f29f29dcbe7bfec7f442554179d7d9f1a1270b9bb6316f611d7e",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-02-review",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 19,
+    "generatedLines" : 2,
+    "intentBytes" : 246,
+    "mechanicalExpansionRatio" : 0.07723577235772358,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "add-enum-case@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

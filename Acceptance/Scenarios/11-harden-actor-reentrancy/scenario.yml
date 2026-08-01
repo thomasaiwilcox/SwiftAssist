@@ -1,0 +1,13 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: harden-actor-reentrancy
+proposalReference: SA-SCENARIO-11
+availability: evidence-milestone
+execution: plan-only
+kind: recipe
+recipe: harden-actor-reentrancy@1
+fixture: Fixture
+admissionGates: [SA-GATE-COMPILER-IDENTITY, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
+variants:
+  - { id: complete-packet, intent: Intent/complete-packet.yml, expected: Expected/complete-packet.plan.json }
+  - { id: decision-packet, intent: Intent/decision-packet.yml, expected: Expected/decision-packet.plan.json }

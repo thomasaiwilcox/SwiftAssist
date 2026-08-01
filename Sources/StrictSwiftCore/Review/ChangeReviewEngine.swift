@@ -708,32 +708,44 @@ private extension ChangeReviewEngine {
         var removed = Set(old.keys).subtracting(Set(new.keys))
         var added = Set(new.keys).subtracting(Set(old.keys))
         var result: [ReviewFileDelta] = []
-        let removedByHash = Dictionary(grouping: removed, by: { old[$0]!.sha256 })
-        let addedByHash = Dictionary(grouping: added, by: { new[$0]!.sha256 })
+        let removedByHash = Dictionary(grouping: removed.compactMap { path in
+            old[path].map { (path: path, entry: $0) }
+        }, by: { $0.entry.sha256 })
+        let addedByHash = Dictionary(grouping: added.compactMap { path in
+            new[path].map { (path: path, entry: $0) }
+        }, by: { $0.entry.sha256 })
         for hash in Set(removedByHash.keys).intersection(addedByHash.keys).sorted() {
             guard let former = removedByHash[hash], former.count == 1,
                   let latter = addedByHash[hash], latter.count == 1 else { continue }
-            let before = former[0], after = latter[0]
+            let before = former[0].path, after = latter[0].path
             removed.remove(before); added.remove(after)
             result.append(ReviewFileDelta(
                 kind: .moved, path: after, previousPath: before,
                 beforeSHA256: hash, afterSHA256: hash, byteDelta: 0
             ))
         }
-        for path in Set(old.keys).intersection(Set(new.keys)).sorted() where old[path]!.sha256 != new[path]!.sha256 {
+        for path in Set(old.keys).intersection(Set(new.keys)).sorted() {
+            guard let before = old[path], let after = new[path],
+                  before.sha256 != after.sha256 else { continue }
             result.append(ReviewFileDelta(
                 kind: .modified, path: path, previousPath: nil,
-                beforeSHA256: old[path]!.sha256, afterSHA256: new[path]!.sha256,
-                byteDelta: new[path]!.byteCount - old[path]!.byteCount
+                beforeSHA256: before.sha256, afterSHA256: after.sha256,
+                byteDelta: after.byteCount - before.byteCount
             ))
         }
-        result += added.sorted().map { path in
-            ReviewFileDelta(kind: .added, path: path, previousPath: nil, beforeSHA256: nil,
-                            afterSHA256: new[path]!.sha256, byteDelta: new[path]!.byteCount)
+        result += added.sorted().compactMap { path in
+            guard let entry = new[path] else { return nil }
+            return ReviewFileDelta(
+                kind: .added, path: path, previousPath: nil, beforeSHA256: nil,
+                afterSHA256: entry.sha256, byteDelta: entry.byteCount
+            )
         }
-        result += removed.sorted().map { path in
-            ReviewFileDelta(kind: .removed, path: path, previousPath: nil,
-                            beforeSHA256: old[path]!.sha256, afterSHA256: nil, byteDelta: -old[path]!.byteCount)
+        result += removed.sorted().compactMap { path in
+            guard let entry = old[path] else { return nil }
+            return ReviewFileDelta(
+                kind: .removed, path: path, previousPath: nil,
+                beforeSHA256: entry.sha256, afterSHA256: nil, byteDelta: -entry.byteCount
+            )
         }
         return result.sorted { ($0.path, $0.kind.rawValue) < ($1.path, $1.kind.rawValue) }
     }
@@ -807,15 +819,23 @@ private extension ChangeReviewEngine {
         func key(_ value: IndexedConformance) -> String {
             "\(value.typeName)|\(value.protocolName)|\(value.path)"
         }
-        let old = Dictionary(uniqueKeysWithValues: base.index.conformances.map { (key($0), $0) })
-        let new = Dictionary(uniqueKeysWithValues: candidate.index.conformances.map { (key($0), $0) })
-        let removed = Set(old.keys).subtracting(new.keys).sorted().map {
-            ReviewConformanceDelta(kind: .removed, conformance: identity(old[$0]!))
+        let oldGroups = Dictionary(grouping: base.index.conformances, by: key)
+        let newGroups = Dictionary(grouping: candidate.index.conformances, by: key)
+        var result: [ReviewConformanceDelta] = []
+        for conformanceKey in Set(oldGroups.keys).union(newGroups.keys).sorted() {
+            let old = (oldGroups[conformanceKey] ?? []).sorted { $0.line < $1.line }
+            let new = (newGroups[conformanceKey] ?? []).sorted { $0.line < $1.line }
+            if old.count > new.count {
+                result += old.suffix(old.count - new.count).map {
+                    ReviewConformanceDelta(kind: .removed, conformance: identity($0))
+                }
+            } else if new.count > old.count {
+                result += new.suffix(new.count - old.count).map {
+                    ReviewConformanceDelta(kind: .added, conformance: identity($0))
+                }
+            }
         }
-        let added = Set(new.keys).subtracting(old.keys).sorted().map {
-            ReviewConformanceDelta(kind: .added, conformance: identity(new[$0]!))
-        }
-        return (removed + added).sorted {
+        return result.sorted {
             ($0.conformance.path, $0.conformance.line, $0.kind.rawValue) <
                 ($1.conformance.path, $1.conformance.line, $1.kind.rawValue)
         }

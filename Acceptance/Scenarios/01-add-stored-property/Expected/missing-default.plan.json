@@ -1,0 +1,58 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "additive",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "nil",
+        "explicit Swift expression"
+      ],
+      "id" : "existing-value",
+      "impact" : "A default is required to keep supported existing initializers and construction sites mechanically valid.",
+      "prompt" : "What exact Swift expression initializes the new property for existing construction sites?"
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-01-missing-default",
+  "intentSHA256" : "221d7f9f55f37593f085190a38c77bec6684251dc58661c76f85ec0f5c2dabf4",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 254,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "add-stored-property@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "13349c9ec94e00abcec86fed678dbab163d9dce230fee5c81f33a57e9875acda",
+  "topologySHA256" : "70539dc4c14e870d4ad2a39f56c8a33f2195400ab7889b319a4998b8574244c5",
+  "warnings" : [
+
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "afterSourceSnapshotSHA256" : "b804f6c3522ed5277708afdd2894356daeceb7a8e5df3767ece71a79904b172d",
+  "appliedOperations" : [
+    "4621694fce98f57312f4539e"
+  ],
+  "approved" : [
+    {
+      "id" : "representation-adapter",
+      "provenance" : "scenario-SA-SCENARIO-08"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "fd78c36d59194e60e31ea0856937f83b8f5240b829e1a9b2b24dc693d1a7ba36",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "managed-provenance",
+      "status" : "passed"
+    },
+    {
+      "name" : "adapter-historical-fixtures",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-08-success",
+  "metrics" : {
+    "filesCreated" : 1,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 531,
+    "generatedLines" : 24,
+    "intentBytes" : 463,
+    "mechanicalExpansionRatio" : 1.1468682505399568,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "derive-representation-adapter@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

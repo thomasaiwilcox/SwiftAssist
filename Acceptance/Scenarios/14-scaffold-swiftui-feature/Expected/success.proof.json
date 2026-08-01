@@ -1,0 +1,110 @@
+{
+  "afterSourceSnapshotSHA256" : "cec3ee86863cef1c5a62848770f1db74753132f27c5f97a12d1f888fd37d8800",
+  "appliedOperations" : [
+    "6d151cabe239de97cfa497c0"
+  ],
+  "approved" : [
+    {
+      "id" : "swiftui-feature-scaffold",
+      "provenance" : "scenario-SA-SCENARIO-14"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "aa133bee99194a5c56d784bf09bc44ed6bf5c9495b2ab8824e357525c07f1c09",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "swiftui-cohesion-budget",
+      "status" : "passed"
+    },
+    {
+      "name" : "managed-provenance",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-14-success",
+  "metrics" : {
+    "filesCreated" : 1,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 1096,
+    "generatedLines" : 45,
+    "intentBytes" : 344,
+    "mechanicalExpansionRatio" : 3.186046511627907,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 2
+  },
+  "recipe" : "scaffold-swiftui-feature@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

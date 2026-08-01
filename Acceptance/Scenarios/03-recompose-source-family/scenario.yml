@@ -1,0 +1,24 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: recompose-source-family
+proposalReference: SA-SCENARIO-03
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: recompose-source-family@1
+fixture: Fixture
+variants:
+  - id: automatic-family
+    intent: Intent/automatic-family.yml
+    expected: Expected/automatic-family.proof.json
+  - id: conditional-ambiguity
+    intent: Intent/conditional-ambiguity.yml
+    expected: Expected/conditional-ambiguity.plan.json
+    overlay: Variants/conditional-ambiguity
+  - id: review-family
+    intent: Intent/review-family.yml
+    expected: Expected/review-family.plan.json
+    overlay: Variants/review-family
+    approvals:
+      recomposition-layout: scenario-SA-SCENARIO-03
+admissionGates: [SA-GATE-STRICT-INTENT]

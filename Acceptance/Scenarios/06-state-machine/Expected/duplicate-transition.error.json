@@ -1,0 +1,6 @@
+{
+  "code" : "invalid-intent",
+  "format" : "swiftassist-scenario-error-expectation",
+  "phase" : "plan",
+  "schema" : 1
+}

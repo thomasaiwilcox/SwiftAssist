@@ -1,0 +1,10 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-18-abstention
+recipe: add-navigation-destination@1
+route: { name: taskReview, payload: Int, urlPattern: /tasks/:id/review, presentationTitle: Task }
+restoration: restorable
+platforms: [iPhone]
+sites:
+  - { path: Sources/Navigation/Route.swift, symbol: Route.taskReview, role: route, anchor: "    // swiftassist:routes" }
+ownership: in-place

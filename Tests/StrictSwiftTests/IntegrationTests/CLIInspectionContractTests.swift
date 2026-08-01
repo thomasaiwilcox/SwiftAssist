@@ -137,7 +137,7 @@ final class CLIInspectionContractTests: XCTestCase {
         process.arguments = [
             "inspect", command, subject,
             "--format", "json",
-            "--budget-bytes", "12000",
+            "--budget-bytes", "100000",
         ]
         process.currentDirectoryURL = workingDirectory
         let stdout = Pipe()

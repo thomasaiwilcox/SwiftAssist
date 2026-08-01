@@ -1,0 +1,102 @@
+{
+  "afterSourceSnapshotSHA256" : "a10a2f189c34386f48c52f60c486c0f9f39aac39250832dc1541f76b16edf8f5",
+  "appliedOperations" : [
+    "86cf24a518d1382c2e72111a"
+  ],
+  "approved" : [
+    {
+      "id" : "stored-property-policy",
+      "provenance" : "scenario-SA-SCENARIO-01"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "13349c9ec94e00abcec86fed678dbab163d9dce230fee5c81f33a57e9875acda",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-01-lossless",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 106,
+    "generatedLines" : 4,
+    "intentBytes" : 263,
+    "mechanicalExpansionRatio" : 0.40304182509505704,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "add-stored-property@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

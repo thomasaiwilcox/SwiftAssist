@@ -1,0 +1,27 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: add-stored-property
+proposalReference: SA-SCENARIO-01
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: add-stored-property@1
+fixture: Fixture
+variants:
+  - id: incompatible-existing-property
+    intent: Intent/incompatible-existing-property.yml
+    expected: Expected/incompatible-existing-property.plan.json
+    overlay: Variants/incompatible-existing-property
+  - id: lossless-success
+    intent: Intent/lossless-success.yml
+    expected: Expected/lossless-success.proof.json
+    approvals:
+      stored-property-policy: scenario-SA-SCENARIO-01
+  - id: missing-default
+    intent: Intent/missing-default.yml
+    expected: Expected/missing-default.plan.json
+  - id: protected-target
+    intent: Intent/protected-target.yml
+    expected: Expected/protected-target.plan.json
+    overlay: Variants/protected-target
+admissionGates: [SA-GATE-STRICT-INTENT]

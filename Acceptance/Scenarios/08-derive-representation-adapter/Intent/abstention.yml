@@ -1,0 +1,10 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-08-abstention
+recipe: derive-representation-adapter@1
+types: { domain: Task, representation: PersistedTask }
+fields:
+  - { domain: title, representation: storedTitle, policy: lossy }
+historicalFixtures: [Tests/DomainTests/Fixtures/task-v1.json]
+output: Sources/Domain/Generated/TaskAdapter.swift
+ownership: managed

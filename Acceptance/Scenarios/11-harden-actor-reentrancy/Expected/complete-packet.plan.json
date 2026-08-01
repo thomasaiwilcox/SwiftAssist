@@ -1,0 +1,50 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "blocked",
+  "blockers" : [
+    "The selected consistency strategy lacks recipe-specific control-flow and compiler validation."
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 0,
+    "maximumGeneratedBytes" : 0,
+    "maximumGeneratedLines" : 0,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "refactor",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-11-complete",
+  "intentSHA256" : "548462f8fd5bd5414dcff7e3bb4b1624d3b0c200864a88bc579d78752eb649cf",
+  "manualExtensionPoints" : [
+    "The complete decision packet may be attached to a future recipe-specific verifier."
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 286,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "harden-actor-reentrancy@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "336e873c3e8c82bbaad2c0d33e434756d84ed47cd2f0492c92da5f49046bba96",
+  "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
+  "warnings" : [
+
+  ]
+}

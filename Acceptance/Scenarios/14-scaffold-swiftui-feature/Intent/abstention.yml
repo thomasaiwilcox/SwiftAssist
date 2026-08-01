@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-14-abstention
+recipe: scaffold-swiftui-feature@1
+feature: { name: TaskProgress, title: Task Progress }
+action: { name: refresh, label: Refresh }
+output: Sources/Feature/Generated/TaskProgressFeature.swift
+ownership: managed

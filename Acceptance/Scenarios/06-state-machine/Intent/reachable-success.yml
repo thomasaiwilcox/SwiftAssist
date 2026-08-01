@@ -1,0 +1,13 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-06-reachable
+recipe: state-machine@1
+stateMachine: { name: SyncMachine, initial: idle }
+states: [idle, running, complete]
+events: [start, finish, reset]
+transitions:
+  - { from: idle, event: start, to: running }
+  - { from: running, event: finish, to: complete }
+  - { from: complete, event: reset, to: idle }
+output: Sources/Generated/SwiftAssist/SyncMachine.swift
+ownership: managed

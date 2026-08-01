@@ -1,0 +1,16 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: evolve-codable-model
+proposalReference: SA-SCENARIO-16
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: evolve-codable-model@1
+fixture: Fixture
+admissionGates: [SA-GATE-HISTORICAL-FIXTURES, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
+variants:
+  - { id: abstention, intent: Intent/abstention.yml, expected: Expected/abstention.plan.json }
+  - id: success
+    intent: Intent/success.yml
+    expected: Expected/success.proof.json
+    approvals: { codable-evolution: scenario-SA-SCENARIO-16 }

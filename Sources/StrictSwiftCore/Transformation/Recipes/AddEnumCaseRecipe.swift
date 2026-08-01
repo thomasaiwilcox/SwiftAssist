@@ -11,6 +11,19 @@ struct AddEnumCaseRecipe: TransformationRecipe {
         supportedOwnershipModes: [.inPlace],
         defaultAssessment: .review,
         supportedSourceRoles: Set(SourceRole.allCases),
+        intentSchema: TransformationIntentSchemaDescriptor(fields: [
+            .object("target", required: true, fields: [
+                .string("symbol", required: true),
+            ]),
+            .object("enumCase", required: true, fields: [
+                .strings("associatedValues"),
+                .string("name", required: true),
+            ]),
+            .object("switchPolicy", fields: [
+                .string("unprovenCompleteness", allowed: ["block", "review"]),
+            ]),
+            .string("ownership", required: true, allowed: ["in-place"]),
+        ]),
         verificationContract: VerificationContractDescriptor(
             changeContract: .additive,
             requiresBuild: true,

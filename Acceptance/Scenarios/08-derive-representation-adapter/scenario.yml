@@ -1,0 +1,18 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: derive-representation-adapter
+proposalReference: SA-SCENARIO-08
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: derive-representation-adapter@1
+fixture: Fixture
+admissionGates: [SA-GATE-HISTORICAL-FIXTURES, SA-GATE-OWNERSHIP, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
+variants:
+  - id: abstention
+    intent: Intent/abstention.yml
+    expected: Expected/abstention.plan.json
+  - id: success
+    intent: Intent/success.yml
+    expected: Expected/success.proof.json
+    approvals: { representation-adapter: scenario-SA-SCENARIO-08 }

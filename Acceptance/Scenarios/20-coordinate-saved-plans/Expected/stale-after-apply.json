@@ -1,0 +1,10 @@
+{
+  "facts" : [
+    "second-plan-rejected",
+    "no-cross-plan-rebase"
+  ],
+  "format" : "swiftassist-platform-scenario-expectation",
+  "schema" : 1,
+  "status" : "stale-workspace",
+  "variant" : "stale-after-apply"
+}

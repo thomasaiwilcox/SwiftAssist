@@ -1,0 +1,50 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "blocked",
+  "blockers" : [
+    "Unreachable states are not admitted: unreachable."
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "managed-generation",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-06-unreachable",
+  "intentSHA256" : "69a6ab0f3bbd198edf44c6b6ae46cfee409bb7642ee8f4d928cb00d963e31372",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 375,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "managed",
+  "recipe" : "state-machine@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "c94ad39efc08d69184c21237973c7d911674369fe3195f5b7a21f27a234093d5",
+  "topologySHA256" : "23c254adf17364ea9a46cd67cb2a29ee478b8215eef88a126b045238cfcaf84c",
+  "warnings" : [
+
+  ]
+}

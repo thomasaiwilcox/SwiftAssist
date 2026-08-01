@@ -1,0 +1,10 @@
+{
+  "facts" : [
+    "hash-bound-backup-restored",
+    "active-journal-removed"
+  ],
+  "format" : "swiftassist-platform-scenario-expectation",
+  "schema" : 1,
+  "status" : "recovered",
+  "variant" : "recovery"
+}

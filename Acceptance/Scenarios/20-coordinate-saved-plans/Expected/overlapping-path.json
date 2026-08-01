@@ -1,0 +1,10 @@
+{
+  "facts" : [
+    "conflicts=1",
+    "paths=Sources/A.swift"
+  ],
+  "format" : "swiftassist-platform-scenario-expectation",
+  "schema" : 1,
+  "status" : "blocked",
+  "variant" : "overlapping-path"
+}

@@ -1,0 +1,57 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "migration",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "supply explicit compatible policy"
+      ],
+      "id" : "missing-key-policy",
+      "impact" : "A non-optional field requires explicit defaulting and custom decoder verification.",
+      "prompt" : "This bounded recipe admits only optional fields whose synthesized decoder uses decodeIfPresent."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-16-abstention",
+  "intentSHA256" : "7ad9da3b03d3feeb6dcee53e97c2f94d02ea00c18ec707753e05c7ef3ea633d4",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 353,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "evolve-codable-model@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "7878bc5b4554a0d4d508e4237de8a689f3cc1d712a8ef494bead51d100d4c989",
+  "topologySHA256" : "7027a8bcf0767bec04bd5ec1f4070f62a00705c45ceb241ddd3b93cf5fe461a8",
+  "warnings" : [
+
+  ]
+}

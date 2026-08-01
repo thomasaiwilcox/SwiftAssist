@@ -45,6 +45,9 @@ private struct ReviewChallengeCommand: ParsableCommand {
     }
 
     func run() throws {
+        guard let testMode = TestChallengeRequest.TestMode(rawValue: tests) else {
+            throw ValidationError("--tests must be full or selected.")
+        }
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
         let artifact = try ReviewArtifactLoader.loadChangeReview(from: resolve(review, root: root))
         let explicitPolicy = try policy.map { try ReviewDocumentLoader.loadPolicy(from: resolve($0, root: root)) }
@@ -57,7 +60,7 @@ private struct ReviewChallengeCommand: ParsableCommand {
             operatorIDs: Set(`operator`),
             allowNetworkPackageResolution: allowNetworkPackageResolution,
             timeoutSeconds: timeoutSeconds,
-            testMode: TestChallengeRequest.TestMode(rawValue: tests)!,
+            testMode: testMode,
             policy: explicitPolicy,
             specification: feature
         ))

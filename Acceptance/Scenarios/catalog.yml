@@ -1,0 +1,24 @@
+schema: 1
+format: swiftassist-acceptance-scenario-catalog
+proposal: swiftassist-executable-scenario-library-proposal-v0.1.md
+scenarios:
+  - 01-add-stored-property/scenario.yml
+  - 02-add-enum-case/scenario.yml
+  - 03-recompose-source-family/scenario.yml
+  - 04-derive-test-double/scenario.yml
+  - 05-actor-backed-repository/scenario.yml
+  - 06-state-machine/scenario.yml
+  - 07-propagate-dependency/scenario.yml
+  - 08-derive-representation-adapter/scenario.yml
+  - 09-migrate-callback-to-async/scenario.yml
+  - 10-establish-task-ownership/scenario.yml
+  - 11-harden-actor-reentrancy/scenario.yml
+  - 12-propagate-concurrency-contract/scenario.yml
+  - 13-correct-swiftui-state-ownership/scenario.yml
+  - 14-scaffold-swiftui-feature/scenario.yml
+  - 15-evolve-persistence-schema/scenario.yml
+  - 16-evolve-codable-model/scenario.yml
+  - 17-add-app-intent/scenario.yml
+  - 18-add-navigation-destination/scenario.yml
+  - 19-optimize-measured-hot-path/scenario.yml
+  - 20-coordinate-saved-plans/scenario.yml

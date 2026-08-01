@@ -1,0 +1,89 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 0,
+    "maximumGeneratedBytes" : 0,
+    "maximumGeneratedLines" : 0,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "refactor",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "artifact path and SHA-256"
+      ],
+      "id" : "baseline",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Bind the baseline measurement artifact."
+    },
+    {
+      "allowedValues" : [
+        "fixture path and SHA-256"
+      ],
+      "id" : "behaviorFixture",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Bind accepted behavioral outputs."
+    },
+    {
+      "allowedValues" : [
+        "percentage or absolute threshold"
+      ],
+      "id" : "minimumImprovement",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define the minimum admitted improvement."
+    },
+    {
+      "allowedValues" : [
+        "sample count and confidence policy"
+      ],
+      "id" : "regressionPolicy",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define variance and regression policy."
+    },
+    {
+      "allowedValues" : [
+        "benchmark ID and symbol"
+      ],
+      "id" : "workload",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Bind the representative workload and hot-path symbol."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-19-decisions",
+  "intentSHA256" : "db1f3c66432954973772252e603e29b3499198dc939df124f6e83b53d90a4dd8",
+  "manualExtensionPoints" : [
+    "No source operation is authorised by this evidence-milestone recipe."
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 212,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "optimize-measured-hot-path@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
+  "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
+  "warnings" : [
+
+  ]
+}

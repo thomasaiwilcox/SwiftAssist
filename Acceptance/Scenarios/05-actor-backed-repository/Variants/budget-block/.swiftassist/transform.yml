@@ -1,0 +1,13 @@
+schema: 1
+format: swiftassist-transformation-policy
+budgets:
+  maximumFilesCreated: 1
+  maximumTypesIntroduced: 1
+  maximumProtocolsIntroduced: 0
+  maximumGeneratedLines: 1500
+  maximumGeneratedBytes: 128000
+  maximumPublicAPIGrowth: 30
+verification:
+  build: true
+  test: true
+  strictSwiftCheck: false

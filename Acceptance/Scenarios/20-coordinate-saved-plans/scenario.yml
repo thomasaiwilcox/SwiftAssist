@@ -1,0 +1,14 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: coordinate-saved-plans
+proposalReference: SA-SCENARIO-20
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: dirty-baseline, expected: Expected/dirty-baseline.json }
+  - { id: overlapping-path, expected: Expected/overlapping-path.json }
+  - { id: overlapping-symbol, expected: Expected/overlapping-symbol.json }
+  - { id: recovery, expected: Expected/recovery.json }
+  - { id: stale-after-apply, expected: Expected/stale-after-apply.json }
+  - { id: suite-plan, expected: Expected/suite-plan.json }

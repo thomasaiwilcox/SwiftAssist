@@ -1,0 +1,6 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-03-automatic
+recipe: recompose-source-family@1
+family: task-family
+ownership: in-place

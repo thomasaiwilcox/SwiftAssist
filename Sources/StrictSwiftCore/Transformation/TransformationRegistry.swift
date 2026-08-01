@@ -81,6 +81,35 @@ public protocol TransformationRecipe: Sendable {
         configuration: Configuration,
         policy: TransformationPolicy
     ) throws -> TransformationDraft
+    func verify(
+        intent: TransformationIntent,
+        plan: TransformationPlan,
+        before: WorkspaceSnapshot,
+        after: WorkspaceSnapshot,
+        projectRoot: URL
+    ) throws -> TransformationRecipeVerification
+}
+
+public struct TransformationRecipeVerification: Sendable {
+    public let checks: [TransformationCheck]
+    public let failed: Bool
+
+    public init(checks: [TransformationCheck] = [], failed: Bool = false) {
+        self.checks = checks
+        self.failed = failed
+    }
+}
+
+public extension TransformationRecipe {
+    func verify(
+        intent: TransformationIntent,
+        plan: TransformationPlan,
+        before: WorkspaceSnapshot,
+        after: WorkspaceSnapshot,
+        projectRoot: URL
+    ) throws -> TransformationRecipeVerification {
+        TransformationRecipeVerification()
+    }
 }
 
 public struct TransformationRegistry: Sendable {
@@ -151,6 +180,19 @@ public struct TransformationRegistry: Sendable {
             AddStoredPropertyRecipe(),
             ActorBackedRepositoryRecipe(),
             StateMachineRecipe(),
+            PropagateDependencyRecipe(),
+            DeriveRepresentationAdapterRecipe(),
+            ScaffoldSwiftUIFeatureRecipe(),
+            EvolveCodableModelRecipe(),
+            AddAppIntentRecipe(),
+            AddNavigationDestinationRecipe(),
+            SemanticEvidenceMilestoneRecipe.callbackToAsync,
+            SemanticEvidenceMilestoneRecipe.taskOwnership,
+            SemanticEvidenceMilestoneRecipe.actorReentrancy,
+            SemanticEvidenceMilestoneRecipe.concurrencyContract,
+            SemanticEvidenceMilestoneRecipe.swiftUIOwnership,
+            SemanticEvidenceMilestoneRecipe.persistenceSchema,
+            SemanticEvidenceMilestoneRecipe.measuredHotPath,
         ]
     )
 

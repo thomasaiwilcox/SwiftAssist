@@ -1,0 +1,26 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: state-machine
+proposalReference: SA-SCENARIO-06
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: state-machine@1
+fixture: Fixture
+variants:
+  - id: drift-regeneration
+    intent: Intent/drift-regeneration.yml
+    expected: Expected/drift-regeneration.plan.json
+    overlay: Variants/drift-regeneration
+  - id: duplicate-transition
+    intent: Intent/duplicate-transition.yml
+    expected: Expected/duplicate-transition.error.json
+  - id: reachable-success
+    intent: Intent/reachable-success.yml
+    expected: Expected/reachable-success.proof.json
+    approvals:
+      state-machine-contract: scenario-SA-SCENARIO-06
+  - id: unreachable-state
+    intent: Intent/unreachable-state.yml
+    expected: Expected/unreachable-state.plan.json
+admissionGates: [SA-GATE-OWNERSHIP, SA-GATE-STRICT-INTENT]

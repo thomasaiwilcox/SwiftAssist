@@ -1,0 +1,29 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: actor-backed-repository
+proposalReference: SA-SCENARIO-05
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: actor-backed-repository@1
+fixture: Fixture
+variants:
+  - id: budget-block
+    intent: Intent/budget-block.yml
+    expected: Expected/budget-block.plan.json
+    overlay: Variants/budget-block
+  - id: managed-drift
+    intent: Intent/managed-drift.yml
+    expected: Expected/managed-drift.plan.json
+    overlay: Variants/managed-drift
+  - id: managed-success
+    intent: Intent/managed-success.yml
+    expected: Expected/managed-success.proof.json
+    approvals:
+      repository-architecture: scenario-SA-SCENARIO-05
+  - id: one-shot
+    intent: Intent/one-shot.yml
+    expected: Expected/one-shot.proof.json
+    approvals:
+      repository-architecture: scenario-SA-SCENARIO-05
+admissionGates: [SA-GATE-OWNERSHIP, SA-GATE-STRICT-INTENT]

@@ -1,0 +1,11 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-01-lossless
+recipe: add-stored-property@1
+target: { symbol: Task }
+property:
+  name: environmentConstraint
+  type: String?
+  default: nil
+  access: public
+ownership: in-place

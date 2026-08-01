@@ -11,6 +11,10 @@ struct RecompositionTransformationRecipe: TransformationRecipe {
         supportedOwnershipModes: [.inPlace],
         defaultAssessment: .automatic,
         supportedSourceRoles: Set(SourceRole.allCases),
+        intentSchema: TransformationIntentSchemaDescriptor(fields: [
+            .string("family"),
+            .string("ownership", required: true, allowed: ["in-place"]),
+        ]),
         verificationContract: VerificationContractDescriptor(
             changeContract: .equivalent,
             requiresBuild: true,

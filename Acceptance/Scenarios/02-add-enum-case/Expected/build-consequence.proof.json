@@ -1,0 +1,90 @@
+{
+  "afterSourceSnapshotSHA256" : "2cae443cefcbdea6a6dfa782588fe808d697c6d28c6b5add4439cc5663e1a7d9",
+  "appliedOperations" : [
+
+  ],
+  "approved" : [
+    {
+      "id" : "enum-case-policy",
+      "provenance" : "scenario-SA-SCENARIO-02"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "2cae443cefcbdea6a6dfa782588fe808d697c6d28c6b5add4439cc5663e1a7d9",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "failed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 1
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-02-build-consequence",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 19,
+    "generatedLines" : 2,
+    "intentBytes" : 257,
+    "mechanicalExpansionRatio" : 0.07392996108949416,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "add-enum-case@1",
+  "schema" : 1,
+  "sourceChanged" : false,
+  "status" : "failed"
+}

@@ -1,0 +1,16 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: add-app-intent
+proposalReference: SA-SCENARIO-17
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: add-app-intent@1
+fixture: Fixture
+admissionGates: [SA-GATE-COMPILER-IDENTITY, SA-GATE-OWNERSHIP, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
+variants:
+  - { id: abstention, intent: Intent/abstention.yml, expected: Expected/abstention.plan.json }
+  - id: success
+    intent: Intent/success.yml
+    expected: Expected/success.proof.json
+    approvals: { app-intent-surface: scenario-SA-SCENARIO-17 }

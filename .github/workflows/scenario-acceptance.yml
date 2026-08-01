@@ -1,0 +1,16 @@
+name: Scenario acceptance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  scenarios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Swift 6
+        run: sudo xcode-select --switch /Applications/Xcode_16.2.app/Contents/Developer
+      - name: Verify executable scenario portfolio
+        run: Scripts/verify-scenarios.sh

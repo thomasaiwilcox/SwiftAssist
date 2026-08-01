@@ -1,0 +1,12 @@
+schema: 2
+recomposition:
+  inference: explicit-only
+  families:
+    - id: task-family
+      target: Domain
+      owner: Task
+      destination: Sources/Domain/Task.swift
+      include:
+        - Sources/Domain/Task.swift
+        - Sources/Domain/TaskActions.swift
+      policy: approved

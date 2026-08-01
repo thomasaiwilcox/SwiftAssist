@@ -1,0 +1,102 @@
+{
+  "afterSourceSnapshotSHA256" : "63eeb4ddcfea9bb4de249529cf39f05f1631e84c708b0d1bf3651c311b25e430",
+  "appliedOperations" : [
+    "36785f1fb863269a2aac0595"
+  ],
+  "approved" : [
+    {
+      "id" : "codable-evolution",
+      "provenance" : "scenario-SA-SCENARIO-16"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "7878bc5b4554a0d4d508e4237de8a689f3cc1d712a8ef494bead51d100d4c989",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "semantic-change-approval",
+      "status" : "passed"
+    },
+    {
+      "name" : "codable-historical-fixtures",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-16-success",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 30,
+    "generatedLines" : 2,
+    "intentBytes" : 351,
+    "mechanicalExpansionRatio" : 0.08547008547008547,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "evolve-codable-model@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

@@ -1,0 +1,11 @@
+{
+  "facts" : [
+    "repositories=2",
+    "source-publications=0",
+    "atomic-cross-repository-apply=false"
+  ],
+  "format" : "swiftassist-platform-scenario-expectation",
+  "schema" : 1,
+  "status" : "review",
+  "variant" : "suite-plan"
+}

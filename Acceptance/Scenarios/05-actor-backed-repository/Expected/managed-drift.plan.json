@@ -1,0 +1,64 @@
+{
+  "approvals" : [
+    {
+      "id" : "managed-repository-regeneration",
+      "reason" : "Managed repository output drifted from the exact intent-derived representation."
+    }
+  ],
+  "assessment" : "review",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "additive",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-05-drift",
+  "intentSHA256" : "6104a53a1f011044678d89745eaf638cd2fe0194fbc14f31d8bbf5d9674b9ce3",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 589,
+    "generatedLines" : 25,
+    "intentBytes" : 262,
+    "mechanicalExpansionRatio" : 2.2480916030534353,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+    {
+      "affectedSymbols" : [
+        "ItemRepository",
+        "ItemRepositoryProtocol"
+      ],
+      "blobSHA256" : "b95a1becce1fc7619df883ffeffc8a73f4403b3c69a77b2888aaaa3ba67bbcd9",
+      "expectedSHA256" : "2f435f629169cd303036716a26115a152ff2322203b189d4ea0123c99479ba50",
+      "id" : "491304e1318d13464866d6db",
+      "kind" : "replace",
+      "outputSHA256" : "b95a1becce1fc7619df883ffeffc8a73f4403b3c69a77b2888aaaa3ba67bbcd9",
+      "path" : "Sources/Domain/ItemRepository.swift"
+    }
+  ],
+  "ownership" : "managed",
+  "recipe" : "actor-backed-repository@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "b416ed16e15608e80fe3e0c7fa29a7917bb3724d0281f18809aa62ce937bfc3f",
+  "topologySHA256" : "3cbe3b0a45f34f90bc9830f1ba56136b9f2d3799c5af3e8c9374b7ccc35879c2",
+  "warnings" : [
+    "Managed repository drift was detected and will be regenerated."
+  ]
+}

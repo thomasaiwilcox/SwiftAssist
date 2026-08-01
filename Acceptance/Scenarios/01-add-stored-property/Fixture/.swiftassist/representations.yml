@@ -1,0 +1,7 @@
+schema: 1
+format: swiftassist-representation-registry
+families:
+  - id: task
+    canonical: { module: Domain, symbol: Task }
+    projections:
+      - { module: Domain, symbol: PersistedTask, policy: lossless }

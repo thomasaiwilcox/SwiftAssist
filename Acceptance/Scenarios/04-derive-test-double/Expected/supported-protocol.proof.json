@@ -1,0 +1,98 @@
+{
+  "afterSourceSnapshotSHA256" : "026e679f27bff47f199b105c1333a5042262b3bdcd60edc26e2d416e08c89b14",
+  "appliedOperations" : [
+    "3150366e51bfc78b73be2f1a"
+  ],
+  "approved" : [
+    {
+      "id" : "managed-test-double",
+      "provenance" : "scenario-SA-SCENARIO-04"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "a1a46ef8883da816988c66c72c12cc500e758d283f5fee71b1ed4b8466108d5f",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "managed-provenance",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-04-supported",
+  "metrics" : {
+    "filesCreated" : 1,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 1041,
+    "generatedLines" : 37,
+    "intentBytes" : 285,
+    "mechanicalExpansionRatio" : 3.6526315789473682,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 1
+  },
+  "recipe" : "derive-test-double@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

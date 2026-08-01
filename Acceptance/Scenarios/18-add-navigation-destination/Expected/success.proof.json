@@ -1,0 +1,106 @@
+{
+  "afterSourceSnapshotSHA256" : "c0ba6c8a7310264b23b1d4a5ce1e780d4814d00089731c0db4468e38d67164d6",
+  "appliedOperations" : [
+    "0771add769295a534e6b0f13"
+  ],
+  "approved" : [
+    {
+      "id" : "navigation-propagation",
+      "provenance" : "scenario-SA-SCENARIO-18"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "7e2afba4cfa767adb96f06df01e14f8345ebae678e0b9c97d25ea08227cbc365",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "navigation-propagation-sites",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-18-success",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 267,
+    "generatedLines" : 4,
+    "intentBytes" : 689,
+    "mechanicalExpansionRatio" : 0.3875181422351234,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "add-navigation-destination@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

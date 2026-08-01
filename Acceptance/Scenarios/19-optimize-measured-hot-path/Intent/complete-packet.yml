@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-19-complete
+recipe: optimize-measured-hot-path@1
+target: { symbol: ExactTarget }
+decisions: { workload: benchmark-1, baseline: baseline-json-sha256, behaviorFixture: outputs-json-sha256, minimumImprovement: ten-percent, regressionPolicy: thirty-samples }
+evidence: [baseline.json, assisted.json]
+ownership: in-place

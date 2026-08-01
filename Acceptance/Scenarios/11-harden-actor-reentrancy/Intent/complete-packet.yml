@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-11-complete
+recipe: harden-actor-reentrancy@1
+target: { symbol: ExactTarget }
+decisions: { strategy: generation-token, invalidatedResult: discard }
+evidence: [control-flow.json]
+ownership: in-place

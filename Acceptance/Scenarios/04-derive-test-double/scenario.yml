@@ -1,0 +1,28 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: derive-test-double
+proposalReference: SA-SCENARIO-04
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: derive-test-double@1
+fixture: Fixture
+variants:
+  - id: drift-regeneration
+    intent: Intent/drift-regeneration.yml
+    expected: Expected/drift-regeneration.plan.json
+    overlay: Variants/drift-regeneration
+  - id: overload-collision
+    intent: Intent/overload-collision.yml
+    expected: Expected/overload-collision.plan.json
+    overlay: Variants/overload-collision
+  - id: supported-protocol
+    intent: Intent/supported-protocol.yml
+    expected: Expected/supported-protocol.proof.json
+    approvals:
+      managed-test-double: scenario-SA-SCENARIO-04
+  - id: unsupported-requirement
+    intent: Intent/unsupported-requirement.yml
+    expected: Expected/unsupported-requirement.plan.json
+    overlay: Variants/unsupported-requirement
+admissionGates: [SA-GATE-OWNERSHIP, SA-GATE-STRICT-INTENT]

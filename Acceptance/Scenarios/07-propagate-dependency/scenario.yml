@@ -1,0 +1,18 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: propagate-dependency
+proposalReference: SA-SCENARIO-07
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: propagate-dependency@1
+fixture: Fixture
+admissionGates: [SA-GATE-COMPILER-IDENTITY, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
+variants:
+  - id: abstention
+    intent: Intent/abstention.yml
+    expected: Expected/abstention.plan.json
+  - id: success
+    intent: Intent/success.yml
+    expected: Expected/success.proof.json
+    approvals: { dependency-propagation: scenario-SA-SCENARIO-07 }

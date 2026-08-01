@@ -1,0 +1,102 @@
+{
+  "afterSourceSnapshotSHA256" : "70ff1eaf7ce825ee4042b9bbf148182feeb76702c261ff15559fe09c5a485dc5",
+  "appliedOperations" : [
+    "192c8411374967f14e33eaaf"
+  ],
+  "approved" : [
+    {
+      "id" : "dependency-propagation",
+      "provenance" : "scenario-SA-SCENARIO-07"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "c4048e95a3d08ce5edb9da018fbd1700e23a718b4437580b526ecbf613b0f869",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "semantic-change-approval",
+      "status" : "passed"
+    },
+    {
+      "name" : "dependency-propagation-sites",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-07-success",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 163,
+    "generatedLines" : 4,
+    "intentBytes" : 843,
+    "mechanicalExpansionRatio" : 0.1933570581257414,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "propagate-dependency@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

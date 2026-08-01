@@ -1,0 +1,98 @@
+{
+  "afterSourceSnapshotSHA256" : "e588e9ee87c3bc0f1c33161aa7d49404ab063a13cc76780a47530e00bdcced17",
+  "appliedOperations" : [
+    "adeddc8a3ccd7413eb357734"
+  ],
+  "approved" : [
+    {
+      "id" : "state-machine-contract",
+      "provenance" : "scenario-SA-SCENARIO-06"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "c94ad39efc08d69184c21237973c7d911674369fe3195f5b7a21f27a234093d5",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "managed-provenance",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-06-reachable",
+  "metrics" : {
+    "filesCreated" : 1,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 1149,
+    "generatedLines" : 46,
+    "intentBytes" : 487,
+    "mechanicalExpansionRatio" : 2.359342915811088,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 4
+  },
+  "recipe" : "state-machine@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

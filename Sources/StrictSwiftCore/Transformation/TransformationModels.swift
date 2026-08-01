@@ -86,6 +86,7 @@ extension ArchitectureBudgets {
 
 public struct VerificationContractDescriptor: Codable, Hashable, Sendable {
     public let changeContract: ChangeContract
+    public let recipeVerifier: String?
     public let requiresParse: Bool
     public let requiresBuild: Bool
     public let requiresTests: Bool
@@ -94,6 +95,7 @@ public struct VerificationContractDescriptor: Codable, Hashable, Sendable {
 
     public init(
         changeContract: ChangeContract,
+        recipeVerifier: String? = nil,
         requiresParse: Bool = true,
         requiresBuild: Bool = true,
         requiresTests: Bool = false,
@@ -101,6 +103,7 @@ public struct VerificationContractDescriptor: Codable, Hashable, Sendable {
         requiresManagedDriftCheck: Bool = false
     ) {
         self.changeContract = changeContract
+        self.recipeVerifier = recipeVerifier
         self.requiresParse = requiresParse
         self.requiresBuild = requiresBuild
         self.requiresTests = requiresTests
@@ -119,6 +122,8 @@ public struct TransformationDescriptor: Codable, Hashable, Sendable {
     public let supportedOwnershipModes: Set<SourceOwnershipMode>
     public let defaultAssessment: TransformationAssessment
     public let supportedSourceRoles: Set<SourceRole>
+    public let managedOutputRoots: [String]
+    public let intentSchema: TransformationIntentSchemaDescriptor
     public let verificationContract: VerificationContractDescriptor
     public let architectureBudgets: ArchitectureBudgets
     public let intentExample: String
@@ -134,6 +139,8 @@ public struct TransformationDescriptor: Codable, Hashable, Sendable {
         supportedOwnershipModes: Set<SourceOwnershipMode>,
         defaultAssessment: TransformationAssessment,
         supportedSourceRoles: Set<SourceRole>,
+        managedOutputRoots: [String] = [],
+        intentSchema: TransformationIntentSchemaDescriptor = .permissive,
         verificationContract: VerificationContractDescriptor,
         architectureBudgets: ArchitectureBudgets = ArchitectureBudgets(),
         intentExample: String,
@@ -148,6 +155,8 @@ public struct TransformationDescriptor: Codable, Hashable, Sendable {
         self.supportedOwnershipModes = supportedOwnershipModes
         self.defaultAssessment = defaultAssessment
         self.supportedSourceRoles = supportedSourceRoles
+        self.managedOutputRoots = managedOutputRoots.sorted()
+        self.intentSchema = intentSchema
         self.verificationContract = verificationContract
         self.architectureBudgets = architectureBudgets
         self.intentExample = intentExample
@@ -161,7 +170,7 @@ extension TransformationDescriptor {
     private enum CodingKeys: String, CodingKey {
         case id, version, title, summary, transformationClass
         case requiredPlanningCapabilities, supportedOwnershipModes, defaultAssessment
-        case supportedSourceRoles, verificationContract, architectureBudgets
+        case supportedSourceRoles, managedOutputRoots, intentSchema, verificationContract, architectureBudgets
         case intentExample, compatibilityAliases
     }
 
@@ -177,6 +186,11 @@ extension TransformationDescriptor {
             supportedOwnershipModes: Set(try container.decode([SourceOwnershipMode].self, forKey: .supportedOwnershipModes)),
             defaultAssessment: try container.decode(TransformationAssessment.self, forKey: .defaultAssessment),
             supportedSourceRoles: Set(try container.decode([SourceRole].self, forKey: .supportedSourceRoles)),
+            managedOutputRoots: try container.decodeIfPresent([String].self, forKey: .managedOutputRoots) ?? [],
+            intentSchema: try container.decodeIfPresent(
+                TransformationIntentSchemaDescriptor.self,
+                forKey: .intentSchema
+            ) ?? .permissive,
             verificationContract: try container.decode(VerificationContractDescriptor.self, forKey: .verificationContract),
             architectureBudgets: try container.decode(ArchitectureBudgets.self, forKey: .architectureBudgets),
             intentExample: try container.decode(String.self, forKey: .intentExample),
@@ -195,6 +209,8 @@ extension TransformationDescriptor {
         try container.encode(supportedOwnershipModes.sorted { $0.rawValue < $1.rawValue }, forKey: .supportedOwnershipModes)
         try container.encode(defaultAssessment, forKey: .defaultAssessment)
         try container.encode(supportedSourceRoles.sorted { $0.rawValue < $1.rawValue }, forKey: .supportedSourceRoles)
+        try container.encode(managedOutputRoots, forKey: .managedOutputRoots)
+        try container.encode(intentSchema, forKey: .intentSchema)
         try container.encode(verificationContract, forKey: .verificationContract)
         try container.encode(architectureBudgets, forKey: .architectureBudgets)
         try container.encode(intentExample, forKey: .intentExample)

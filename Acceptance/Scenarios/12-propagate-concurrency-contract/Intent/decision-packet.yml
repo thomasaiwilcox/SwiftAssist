@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-12-decisions
+recipe: propagate-concurrency-contract@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place

@@ -155,11 +155,17 @@ final class TransformationEngineTests: XCTestCase {
 
     func testRegistryIsVersionedDeterministicAndComplete() throws {
         let registry = TransformationRegistry.builtIn
-        XCTAssertEqual(registry.descriptors.count, 6)
-        XCTAssertEqual(Set(registry.descriptors.map(\.versionedID)).count, 6)
+        XCTAssertFalse(registry.descriptors.isEmpty)
+        XCTAssertEqual(
+            Set(registry.descriptors.map(\.versionedID)).count,
+            registry.descriptors.count
+        )
         XCTAssertEqual(registry.fingerprint.count, 64)
         XCTAssertNotNil(registry.descriptor(for: "derive-test-double@1"))
         XCTAssertNotNil(registry.descriptor(for: "strictswift-recompose@1"))
+        XCTAssertNotNil(registry.descriptor(for: "propagate-dependency@1"))
+        XCTAssertNotNil(registry.descriptor(for: "add-navigation-destination@1"))
+        XCTAssertNotNil(registry.descriptor(for: "migrate-callback-to-async@1"))
     }
 
     func testPublicRegistryAcceptsCustomRecipesAndRejectsDuplicates() throws {
@@ -167,7 +173,10 @@ final class TransformationEngineTests: XCTestCase {
         let registry = try TransformationRegistry(recipes: [recipe])
         XCTAssertEqual(registry.descriptors.map(\.versionedID), ["fixture-recipe@1"])
         XCTAssertThrowsError(try TransformationRegistry(recipes: [recipe, recipe]))
-        XCTAssertEqual(try TransformationRegistry.builtIn.adding([recipe]).descriptors.count, 7)
+        XCTAssertEqual(
+            try TransformationRegistry.builtIn.adding([recipe]).descriptors.count,
+            TransformationRegistry.builtIn.descriptors.count + 1
+        )
     }
 
     func testSchemaOnePlanRemainsReadableWithoutEmbeddedVerificationContract() throws {
@@ -277,8 +286,6 @@ final class TransformationEngineTests: XCTestCase {
               type: String?
               default: nil
               access: public
-            switchPolicy:
-              unprovenCompleteness: review
             ownership: in-place
             """,
             to: intentURL
@@ -731,6 +738,183 @@ final class TransformationEngineTests: XCTestCase {
         XCTAssertFalse(Parser.parse(source: content).hasError)
     }
 
+    func testBuiltInRecipeSchemasRejectUnknownIntentKeys() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("struct Task {}\n", to: root.appendingPathComponent("Sources/App/Task.swift"))
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: strict-property
+            recipe: add-stored-property@1
+            target: { symbol: Task }
+            property: { name: title, type: String, default: '""' }
+            unknownChoice: silently-ignored-before-strict-schemas
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+        do {
+            _ = try await TransformationEngine().plan(
+                intentURL: intentURL,
+                projectRoot: root,
+                outputPlanURL: root.appendingPathComponent("plan.json")
+            )
+            XCTFail("Expected unknown intent key rejection")
+        } catch let error as TransformationError {
+            guard case .invalidIntent(let detail) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertTrue(detail.contains("unknown intent key"))
+        }
+    }
+
+    func testStoredPropertyRequiresExactExistingDeclarationForSatisfaction() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceURL = root.appendingPathComponent("Sources/App/Task.swift")
+        try write("struct Task { var title: Int = 0 }\n", to: sourceURL)
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: exact-property
+            recipe: add-stored-property@1
+            target: { symbol: Task }
+            property: { name: title, type: String, default: '""' }
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+        let (blocked, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("blocked/plan.json")
+        )
+        XCTAssertEqual(blocked.assessment, .blocked)
+        XCTAssertTrue(blocked.operations.isEmpty)
+        XCTAssertTrue(blocked.blockers.contains { $0.contains("does not exactly match") })
+
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: exact-property
+            recipe: add-stored-property@1
+            target: { symbol: Task }
+            property: { name: title, type: Int, default: "0" }
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+        let (satisfied, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("satisfied/plan.json")
+        )
+        XCTAssertEqual(satisfied.assessment, .automatic)
+        XCTAssertTrue(satisfied.operations.isEmpty)
+    }
+
+    func testTestDoubleRejectsOverloadedRequirementNames() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            """
+            public protocol Loader: Sendable {
+                func load(id: Int) async -> String
+                func load(name: String) async -> String
+            }
+            """ + "\n",
+            to: root.appendingPathComponent("Sources/App/Loader.swift")
+        )
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: overloaded-loader
+            recipe: derive-test-double@1
+            target: { symbol: Loader }
+            testDouble: { name: LoaderDouble }
+            output: Tests/AppTests/Generated/LoaderDouble.swift
+            ownership: managed
+            """,
+            to: intentURL
+        )
+        let (plan, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("plan.json")
+        )
+        XCTAssertEqual(plan.assessment, .blocked)
+        XCTAssertTrue(plan.operations.isEmpty)
+        XCTAssertTrue(plan.blockers.contains { $0.contains("unique function names") })
+    }
+
+    func testManagedRepositoryDetectsExactDriftAndSourceRoleViolations() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("public struct Item: Sendable {}\n", to: root.appendingPathComponent("Sources/App/Item.swift"))
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: item-repository
+            recipe: actor-backed-repository@1
+            repository: { name: ItemRepository, entity: Item, identifier: Int }
+            output: Sources/App/ItemRepository.swift
+            ownership: managed
+            """,
+            to: intentURL
+        )
+        let firstPlanURL = root.appendingPathComponent("first/plan.json")
+        let (first, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: firstPlanURL
+        )
+        let blob = try XCTUnwrap(first.operations.first?.blobSHA256)
+        let generated = try String(
+            contentsOf: firstPlanURL.deletingLastPathComponent().appendingPathComponent("blobs/\(blob)"),
+            encoding: .utf8
+        )
+        try write(generated + "// manual drift\n", to: root.appendingPathComponent("Sources/App/ItemRepository.swift"))
+
+        let (drift, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("drift/plan.json")
+        )
+        XCTAssertEqual(drift.operations.map(\.kind), [.replace])
+        XCTAssertEqual(drift.approvals.map(\.id), ["managed-repository-regeneration"])
+
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: invalid-test-repository
+            recipe: actor-backed-repository@1
+            repository: { name: TestRepository, entity: Item, identifier: Int }
+            output: Tests/AppTests/TestRepository.swift
+            ownership: managed
+            """,
+            to: intentURL
+        )
+        let (roleBlocked, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("role/plan.json")
+        )
+        XCTAssertEqual(roleBlocked.assessment, .blocked)
+        XCTAssertTrue(roleBlocked.operations.isEmpty)
+        XCTAssertTrue(roleBlocked.blockers.contains { $0.contains("source role 'test'") })
+    }
+
     func testGeneratedTransformationReferenceMatchesExecutableRegistry() throws {
         let reference = try String(
             contentsOf: repositoryRoot()
@@ -769,6 +953,58 @@ final class TransformationEngineTests: XCTestCase {
         XCTAssertEqual(comparison.totalTokenReductionPercent, 40, accuracy: 0.001)
         XCTAssertEqual(comparison.visibleByteReductionPercent, 40, accuracy: 0.001)
         XCTAssertEqual(comparison.compileRepairTurnReductionPercent, 50, accuracy: 0.001)
+    }
+
+    func testSemanticOperationsRequireAndExecuteBoundRecipeVerifier() async throws {
+        let root = try temporaryProject(withPackage: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("public struct Existing {}\n", to: root.appendingPathComponent("Sources/Existing.swift"))
+        let intent = root.appendingPathComponent("intent.yml")
+        try write("""
+        schema: 1
+        format: swiftassist-transformation-intent
+        id: semantic-fixture
+        recipe: unsafe-refactor-fixture@1
+        """, to: intent)
+
+        let unboundRegistry = try TransformationRegistry(recipes: [
+            SemanticVerifierFixtureRecipe(boundVerifier: false),
+        ])
+        let unboundPlanURL = root.appendingPathComponent("unbound/plan.json")
+        let (unbound, _) = try await TransformationEngine(registry: unboundRegistry).plan(
+            intentURL: intent,
+            projectRoot: root,
+            outputPlanURL: unboundPlanURL
+        )
+        XCTAssertEqual(unbound.assessment, .blocked)
+        XCTAssertTrue(unbound.operations.isEmpty)
+        XCTAssertTrue(unbound.blockers.contains { $0.contains("without a bound recipe verifier") })
+
+        let boundRegistry = try TransformationRegistry(recipes: [
+            SemanticVerifierFixtureRecipe(boundVerifier: true),
+        ])
+        let boundPlanURL = root.appendingPathComponent("bound/plan.json")
+        let (bound, _) = try await TransformationEngine(registry: boundRegistry).plan(
+            intentURL: intent,
+            projectRoot: root,
+            outputPlanURL: boundPlanURL
+        )
+        XCTAssertEqual(bound.assessment, .review)
+        XCTAssertEqual(bound.operations.count, 1)
+        let proof = try await TransformationEngine(registry: boundRegistry).verifyAndApply(
+            planURL: boundPlanURL,
+            projectRoot: root,
+            approvals: [],
+            approvalProvenance: [:]
+        )
+        XCTAssertEqual(proof.status, .failed)
+        XCTAssertEqual(
+            proof.checks.first(where: { $0.name == "fixture-required-verifier" })?.status,
+            .failed
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: root.appendingPathComponent("Sources/New.swift").path)
+        )
     }
 
     private func temporaryProject(withPackage: Bool = true) throws -> URL {
@@ -900,6 +1136,50 @@ private struct FixtureTransformationRecipe: TransformationRecipe {
             assessment: .automatic,
             ownership: .inPlace,
             operations: []
+        )
+    }
+}
+
+private struct SemanticVerifierFixtureRecipe: TransformationRecipe {
+    let boundVerifier: Bool
+
+    var descriptor: TransformationDescriptor {
+        TransformationDescriptor(
+            id: "unsafe-refactor-fixture",
+            version: 1,
+            title: "Semantic verifier fixture",
+            summary: "Exercises semantic verifier admission.",
+            transformationClass: .explicitPolicy,
+            requiredPlanningCapabilities: [.syntax],
+            supportedOwnershipModes: [.inPlace],
+            defaultAssessment: .review,
+            supportedSourceRoles: [.production],
+            verificationContract: VerificationContractDescriptor(
+                changeContract: .refactor,
+                recipeVerifier: boundVerifier ? "fixture-required-verifier" : nil,
+                requiresBuild: false,
+                requiresTests: false
+            ),
+            intentExample: "recipe: unsafe-refactor-fixture@1"
+        )
+    }
+
+    func plan(
+        intent: TransformationIntent,
+        snapshot: WorkspaceSnapshot,
+        configuration: Configuration,
+        policy: TransformationPolicy
+    ) throws -> TransformationDraft {
+        TransformationDraft(
+            assessment: .review,
+            ownership: .inPlace,
+            operations: [.init(
+                kind: .create,
+                path: "Sources/New.swift",
+                newContent: "public struct New {}\n",
+                affectedSymbols: ["New"]
+            )],
+            introducedTypes: 1
         )
     }
 }

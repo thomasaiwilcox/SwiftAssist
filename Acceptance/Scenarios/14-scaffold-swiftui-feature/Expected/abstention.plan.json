@@ -1,0 +1,57 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 1,
+    "maximumGeneratedBytes" : 8000,
+    "maximumGeneratedLines" : 90,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 2,
+    "maximumTypesIntroduced" : 2
+  },
+  "changeContract" : "additive",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "exact existing symbol"
+      ],
+      "id" : "existing-domain-command",
+      "impact" : "The scaffold must not become a second source of domain behavior.",
+      "prompt" : "Name the existing domain command represented by the injected action closure."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-14-abstention",
+  "intentSHA256" : "8f66bed95b0a3a29cf3813a5cadf899f2209f1a6d8c816a8bf9f1b95039be574",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 314,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "managed",
+  "recipe" : "scaffold-swiftui-feature@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "aa133bee99194a5c56d784bf09bc44ed6bf5c9495b2ab8824e357525c07f1c09",
+  "topologySHA256" : "06c176e70fd0c7abc0cdc2a5c6152c3cbc8c004576a53884552928a993e12e90",
+  "warnings" : [
+
+  ]
+}

@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-18-success
+recipe: add-navigation-destination@1
+route: { name: taskReview, payload: Int, urlPattern: /tasks/:id/review, presentationTitle: Task }
+restoration: restorable
+platforms: [iPhone, Mac]
+sites:
+  - { path: Sources/Navigation/Route.swift, symbol: Route.taskReview, role: route, anchor: "    // swiftassist:routes" }
+  - { path: Sources/Navigation/Route.swift, symbol: parseRoute, role: parser, anchor: "    // swiftassist:parser" }
+  - { path: Sources/Navigation/Route.swift, symbol: presentation, role: presentation, anchor: "    // swiftassist:presentation" }
+ownership: in-place

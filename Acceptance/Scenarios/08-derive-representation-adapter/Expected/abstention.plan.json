@@ -1,0 +1,58 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 1,
+    "maximumGeneratedBytes" : 12000,
+    "maximumGeneratedLines" : 160,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 2,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "managed-generation",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "use a lossless direct/renamed mapping",
+        "defer to a reviewed future recipe"
+      ],
+      "id" : "non-lossless-field-policy",
+      "impact" : "The v1 recipe generates only independently round-trippable field mappings.",
+      "prompt" : "Provide product-specific transformation, default, omission or loss evidence outside this bounded v1 recipe."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-08-abstention",
+  "intentSHA256" : "46f616c9e708ad92de0ce0cebf734bfa8ca1ddeef355705f647be2212c6a0e92",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 408,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "managed",
+  "recipe" : "derive-representation-adapter@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "fd78c36d59194e60e31ea0856937f83b8f5240b829e1a9b2b24dc693d1a7ba36",
+  "topologySHA256" : "4fcfaf1ce33d176c7199752d5e5c9c432ab419b7be2c3adcbc2471d5c5596a6d",
+  "warnings" : [
+
+  ]
+}

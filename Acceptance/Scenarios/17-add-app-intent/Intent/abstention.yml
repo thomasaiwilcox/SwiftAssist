@@ -1,0 +1,10 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-17-abstention
+recipe: add-app-intent@1
+intent: { name: CompleteTaskIntent, title: Complete Task, description: Completes an existing task. }
+parameter: { name: taskID, type: String, title: Task }
+command: { type: MissingCommand, method: perform }
+availability: { platform: macOS, introduced: "14.0" }
+output: Sources/IntentFeature/Generated/CompleteTaskIntent.swift
+ownership: managed

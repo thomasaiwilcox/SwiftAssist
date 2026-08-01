@@ -1,0 +1,10 @@
+{
+  "facts" : [
+    "dirty-source-preserved",
+    "declared-operation-count=1"
+  ],
+  "format" : "swiftassist-platform-scenario-expectation",
+  "schema" : 1,
+  "status" : "passed",
+  "variant" : "dirty-baseline"
+}

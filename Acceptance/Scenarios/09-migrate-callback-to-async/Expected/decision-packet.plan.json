@@ -1,0 +1,103 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 0,
+    "maximumGeneratedBytes" : 0,
+    "maximumGeneratedLines" : 0,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "refactor",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "explicit-cancel-handle",
+        "operation-cancellation-handler"
+      ],
+      "id" : "cancellationPropagation",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define how task cancellation reaches the callback operation."
+    },
+    {
+      "allowedValues" : [
+        "one release",
+        "deprecated window",
+        "permanent boundary"
+      ],
+      "id" : "compatibilityLifetime",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define how long the callback compatibility wrapper remains."
+    },
+    {
+      "allowedValues" : [
+        "checked-throwing",
+        "checked-nonthrowing"
+      ],
+      "id" : "continuationStrategy",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Select the exact checked-continuation and single-resume strategy."
+    },
+    {
+      "allowedValues" : [
+        "preserve identity",
+        "explicit mapping table"
+      ],
+      "id" : "errorMapping",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define preservation or mapping of callback errors."
+    },
+    {
+      "allowedValues" : [
+        "explicit actor or executor"
+      ],
+      "id" : "isolation",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Declare executor or actor isolation for callback and resumption."
+    },
+    {
+      "allowedValues" : [
+        "single terminal callback",
+        "explicit multi-callback policy"
+      ],
+      "id" : "ordering",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "State callback ordering and repeat-callback assumptions."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-09-decisions",
+  "intentSHA256" : "9cdda22267e43cccd8c85a0ba1ee723830ed67f4e8db638703d10918d7d84280",
+  "manualExtensionPoints" : [
+    "No source operation is authorised by this evidence-milestone recipe."
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 211,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "migrate-callback-to-async@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
+  "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
+  "warnings" : [
+
+  ]
+}

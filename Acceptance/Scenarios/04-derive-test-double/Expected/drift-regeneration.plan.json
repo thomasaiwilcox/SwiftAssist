@@ -1,0 +1,64 @@
+{
+  "approvals" : [
+    {
+      "id" : "managed-test-double-regeneration",
+      "reason" : "Managed output drifted from the exact protocol-derived representation."
+    }
+  ],
+  "assessment" : "review",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "managed-generation",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-04-drift",
+  "intentSHA256" : "3d879e3edfe8085f90d8d50acf36a899dfa67a0941ea1695ea0afc4321f9c925",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 819,
+    "generatedLines" : 28,
+    "intentBytes" : 281,
+    "mechanicalExpansionRatio" : 2.9145907473309607,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+    {
+      "affectedSymbols" : [
+        "Loader",
+        "LoaderDouble"
+      ],
+      "blobSHA256" : "1d1da380a61418e55d82931a06aefbe4fed9f8f065062bc4c57b1f01b3d78a9d",
+      "expectedSHA256" : "18c366413450749eeec7c1d1624a4f4b85fdc0cc1794bbf8b0f63eada0b67da3",
+      "id" : "2890216a900875baea2633f5",
+      "kind" : "replace",
+      "outputSHA256" : "1d1da380a61418e55d82931a06aefbe4fed9f8f065062bc4c57b1f01b3d78a9d",
+      "path" : "Tests/DomainTests/Generated/LoaderDouble.swift"
+    }
+  ],
+  "ownership" : "managed",
+  "recipe" : "derive-test-double@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "a24b8f97534895fb3d5940d6f395f687bfc3e5b9ed9025b251c28783c4c6d1be",
+  "topologySHA256" : "a7eac72bd157c9edc10285afead38386c59389cac7070a6038ad82fd68c92e85",
+  "warnings" : [
+    "Managed output drift was detected and will be regenerated."
+  ]
+}

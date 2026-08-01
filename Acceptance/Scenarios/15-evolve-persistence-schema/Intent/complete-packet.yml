@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-15-complete
+recipe: evolve-persistence-schema@1
+target: { symbol: ExactTarget }
+decisions: { schemaVersions: v1-to-v2, optionality: optional, derivation: nil-default, relationships: preserve, cloudKit: not-applicable, failurePolicy: abort-and-preserve }
+evidence: [old-store.sqlite]
+ownership: in-place

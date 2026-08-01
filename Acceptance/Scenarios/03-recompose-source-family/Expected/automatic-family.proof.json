@@ -1,0 +1,105 @@
+{
+  "afterSourceSnapshotSHA256" : "fb66cf27f4e91f0d2406cc49d948ac289d9f650cbc142065775af2cedbc0adf4",
+  "appliedOperations" : [
+    "37a48742b253037239011dae",
+    "3d0cd60b318caf43fc395283",
+    "ecd0b40d6041d511b1f2cb34"
+  ],
+  "approved" : [
+
+  ],
+  "beforeSourceSnapshotSHA256" : "4b362d1c348b6c908ae1e80d349b2a551652d19c0143f6d1301435cae315cf29",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "declaration-preservation",
+      "status" : "passed"
+    },
+    {
+      "name" : "public-api-equivalence",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "compiler-diagnostics",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-03-automatic",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 2,
+    "filesReplaced" : 1,
+    "generatedBytes" : 162,
+    "generatedLines" : 12,
+    "intentBytes" : 169,
+    "mechanicalExpansionRatio" : 0.9585798816568047,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "recompose-source-family@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

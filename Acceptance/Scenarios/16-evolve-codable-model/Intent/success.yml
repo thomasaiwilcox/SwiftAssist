@@ -1,0 +1,9 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-16-success
+recipe: evolve-codable-model@1
+target: { symbol: Task }
+property: { name: note, type: String?, codingKey: note, access: public }
+historicalFixtures: [Tests/DomainTests/Fixtures/task-v1.json]
+unknownEnumPolicy: not-applicable
+ownership: in-place

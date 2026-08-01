@@ -1,0 +1,94 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 0,
+    "maximumGeneratedBytes" : 0,
+    "maximumGeneratedLines" : 0,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "refactor",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "deinit",
+        "lifecycle method",
+        "structured scope"
+      ],
+      "id" : "cancellationPoint",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Name the deterministic cancellation point."
+    },
+    {
+      "allowedValues" : [
+        "no",
+        "yes with justification"
+      ],
+      "id" : "detachedIntent",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "State whether detached execution is genuinely required."
+    },
+    {
+      "allowedValues" : [
+        "required",
+        "not required"
+      ],
+      "id" : "inheritance",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "State whether actor, priority and task-local inheritance is required."
+    },
+    {
+      "allowedValues" : [
+        "type and stored task property"
+      ],
+      "id" : "lifecycleOwner",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Name the exact lifecycle owner."
+    },
+    {
+      "allowedValues" : [
+        "awaited result",
+        "owned error handler"
+      ],
+      "id" : "resultHandling",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define result and error consumption."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-10-decisions",
+  "intentSHA256" : "0cb8739fec697024237d418840179439857a8a51c3dfcf05282f12b935feedf7",
+  "manualExtensionPoints" : [
+    "No source operation is authorised by this evidence-milestone recipe."
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 210,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "establish-task-ownership@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
+  "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
+  "warnings" : [
+
+  ]
+}

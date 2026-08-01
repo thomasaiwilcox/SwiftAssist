@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-09-complete
+recipe: migrate-callback-to-async@1
+target: { symbol: ExactTarget }
+decisions: { continuationStrategy: checked-throwing, cancellationPropagation: explicit-cancel-handle, isolation: MainActor, compatibilityLifetime: one-release, errorMapping: preserve-identity, ordering: single-terminal-callback }
+evidence: [compiler-diagnostics.json]
+ownership: in-place

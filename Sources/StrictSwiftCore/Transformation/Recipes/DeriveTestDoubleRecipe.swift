@@ -105,6 +105,18 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
         supportedOwnershipModes: [.managed],
         defaultAssessment: .review,
         supportedSourceRoles: [.test],
+        managedOutputRoots: ["Tests"],
+        intentSchema: TransformationIntentSchemaDescriptor(fields: [
+            .object("target", required: true, fields: [
+                .string("symbol", required: true),
+            ]),
+            .object("testDouble", required: true, fields: [
+                .string("name", required: true),
+            ]),
+            .strings("imports"),
+            .string("output", required: true),
+            .string("ownership", required: true, allowed: ["managed"]),
+        ]),
         verificationContract: VerificationContractDescriptor(
             changeContract: .managedGeneration,
             requiresBuild: true,
@@ -139,6 +151,10 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
             )
         }
         try SyntaxRecipeSupport.validateIdentifier(typeName, field: "testDouble.name")
+        let imports = intent.strings("imports") ?? []
+        for module in imports {
+            try SyntaxRecipeSupport.validateIdentifier(module, field: "imports")
+        }
         try TransformationPathValidator.validate(output)
         guard output.hasPrefix("Tests/") || output.contains("/Tests/") else {
             return blocked("Managed test doubles must be written beneath a test source root.")
@@ -179,6 +195,12 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
         guard !locator.functions.isEmpty else {
             return blocked("Protocol '\(protocolName)' has no supported async function requirements.")
         }
+        let functionNames = locator.functions.map(\.name)
+        guard Set(functionNames).count == functionNames.count else {
+            return blocked(
+                "derive-test-double@1 requires unique function names because handler storage and invocation counts are name-keyed."
+            )
+        }
         let destination = snapshot.projectRoot.appendingPathComponent(output)
         if FileManager.default.fileExists(atPath: destination.path) {
             let existing = try String(contentsOf: destination, encoding: .utf8)
@@ -188,6 +210,7 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
                 protocolName: protocolName,
                 typeName: typeName,
                 intentID: intent.id,
+                imports: imports,
                 functions: locator.functions
             )
         }
@@ -195,6 +218,7 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
             protocolName: protocolName,
             typeName: typeName,
             intentID: intent.id,
+            imports: imports,
             functions: locator.functions
         )
         return TransformationDraft(
@@ -230,6 +254,7 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
         protocolName: String,
         typeName: String,
         intentID: String,
+        imports: [String],
         functions: [TestDoubleFunction]
     ) -> TransformationDraft {
         guard existing.contains("Recipe: \(descriptor.versionedID)"),
@@ -240,6 +265,7 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
             protocolName: protocolName,
             typeName: typeName,
             intentID: intentID,
+            imports: imports,
             functions: functions
         )
         guard existing != expected else { return satisfied() }
@@ -269,6 +295,7 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
         protocolName: String,
         typeName: String,
         intentID: String,
+        imports: [String],
         functions: [TestDoubleFunction]
     ) -> String {
         var lines = [
@@ -277,11 +304,13 @@ struct DeriveTestDoubleRecipe: TransformationRecipe {
             "// Intent: \(intentID)",
             "// Content identity is bound by the transformation plan.",
             "// Do not edit directly.",
-            "",
-            "public actor \(typeName): \(protocolName) {",
-            "    private var invocationCounts: [String: Int] = [:]",
             ""
         ]
+        lines.append(contentsOf: imports.sorted().map { "import \($0)" })
+        if !imports.isEmpty { lines.append("") }
+        lines.append("public actor \(typeName): \(protocolName) {")
+        lines.append("    private var invocationCounts: [String: Int] = [:]")
+        lines.append("")
         for function in functions {
             let closureParameters = function.parameters.map(\.type).joined(separator: ", ")
             let throwing = function.isThrowing ? " throws" : ""

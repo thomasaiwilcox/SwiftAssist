@@ -1,0 +1,9 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-07-abstention
+recipe: propagate-dependency@1
+dependency: { name: weatherService, type: WeatherService }
+providers: { live: LiveWeatherService, test: StubWeatherService, preview: PreviewWeatherService }
+sites:
+  - { path: Sources/App/AppDependencies.swift, symbol: AppDependencies.weatherService, role: owner, anchor: "    // swiftassist:owner" }
+ownership: in-place

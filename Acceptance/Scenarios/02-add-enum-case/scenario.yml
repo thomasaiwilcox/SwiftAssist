@@ -1,0 +1,30 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: add-enum-case
+proposalReference: SA-SCENARIO-02
+availability: implemented
+execution: plan-apply
+kind: recipe
+recipe: add-enum-case@1
+fixture: Fixture
+variants:
+  - id: already-present
+    intent: Intent/already-present.yml
+    expected: Expected/already-present.plan.json
+    overlay: Variants/already-present
+  - id: build-consequence
+    intent: Intent/build-consequence.yml
+    expected: Expected/build-consequence.proof.json
+    overlay: Variants/exhaustive-switch
+    approvals:
+      enum-case-policy: scenario-SA-SCENARIO-02
+  - id: missing-switch-policy
+    intent: Intent/missing-switch-policy.yml
+    expected: Expected/missing-switch-policy.plan.json
+    overlay: Variants/exhaustive-switch
+  - id: review-success
+    intent: Intent/review-success.yml
+    expected: Expected/review-success.proof.json
+    approvals:
+      enum-case-policy: scenario-SA-SCENARIO-02
+admissionGates: [SA-GATE-STRICT-INTENT]

@@ -1,0 +1,95 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 0,
+    "maximumGeneratedBytes" : 0,
+    "maximumGeneratedLines" : 0,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "refactor",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "exact source location"
+      ],
+      "id" : "creationSite",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Name the sole creation site."
+    },
+    {
+      "allowedValues" : [
+        "persistent",
+        "recreated"
+      ],
+      "id" : "identity",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "State whether identity persists across view recreation."
+    },
+    {
+      "allowedValues" : [
+        "view",
+        "ancestor",
+        "environment",
+        "application"
+      ],
+      "id" : "lifetimeOwner",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Name the lifetime owner."
+    },
+    {
+      "allowedValues" : [
+        "read-only",
+        "binding",
+        "action-only"
+      ],
+      "id" : "mutationRights",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Define child mutation rights."
+    },
+    {
+      "allowedValues" : [
+        "exact symbol and owner"
+      ],
+      "id" : "sourceOfTruth",
+      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
+      "prompt" : "Name the single source of truth."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "intentID" : "scenario-13-decisions",
+  "intentSHA256" : "2008cc64fa1ae08c657a07f44873035a6899e0dc7af3365a87c57389e2caadf6",
+  "manualExtensionPoints" : [
+    "No source operation is authorised by this evidence-milestone recipe."
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 217,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "correct-swiftui-state-ownership@1",
+  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
+  "schema" : 1,
+  "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
+  "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
+  "warnings" : [
+
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "afterSourceSnapshotSHA256" : "78c10ee465240e185887ffafd9df7c345bfcea7e42a2355a46ca2390e0a4f3e7",
+  "appliedOperations" : [
+    "539eadb46b67f3fd46a7832d"
+  ],
+  "approved" : [
+    {
+      "id" : "repository-architecture",
+      "provenance" : "scenario-SA-SCENARIO-05"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "f0fcc59f0f64b4ff961705ece491e7a64741ab3dffc30250d47d2fc6816d0087",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-05-one-shot",
+  "metrics" : {
+    "filesCreated" : 1,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 733,
+    "generatedLines" : 31,
+    "intentBytes" : 266,
+    "mechanicalExpansionRatio" : 2.755639097744361,
+    "protocolsIntroduced" : 1,
+    "typesIntroduced" : 2
+  },
+  "recipe" : "actor-backed-repository@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

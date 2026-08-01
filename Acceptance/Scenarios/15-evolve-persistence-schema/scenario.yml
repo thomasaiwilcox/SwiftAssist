@@ -1,0 +1,13 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: evolve-persistence-schema
+proposalReference: SA-SCENARIO-15
+availability: evidence-milestone
+execution: plan-only
+kind: recipe
+recipe: evolve-persistence-schema@1
+fixture: Fixture
+admissionGates: [SA-GATE-COMPILER-IDENTITY, SA-GATE-HISTORICAL-FIXTURES, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
+variants:
+  - { id: complete-packet, intent: Intent/complete-packet.yml, expected: Expected/complete-packet.plan.json }
+  - { id: decision-packet, intent: Intent/decision-packet.yml, expected: Expected/decision-packet.plan.json }

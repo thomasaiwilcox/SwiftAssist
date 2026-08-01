@@ -256,6 +256,26 @@ public struct TransformationEngine: Sendable {
         result.checks.append(contentsOf: contract.checks)
         result.failed = contract.failed
         guard !result.failed else { return result }
+        let recipeVerification = try recipe(for: preparation.plan.recipe).verify(
+            intent: preparation.intent,
+            plan: preparation.plan,
+            before: preparation.snapshot,
+            after: transformed,
+            projectRoot: shadow.root
+        )
+        result.checks.append(contentsOf: recipeVerification.checks)
+        if let requiredVerifier = descriptor.verificationContract.recipeVerifier,
+           !recipeVerification.checks.contains(where: { $0.name == requiredVerifier }) {
+            result.checks.append(.init(
+                name: requiredVerifier,
+                status: .failed,
+                detail: "The recipe did not produce its contractually required verifier check."
+            ))
+            result.failed = true
+        } else {
+            result.failed = recipeVerification.failed
+        }
+        guard !result.failed else { return result }
         if descriptor.verificationContract.requiresManagedDriftCheck,
            descriptor.verificationContract.changeContract != .managedGeneration {
             let managed = ChangeContractVerifier.verifyManagedProvenance(plan: preparation.plan, after: transformed)
@@ -420,6 +440,7 @@ public struct TransformationEngine: Sendable {
     ) throws -> TransformationPlan {
         let recipe = try recipe(for: intent.recipe)
         let descriptor = recipe.descriptor
+        try descriptor.intentSchema.validate(intent)
         if let ownership = intent.ownership,
            !descriptor.supportedOwnershipModes.contains(ownership) {
             throw TransformationError.invalidIntent(
@@ -450,7 +471,21 @@ public struct TransformationEngine: Sendable {
         let effectiveBudgets = intersect(descriptor.architectureBudgets, policy.budgets)
         let metrics = metrics(for: draft, intent: intent, snapshot: snapshot)
         var blockers = draft.blockers
+        if [.migration, .refactor].contains(descriptor.verificationContract.changeContract),
+           !draft.operations.isEmpty,
+           descriptor.verificationContract.recipeVerifier == nil {
+            blockers.append(
+                "\(descriptor.versionedID) cannot emit \(descriptor.verificationContract.changeContract.rawValue) operations without a bound recipe verifier."
+            )
+        }
         blockers.append(contentsOf: budgetBlockers(metrics: metrics, budgets: effectiveBudgets))
+        blockers.append(contentsOf: try operationAuthorityBlockers(
+            draft: draft,
+            descriptor: descriptor,
+            snapshot: snapshot,
+            configuration: configuration,
+            policy: policy
+        ))
         let shouldOmitOperations = !draft.decisions.isEmpty || !blockers.isEmpty ||
             draft.assessment == .protected || draft.assessment == .blocked
         let operations: [TransformationOperation]
@@ -608,6 +643,51 @@ public struct TransformationEngine: Sendable {
         if metrics.generatedLines > budgets.maximumGeneratedLines { blockers.append("Generates \(metrics.generatedLines) lines; budget permits \(budgets.maximumGeneratedLines).") }
         if metrics.generatedBytes > budgets.maximumGeneratedBytes { blockers.append("Generates \(metrics.generatedBytes) bytes; budget permits \(budgets.maximumGeneratedBytes).") }
         return blockers
+    }
+
+    private func operationAuthorityBlockers(
+        draft: TransformationDraft,
+        descriptor: TransformationDescriptor,
+        snapshot: WorkspaceSnapshot,
+        configuration: Configuration,
+        policy: TransformationPolicy
+    ) throws -> [String] {
+        var blockers: [String] = []
+        let sourcesByPath = Dictionary(uniqueKeysWithValues: snapshot.sources.map { ($0.path, $0) })
+        let classifier = SourceRoleClassifier(
+            projectRoot: snapshot.projectRoot,
+            mappings: configuration.advanced.scopeSettings.roleMappings
+        )
+        let managedRoots = descriptor.managedOutputRoots.isEmpty
+            ? [policy.managedRoot]
+            : descriptor.managedOutputRoots
+        for operation in draft.operations {
+            try TransformationPathValidator.validate(operation.path)
+            let role: SourceRole
+            if let source = sourcesByPath[operation.path] {
+                role = source.sourceRole
+            } else {
+                let url = snapshot.projectRoot.appendingPathComponent(operation.path)
+                role = try classifier.classify(url).role
+            }
+            if !descriptor.supportedSourceRoles.contains(role) {
+                blockers.append(
+                    "Operation '\(operation.path)' has source role '\(role.rawValue)', which \(descriptor.versionedID) does not support."
+                )
+            }
+            if draft.ownership == .managed,
+               operation.kind != .delete,
+               !managedRoots.contains(where: { Self.path(operation.path, isWithin: $0) }) {
+                blockers.append(
+                    "Managed operation '\(operation.path)' is outside admitted roots: \(managedRoots.sorted().joined(separator: ", "))."
+                )
+            }
+        }
+        return blockers.sorted()
+    }
+
+    private static func path(_ path: String, isWithin root: String) -> Bool {
+        path == root || path.hasPrefix(root + "/")
     }
 
     private func validateFreshPlan(

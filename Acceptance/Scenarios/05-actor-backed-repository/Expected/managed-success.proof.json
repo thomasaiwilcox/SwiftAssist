@@ -1,0 +1,106 @@
+{
+  "afterSourceSnapshotSHA256" : "d1e054065b6986aaf3fa18c55fce35ec40475338b6a93226107baa2f2c8e6a50",
+  "appliedOperations" : [
+    "539eadb46b67f3fd46a7832d"
+  ],
+  "approved" : [
+    {
+      "id" : "repository-architecture",
+      "provenance" : "scenario-SA-SCENARIO-05"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "f0fcc59f0f64b4ff961705ece491e7a64741ab3dffc30250d47d2fc6816d0087",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "managed-provenance",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-05-managed",
+  "metrics" : {
+    "filesCreated" : 1,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 816,
+    "generatedLines" : 34,
+    "intentBytes" : 264,
+    "mechanicalExpansionRatio" : 3.090909090909091,
+    "protocolsIntroduced" : 1,
+    "typesIntroduced" : 2
+  },
+  "recipe" : "actor-backed-repository@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

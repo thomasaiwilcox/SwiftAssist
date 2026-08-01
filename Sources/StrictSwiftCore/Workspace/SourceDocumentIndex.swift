@@ -125,6 +125,7 @@ public struct SourceDocumentIndex: Sendable {
 
             let relationshipCollector = RelationshipCollector(
                 path: relativePath,
+                source: file.source(),
                 converter: file.cachedLocationConverter
             )
             relationshipCollector.walk(file.tree)
@@ -184,11 +185,13 @@ public struct SourceDocumentIndex: Sendable {
 private final class RelationshipCollector: SyntaxVisitor {
     let path: String
     let converter: SourceLocationConverter
+    let bytes: [UInt8]
     var conformances: [IndexedConformance] = []
     var switches: [IndexedSwitch] = []
 
-    init(path: String, converter: SourceLocationConverter) {
+    init(path: String, source: String, converter: SourceLocationConverter) {
         self.path = path
+        bytes = Array(source.utf8)
         self.converter = converter
         super.init(viewMode: .sourceAccurate)
     }
@@ -214,7 +217,11 @@ private final class RelationshipCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        collectConformances(typeName: node.extendedType.trimmedDescription, clause: node.inheritanceClause, position: node.positionAfterSkippingLeadingTrivia)
+        collectConformances(
+            typeName: sourceText(node.extendedType),
+            clause: node.inheritanceClause,
+            position: node.positionAfterSkippingLeadingTrivia
+        )
         return .visitChildren
     }
 
@@ -228,14 +235,14 @@ private final class RelationshipCollector: SyntaxVisitor {
             case .default:
                 hasDefault = true
             case .case(let label):
-                labels.append(label.caseItems.trimmedDescription)
+                labels.append(sourceText(label.caseItems))
             @unknown default:
                 break
             }
         }
         switches.append(
             IndexedSwitch(
-                subject: node.subject.trimmedDescription,
+                subject: sourceText(node.subject),
                 path: path,
                 line: location.line,
                 hasDefault: hasDefault,
@@ -257,13 +264,21 @@ private final class RelationshipCollector: SyntaxVisitor {
             conformances.append(
                 IndexedConformance(
                     typeName: typeName,
-                    protocolName: inherited.type.trimmedDescription,
+                    protocolName: sourceText(inherited.type),
                     path: path,
                     line: location.line,
                     provenance: .syntax
                 )
             )
         }
+    }
+
+    private func sourceText(_ node: some SyntaxProtocol) -> String {
+        let start = node.positionAfterSkippingLeadingTrivia.utf8Offset
+        let end = node.endPositionBeforeTrailingTrivia.utf8Offset
+        guard start >= 0, end >= start, end <= bytes.count else { return "" }
+        return String(decoding: bytes[start..<end], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -321,7 +336,7 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
         return .visitChildren
     }
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.extension, node.extendedType.trimmedDescription, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+        record(.extension, sourceText(node.extendedType), node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
                inherited: inherited(node.inheritanceClause))
         return .visitChildren
     }
@@ -331,7 +346,7 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
             argumentLabels: labels(node.signature.parameterClause.parameters),
             isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil,
             isThrowing: node.signature.effectSpecifiers?.throwsClause != nil,
-            returnType: node.signature.returnClause?.type.trimmedDescription
+            returnType: node.signature.returnClause.map { sourceText($0.type) }
         )
         return .skipChildren
     }
@@ -352,7 +367,7 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
         record(
             .subscript, "subscript", node, end: node.accessorBlock?.leftBrace.positionAfterSkippingLeadingTrivia,
             argumentLabels: labels(node.parameterClause.parameters),
-            returnType: node.returnClause.type.trimmedDescription
+            returnType: sourceText(node.returnClause.type)
         )
         return .skipChildren
     }
@@ -361,7 +376,7 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
             guard let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else { continue }
             record(.variable, name, node, linePosition: binding.positionAfterSkippingLeadingTrivia,
                    isMutable: node.bindingSpecifier.text == "var",
-                   returnType: binding.typeAnnotation?.type.trimmedDescription)
+                   returnType: binding.typeAnnotation.map { sourceText($0.type) })
         }
         return .skipChildren
     }
@@ -416,7 +431,7 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
     }
 
     private func inherited(_ clause: InheritanceClauseSyntax?) -> [String] {
-        clause?.inheritedTypes.map { $0.type.trimmedDescription } ?? []
+        clause?.inheritedTypes.map { sourceText($0.type) } ?? []
     }
 
     private func labels(_ parameters: FunctionParameterListSyntax) -> [String] {
@@ -428,5 +443,13 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
 
     private func key(_ kind: SymbolKind, _ name: String, _ line: Int) -> String {
         "\(kind.rawValue)|\(name)|\(line)"
+    }
+
+    private func sourceText(_ node: some SyntaxProtocol) -> String {
+        let start = node.positionAfterSkippingLeadingTrivia.utf8Offset
+        let end = node.endPositionBeforeTrailingTrivia.utf8Offset
+        guard start >= 0, end >= start, end <= bytes.count else { return "" }
+        return String(decoding: bytes[start..<end], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -1,0 +1,110 @@
+{
+  "afterSourceSnapshotSHA256" : "2b4a95119a1efff5b6aa0e34eb9c104dc218445aea0442d607cc5cfa379010ae",
+  "appliedOperations" : [
+    "9d8168aaf87fd62402c16014"
+  ],
+  "approved" : [
+    {
+      "id" : "app-intent-surface",
+      "provenance" : "scenario-SA-SCENARIO-17"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "d36f5eb2305476dead26d247195f9325281468fa40661be4661ede7a278f1a14",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-declarations",
+      "status" : "passed"
+    },
+    {
+      "name" : "additive-public-api",
+      "status" : "passed"
+    },
+    {
+      "name" : "app-intent-domain-delegation",
+      "status" : "passed"
+    },
+    {
+      "name" : "managed-provenance",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-17-success",
+  "metrics" : {
+    "filesCreated" : 1,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 684,
+    "generatedLines" : 26,
+    "intentBytes" : 486,
+    "mechanicalExpansionRatio" : 1.4074074074074074,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 1
+  },
+  "recipe" : "add-app-intent@1",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}
