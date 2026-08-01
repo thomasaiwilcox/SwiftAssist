@@ -174,6 +174,37 @@ final class OwnershipAnalysisTests: XCTestCase {
         XCTAssertFalse(weakReferences.isEmpty, "Should detect weak references")
     }
 
+    func testOwnershipAnalyzerRecordsExplicitCaptureKinds() async throws {
+        let sourceCode = """
+        final class Owner {
+            var peer: Owner?
+
+            func inspect(_ body: () -> Void) { body() }
+
+            func analyzeCaptures() {
+                inspect { [weak peer] in _ = peer }
+                inspect { [unowned self] in _ = self.peer }
+                inspect { [snapshot = peer] in _ = snapshot }
+            }
+        }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/captures.swift"),
+            source: sourceCode
+        )
+        let analyzer = OwnershipAnalyzer()
+
+        let result = await analyzer.analyze(sourceFile)
+        let captures = await result.graph.allReferences.filter { reference in
+            reference.type == .capture || reference.type == .weak || reference.type == .unowned
+        }
+
+        XCTAssertTrue(captures.contains { $0.to == "peer" && $0.type == .weak && $0.isWeak })
+        XCTAssertTrue(captures.contains { $0.to == "self" && $0.type == .unowned && !$0.isWeak })
+        XCTAssertTrue(captures.contains { $0.to == "peer" && $0.type == .capture && !$0.isWeak })
+        XCTAssertTrue(captures.allSatisfy(\.isEscaping))
+    }
+
     func testOwnershipAnalyzerLocationAccuracy() async throws {
         let sourceCode = """
         import Foundation

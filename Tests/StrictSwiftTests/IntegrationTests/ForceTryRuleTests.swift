@@ -24,7 +24,7 @@ final class ForceTryRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "force_try")
+        XCTAssertEqual(firstViolation.ruleId, "force-try")
         XCTAssertEqual(firstViolation.category, .safety)
         XCTAssertEqual(firstViolation.severity, .error)
         XCTAssertTrue(firstViolation.message.contains("Force try"))
@@ -150,7 +150,7 @@ final class ForceTryRuleTests: XCTestCase {
 
         // All violations should be force try violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "force_try")
+            XCTAssertEqual(violation.ruleId, "force-try")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .error)
             XCTAssertTrue(violation.message.contains("Force try"))

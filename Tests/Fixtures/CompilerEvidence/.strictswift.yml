@@ -1,0 +1,19 @@
+schema: 2
+profile: standard
+semanticMode: off
+compilerEvidence: Tests/Fixtures/CompilerEvidence/compiler-evidence.json
+requiredCapabilities: [syntax, project-graph, compiler]
+include: ["Tests/Fixtures/CompilerEvidence/Sources/**"]
+maxJobs: 1
+advanced:
+  ruleSettings:
+    actor-isolation: { enabled: false, severity: warning }
+    critical-section-await: { enabled: false, severity: warning }
+    data-race: { enabled: false, severity: warning }
+    deprecated-api: { enabled: true, severity: warning }
+    exclusive-access: { enabled: false, severity: warning }
+    global-state: { enabled: false, severity: warning }
+    main-actor-blocking: { enabled: false, severity: warning }
+    main-thread-ui: { enabled: false, severity: warning }
+    mutable-static: { enabled: false, severity: warning }
+    non-sendable-capture: { enabled: false, severity: warning }

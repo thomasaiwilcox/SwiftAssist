@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects patterns that could lead to data races using AST-based analysis
 public final class DataRaceRule: Rule, Sendable {
-    public var id: String { "data_race" }
+    public var id: String { "data-race" }
     public var name: String { "Data Race" }
     public var description: String { "Detects patterns that could lead to data races" }
     public var category: RuleCategory { .concurrency }
@@ -137,7 +137,7 @@ private final class DataRaceVisitor: SyntaxVisitor {
 
                 let location = sourceFile.location(of: node)
                 let violation = ViolationBuilder(
-                    ruleId: "data_race",
+                    ruleId: "data-race",
                     category: .concurrency,
                     location: location
                 )
@@ -193,7 +193,7 @@ private final class DataRaceVisitor: SyntaxVisitor {
     private func reportStaticMutableAccess(at position: AbsolutePosition, name: String) {
         let location = sourceFile.location(for: position)
         let violation = ViolationBuilder(
-            ruleId: "data_race",
+            ruleId: "data-race",
             category: .concurrency,
             location: location
         )
@@ -217,7 +217,7 @@ private final class DataRaceVisitor: SyntaxVisitor {
                     if itemDescription.contains("&") {
                         let location = sourceFile.location(for: item.position)
                         let violation = ViolationBuilder(
-                            ruleId: "data_race",
+                            ruleId: "data-race",
                             category: .concurrency,
                             location: location
                         )

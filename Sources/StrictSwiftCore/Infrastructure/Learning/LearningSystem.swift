@@ -7,7 +7,7 @@ import Foundation
 /// SAFETY: @unchecked Sendable is safe because all mutable state is managed through
 /// actor-based subsystems (LearnedCorrections and PatternStatistics actors), ensuring
 /// safe concurrent access. The LearningSystem class itself only holds immutable references.
-// strictswift:ignore god_class - Coordinator pattern necessarily has multiple dependencies
+// strictswift:ignore god-class - Coordinator pattern necessarily has multiple dependencies
 public final class LearningSystem: @unchecked Sendable {
     
     /// The learned corrections storage (actor)
@@ -158,6 +158,13 @@ public final class LearningSystem: @unchecked Sendable {
         var result: [Violation] = []
         
         for violation in violations {
+            // Learned false-positive feedback is heuristic evidence. It may
+            // refine advisory review leads, but it must never suppress a
+            // deterministic finding that is eligible to gate CI.
+            if violation.gateable {
+                result.append(violation)
+                continue
+            }
             // Check if should be suppressed
             if await shouldSuppress(violation: violation) {
                 continue

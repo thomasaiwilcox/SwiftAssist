@@ -12,6 +12,7 @@ public enum RuleCategory: String, Codable, CaseIterable, Sendable {
     case dependency
     case security
     case testing
+    case duplication
 }
 
 /// Severity levels for rule violations

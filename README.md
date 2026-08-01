@@ -1,291 +1,452 @@
-# StrictSwift
+# StrictSwift v2 beta
 
-A comprehensive static analysis tool for Swift 6+ that enforces safety, architecture, and code quality rules. Originally inspired by Rust's safety-first approach, StrictSwift has evolved into a full-featured Swift linter with semantic analysis, cross-file dependency tracking, and AI agent integration.
+StrictSwift is an evidence-tiered static analyzer for Swift 6+ codebases. It
+combines fast SwiftSyntax analysis, project-wide dependency checks, optional
+semantic resolution, compiler diagnostics, and Apple project metadata without
+pretending that every source-code pattern is a proven defect.
 
-> ⚠️ **BETA (v0.1.0)**
-> 
-> StrictSwift is in beta. While extensively tested (590+ tests), it may contain bugs. The `fix` command modifies your source files.
->
-> **Before using:**
-> 1. **Use version control** - Always have uncommitted changes backed up
-> 2. **Test on a branch first** - Create a feature branch before running fixes
-> 3. **Review all changes** - Use `--dry-run` before applying fixes
->
-> Backups are created automatically in `.strictswift-backup/` before fixes.
+The executable publishes the exact current totals in the
+[generated rule registry](Documentation/RuleReference.generated.md). It is
+divided into:
 
-## What It Does
+- **deterministic rules**, which may gate CI when their required evidence exists;
+- **advisory rules**, which identify review leads and never affect exit status;
+- **no automatic fixes** in the initial v2 beta.
 
-StrictSwift analyzes your Swift code for:
+StrictSwift works with Apple apps, Swift packages, libraries, command-line
+tools, and server Swift. Apple-specific project contracts cover build settings,
+entitlements, privacy metadata, resources, and persistence/sync configuration
+when supplied with evidence from an authorized build integration.
 
-- **Safety Issues** - Force unwraps, force casts, swallowed errors, fatal errors
-- **Concurrency Problems** - Data races, actor isolation violations, non-Sendable captures
-- **Memory Risks** - Retain cycles, escaping references, resource leaks
-- **Architecture Smells** - God classes, circular dependencies, layer violations
-- **Complexity** - Long functions, deep nesting, high cyclomatic complexity
-- **Performance** - Allocations in loops, large struct copies, regex compilation in loops
-- **Security** - Hardcoded secrets, SQL injection patterns, insecure crypto
+## Why the evidence model matters
 
-## Key Features
+Every rule declares its evidence tier, provenance, and required capabilities in
+an immutable registry.
 
-- **43 Rules** across 7 categories
-- **Semantic Analysis** - SourceKit-powered type resolution (macOS, optional on Linux)
-- **Cross-file Analysis** - Global symbol graph for dependency and dead code detection
-- **Incremental Caching** - Only re-analyzes changed files (enabled by default)
-- **AI Agent Mode** - Structured JSON output for Copilot, Cursor, Claude, etc.
-- **Automatic Fixes** - Safe fixes with backup and undo support
-- **Comment Suppressions** - `// strictswift:ignore <rule>` to suppress specific violations
-- **Learning System** - Improves accuracy based on your feedback over time
-- **Baseline Support** - Adopt gradually on existing codebases
+| Finding type | Meaning | CI behavior |
+| --- | --- | --- |
+| Deterministic | The configured syntax, semantic, compiler, or project fact proves the finding | May fail CI at the configured error severity |
+| Advisory | The pattern is a plausible risk that still needs engineering judgment | Reported, but never gates CI |
+| Skipped rule | Required evidence was unavailable or incomplete | Reported under `skippedRules`; no lexical fallback is attempted |
 
-## Quick Start
+This prevents same-spelled user methods, incomplete project information, and
+heuristic performance or ownership patterns from being promoted into false
+gateable findings.
+
+## What works immediately
+
+Ordinary source analysis does not require a project build. It includes:
+
+- exact syntax policies for force unwraps, force tries, force casts, fatal
+  termination, production console output, placeholders, and documented unsafe
+  operations;
+- exact cyclomatic-complexity, nesting, function-length, optional-chain, and
+  literal test timeout/sleep limits;
+- configured module boundaries, architecture layers, import direction,
+  Foundation restrictions, and dependency cycles;
+- opt-in advisory analysis for concurrency, ownership, lifecycle, dead code,
+  architecture, performance, security, testing, and SwiftUI complexity;
+- deterministic output ordering, duplicate suppression, baselines,
+  incremental caching, changed-file analysis, and human, JSON, agent, SARIF,
+  and Xcode reports.
+
+Some rules need stronger evidence and abstain without it:
+
+| Capability | Used for | How it is supplied |
+| --- | --- | --- |
+| `syntax` | AST policies and exact metrics | Always available for parsed Swift files |
+| `project-graph` | Cross-file/module policy | Built from the analyzed source set and explicit configuration |
+| `semantic` | Resolved declaration identity | SourceKit semantic analysis |
+| `index` | Full indexed semantic analysis | Compatible build artifacts and index support |
+| `compiler` | Actor isolation, Sendable, availability, deprecation, data-race, exclusivity, and related compiler-proven findings | Schema-v2 compiler evidence from the authoritative build |
+| `project-evidence` | Effective Apple target settings and metadata | Schema-v2 project evidence from an authorized project adapter |
+
+## Installation
+
+StrictSwift requires Swift 6.0 or newer. The package supports native macOS and
+Linux builds; Apple project integration naturally requires macOS/Xcode.
 
 ```bash
-# Clone and build
 git clone https://github.com/thomasaiwilcox/StrictSwift.git
 cd StrictSwift
 swift build -c release
-
-# Install (optional)
-sudo cp .build/release/strictswift /usr/local/bin/
-
-# Analyze your code
-strictswift check Sources/
-
-# Preview fixes
-strictswift fix Sources/ --dry-run
-
-# Apply fixes
-strictswift fix Sources/
+.build/release/strictswift --version
 ```
 
-## Configuration
+Release automation produces separate native macOS and Linux archives. A
+Homebrew formula must use the macOS artifact rather than the Linux archive.
 
-Create `.strictswift.yml` in your project root:
+## Quick start
+
+Create `.strictswift.yml` in the project root:
 
 ```yaml
-# Profile: critical-core, server-default, library-strict, app-relaxed
-profile: server-default
+schema: 2
+profile: apple-app
 
-# Exclude paths
+include:
+  - Sources/
+  - Tests/
 exclude:
-  - "Tests/**"
-  - "Generated/**"
+  - "**/*.generated.swift"
 
-# Enable cross-file analysis (requires more memory)
-useEnhancedRules: false
+semanticMode: auto
+requiredCapabilities:
+  - syntax
+  - project-graph
 
-# Rule category settings
-rules:
-  safety:
-    enabled: true
-    severity: error
-  complexity:
-    enabled: true
-    severity: warning
-
-# Fine-tune thresholds
 advanced:
-  thresholds:
-    maxCyclomaticComplexity: 10
-    maxMethodLength: 50
-    maxNestingDepth: 4
+  scopeSettings:
+    scope: production
+    testPolicy: relaxed
+
+  ruleSettings:
+    # Advisory families are opt-in and remain non-gating.
+    swiftui-view-body-complexity:
+      enabled: true
+      severity: warning
+      parameters:
+        maxComplexity: 12
 ```
 
-## Suppressing Violations
+Run an interactive check:
 
-Use comments to suppress specific violations:
+```bash
+strictswift check Sources Tests --config .strictswift.yml
+strictswift check Sources Tests --scope all --test-policy relaxed
+```
+
+Production is the default scope for `check`, `ci`, the LSP, and build
+integrations. Tests participate only when `tests` or `all` is explicitly
+selected. Machine-readable output retains its flat finding list and adds
+production/test groups with source-role metadata.
+
+Run deterministic CI output:
+
+```bash
+strictswift ci Sources \
+  --config .strictswift.yml \
+  --require-capabilities syntax,project-graph \
+  --format sarif
+```
+
+Only deterministic findings with `gateable: true` at error severity affect the
+exit status. Giving an advisory rule `error` display severity does not make it
+gateable.
+
+## Profiles and configuration
+
+Schema v2 is an intentional clean break. StrictSwift rejects v1 configuration,
+baselines, caches, rule IDs, and report schemas rather than silently translating
+them. Unknown profiles, rule IDs, option names, and invalid option types are
+actionable configuration errors.
+
+Available profiles are:
+
+- `standard` — balanced deterministic source analysis;
+- `apple-app` — thresholds and severities suited to Apple applications;
+- `server` — backend-oriented reliability defaults;
+- `library` — public-library-oriented defaults;
+- `critical` — the strictest deterministic profile.
+
+Rule-specific settings belong under `advanced.ruleSettings`:
+
+```yaml
+schema: 2
+profile: critical
+
+advanced:
+  ruleSettings:
+    cyclomatic-complexity:
+      enabled: true
+      severity: error
+      parameters:
+        maxComplexity: 10
+
+    dead-code:
+      enabled: true
+      severity: warning
+      parameters:
+        minimumConfidence: high
+
+    print-in-production:
+      enabled: true
+      severity: warning
+      filePatterns:
+        include:
+          - "Sources/**"
+        exclude:
+          - "Sources/MyCLI/**"
+        excludeTestFiles: true
+        excludeGeneratedFiles: true
+```
+
+`filePatterns` is evaluated for that rule after the project-wide include and
+exclude filters. Partial overrides are valid; omitted fields keep their v2
+defaults.
+
+The complete schema and examples are in
+[Documentation/Configuration.md](Documentation/Configuration.md). The
+executable registry is the source of truth for rule IDs and typed options:
+
+```bash
+strictswift rules --format markdown
+strictswift rules --format json
+strictswift explain force-unwrap
+```
+
+The checked-in
+[generated rule reference](Documentation/RuleReference.generated.md) is rebuilt
+and compared byte-for-byte in CI. The
+[v2 migration table](Documentation/RuleMigration-v2.md) maps every previous
+rule ID to its retained, renamed, consolidated, or retired result.
+
+Physical over-decomposition is handled by the separate, verified
+[`recompose` workflow](Documentation/Recomposition.md). It moves intact
+top-level declarations between files under content hashes, shadow builds/tests,
+API comparison, idempotence, and rollback; it does not broaden the empty
+single-file automatic-fix allowlist.
+
+## Apple project contracts
+
+Swift source alone cannot prove an Xcode target's effective build settings,
+entitlements, Info.plist, privacy manifest, packaged resources, product type,
+or persistence configuration. StrictSwift therefore uses a separate
+`project-evidence` capability for five opt-in deterministic contracts:
+
+| Rule | Contract |
+| --- | --- |
+| `apple-build-configuration` | Resolved Swift, concurrency, deployment, optimization, and other explicit build-setting requirements |
+| `apple-target-capability` | Entitlements, Info.plist values, iCloud containers, App Groups, and background modes |
+| `apple-privacy-metadata` | Non-empty purpose keys and required privacy accessed-API declarations |
+| `apple-bundle-resource` | Required resource membership and authoritative resource-validation findings |
+| `apple-persistence-configuration` | Explicit SwiftData, Core Data, CloudKit, iCloud, and schema-validation facts |
+
+Example configuration:
+
+```yaml
+schema: 2
+profile: apple-app
+projectEvidence: .strictswift/project-evidence.json
+requiredCapabilities:
+  - syntax
+  - project-graph
+  - project-evidence
+
+advanced:
+  ruleSettings:
+    apple-build-configuration:
+      enabled: true
+      severity: error
+      parameters:
+        requiredBuildSettings:
+          - SWIFT_VERSION=6
+
+    apple-target-capability:
+      enabled: true
+      severity: error
+      parameters:
+        requiredICloudContainers:
+          - iCloud.example.App
+        requiredBackgroundModes:
+          - remote-notification
+
+    apple-privacy-metadata:
+      enabled: true
+      severity: error
+      parameters:
+        requiredNonEmptyInfoPlistKeys:
+          - NSCameraUsageDescription
+```
+
+Project evidence is bound to the exact source files, inspected project inputs,
+target membership, and canonical target facts with SHA-256. Incomplete or stale
+evidence cannot promote the capability.
+
+See [Documentation/ProjectEvidence.md](Documentation/ProjectEvidence.md) for
+the schema and [Documentation/AppleDeterministicSurfaceCensus.md](Documentation/AppleDeterministicSurfaceCensus.md)
+for the boundary between static, compiler, project, runtime, measurement, and
+human evidence.
+
+## Compiler-backed analysis
+
+Compiler-proven rules cover actor isolation, Sendable captures, data races,
+exclusive access, main-thread UI isolation, shared mutable state, known
+MainActor blocking calls, suspension while holding recognized locks,
+deprecations, deployment-target availability, and app-extension availability.
+
+They consume a schema-v2 compiler manifest whose invocations, arguments, and
+sources are hash-bound to the authoritative build. Partial evidence can support
+only its covered rule/source pairs and cannot promote the run-wide `compiler`
+capability.
+
+```yaml
+schema: 2
+profile: apple-app
+compilerEvidence: .strictswift/compiler-evidence.json
+requiredCapabilities:
+  - compiler
+```
+
+Validate either evidence format before analysis:
+
+```bash
+strictswift evidence validate .strictswift/compiler-evidence.json \
+  --kind compiler \
+  --project-root .
+
+strictswift evidence validate .strictswift/project-evidence.json \
+  --kind project \
+  --project-root .
+```
+
+StrictSwift can also generate those manifests from build-owned exported files;
+it never launches Xcode, SwiftPM, or the compiler to acquire them:
+
+```bash
+strictswift evidence generate-compiler .strictswift/compiler-evidence-spec.json \
+  --project-root . \
+  --output .strictswift/compiler-evidence.json
+
+strictswift evidence generate-project .strictswift/project-evidence-spec.json \
+  --project-root . \
+  --output .strictswift/project-evidence.json
+```
+
+See [Documentation/CompilerEvidence.md](Documentation/CompilerEvidence.md) for
+the compiler schema and producer responsibilities.
+
+## Reports and integrations
+
+Supported interactive formats are `human`, `json`, `agent`, `sarif`, and
+`xcode`. The `ci` command supports compact JSON, detailed JSON, SARIF, and Xcode
+output.
+
+Schema-v2 structured findings include:
+
+- `evidence`, `provenance`, and `gateable`;
+- a stable finding ID and source location;
+- the exact matched construct when available;
+- supporting context and evidence hashes;
+- run-level `capabilities` and `skippedRules`.
+
+Output is deterministically ordered and exact duplicate diagnostics are
+collapsed. Optional learned feedback applies only to advisory review leads and
+cannot suppress deterministic findings.
+
+Common commands:
+
+| Command | Purpose |
+| --- | --- |
+| `strictswift check` | Interactive/local analysis with caching and optional changed-file filtering |
+| `strictswift ci` | Deterministic machine-readable CI analysis |
+| `strictswift rules` | Render the canonical registry as JSON or Markdown |
+| `strictswift explain RULE_ID` | Explain a registered rule and its evidence contract |
+| `strictswift evidence generate-project` | Hash and normalize exported build settings, plists, resources, and persistence facts |
+| `strictswift evidence generate-compiler` | Normalize a captured diagnostic stream using explicit stable diagnostic-ID mappings |
+| `strictswift evidence merge` | Validate and combine per-target or per-invocation manifests |
+| `strictswift evidence validate` | Validate compiler or project evidence shape, hashes, coverage, and locations |
+| `strictswift baseline` | Create or update a schema-v2 baseline |
+| `strictswift feedback` | Record usefulness feedback for advisory analysis |
+| `strictswift fix` | Report automatic-fix availability; currently performs no rewrite |
+| `strictswift recompose plan` | Read-only discovery and content-addressed multi-file plan |
+| `strictswift recompose explain` | Explain one automatic, review, protected, or blocked family |
+| `strictswift recompose apply` | Verify in a shadow workspace and publish an atomic approved campaign |
+| `strictswift recompose recover` | Restore exact original bytes after an interrupted publication |
+
+See [Documentation/Integration.md](Documentation/Integration.md) for CI and
+consumer-package examples.
+
+## SwiftPM and Xcode build-tool plugin
+
+Attach `StrictSwiftPlugin` to a Swift source target:
 
 ```swift
-// Suppress on next line
-// strictswift:ignore force_unwrap
-let value = optional!
-
-// Suppress multiple rules
-// strictswift:ignore force_unwrap, print_in_production
-
-// Suppress with reason
-// strictswift:ignore force_unwrap -- Guaranteed non-nil by API contract
-
-// Suppress a block
-// strictswift:ignore-start force_unwrap
-let a = x!
-let b = y!
-// strictswift:ignore-end
-
-// Suppress entire file
-// strictswift:ignore-file dead-code
+.target(
+    name: "MyTarget",
+    plugins: [
+        .plugin(name: "StrictSwiftPlugin", package: "StrictSwift")
+    ]
+)
 ```
 
-## CLI Commands
+The plugin declares source/configuration inputs and report/stamp outputs for
+incremental SwiftPM and Xcode execution. Plugin analysis intentionally runs
+non-blocking syntax checks with semantic mode disabled. Full deterministic
+compiler and project gating belongs in a dedicated CI step supplied with
+authoritative evidence.
 
-### check - Analyze files
+## Automatic fixes
 
-```bash
-strictswift check <path> [options]
+The initial v2 automatic allowlist is empty. `strictswift fix` never opens or
+rewrites source files.
 
-Options:
-  --format <format>       human, json, agent (default: human)
-  --profile <profile>     Analysis profile
-  --config <path>         Configuration file path
-  --no-cache              Disable incremental caching
-  --min-severity <level>  Filter: error, warning, info, hint
-  --learning              Enable learning system
-  --verbose               Show debug output
-```
+Some findings retain structured `reviewRequired` suggestions for humans and
+agents. Only idempotent, behavior-equivalent edits may eventually enter the
+automatic allowlist; ownership, concurrency, error-flow, lifecycle, dead-code,
+resource, and safety changes remain review-only.
 
-### fix - Apply automatic fixes
+## Current limitations
 
-```bash
-strictswift fix <path> [options]
+- StrictSwift validates compiler and Apple project evidence but does not yet
+  invoke Xcode or generate those manifests itself. Evidence should be produced
+  alongside an authorized build.
+- Accessibility quality, UI behavior, localization quality, sync conflict
+  policy, migrations, performance, responsiveness, energy, and binary size
+  require runtime tests, measurement, or human review. Static patterns in
+  those areas remain advisory.
+- StrictSwift is not a formatter, build system, compiler replacement, signing
+  validator, or general Swift refactoring engine.
 
-Options:
-  --dry-run               Preview without applying
-  --safe-only             Only apply high-confidence fixes
-  --diff                  Show unified diff
-  --undo                  Restore from backup
-```
+These limits are deliberate: missing evidence causes abstention, not a more
+confident guess.
 
-### Other commands
+## Verified status
 
-```bash
-strictswift baseline <path>     # Create baseline for existing violations
-strictswift explain <rule-id>   # Get detailed rule explanation
-strictswift feedback <id> used  # Report a true positive (improves accuracy)
-strictswift feedback <id> unused # Report a false positive
-```
+The current Apple expansion has passed:
 
-## Rule Categories
+- **870 unit and integration tests** with zero failures;
+- deterministic registry/documentation regeneration;
+- compiler- and project-evidence CLI fixtures;
+- SwiftPM and Xcode plugin consumer fixtures;
+- a 100,000-line cold syntax run in **1.43 seconds** with **374,800,384 bytes**
+  peak RSS on the recorded Apple M4 Pro;
+- a one-file incremental run in **0.74 seconds**;
+- isolated acceptance against a pinned 311,000-line productivity-app snapshot,
+  with zero false gateable findings in the stabilization rule set.
 
-| Category | Count | Examples |
-|----------|-------|----------|
-| Safety | 8 | `force_unwrap`, `force_try`, `swallowed_error`, `fatal_error` |
-| Concurrency | 7 | `data_race`, `actor_isolation`, `non_sendable_capture` |
-| Memory | 4 | `retain_cycle`, `escaping_reference`, `resource_leak` |
-| Architecture | 10 | `god_class`, `circular_dependency`, `layered_dependencies` |
-| Complexity | 5 | `function_length`, `cyclomatic_complexity`, `nesting_depth` |
-| Performance | 6 | `arc_churn`, `large_struct_copy`, `string_concatenation_loop` |
-| Security | 4 | `hardcoded_secrets`, `sql_injection_pattern`, `insecure_crypto` |
-
-Use `strictswift explain <rule-id>` for details on any rule.
-
-## Cross-File Analysis
-
-Enable with `useEnhancedRules: true` for:
-
-- **Dead code detection** - Finds unused functions, types, and variables across files
-- **Circular dependency detection** - DFS-based cycle detection in type graph
-- **Coupling metrics** - Afferent/efferent coupling and instability analysis
-- **Layered dependencies** - Validates architectural boundaries
-
-**Note**: Dead code detection uses static analysis and may have false positives for:
-- Code used via reflection or dynamic dispatch
-- Protocol witnesses and synthesized members
-- Functions called across module boundaries
-
-Always verify suggestions before deleting code.
-
-## AI Agent Integration
-
-StrictSwift outputs structured JSON for AI coding assistants:
-
-```bash
-strictswift check Sources/ --format agent --context-lines 3
-```
-
-Output includes file paths, line numbers, fix suggestions with edit coordinates, and source context - everything an AI needs to understand and fix issues.
-
-See [`.github/copilot-instructions.md`](.github/copilot-instructions.md) for recommended system prompts.
-
-## VS Code Extension
-
-Real-time diagnostics via LSP:
-
-```bash
-swift build -c release --product strictswift-lsp
-sudo cp .build/release/strictswift-lsp /usr/local/bin/
-```
-
-Then install the extension from [`Editors/vscode`](Editors/vscode).
-
-## SwiftPM Plugin
-
-```swift
-// Package.swift
-dependencies: [
-    .package(url: "https://github.com/thomasaiwilcox/StrictSwift.git", from: "0.1.0"),
-],
-targets: [
-    .target(
-        name: "YourTarget",
-        plugins: [.plugin(name: "StrictSwiftPlugin", package: "StrictSwift")]
-    ),
-]
-```
-
-## Profiles
-
-| Profile | Description |
-|---------|-------------|
-| **critical-core** | Errors for concurrency, architecture, and safety rules |
-| **server-default** | Balanced productivity and safety |
-| **library-strict** | API stability focus |
-| **app-relaxed** | Light checks for UI code |
-
-## Limitations
-
-- **Semantic analysis requires SourceKit** - On macOS, requires Xcode. On Linux, requires Swift toolchain with SourceKit.
-- **Cross-file analysis uses memory** - Large codebases may need more RAM with `useEnhancedRules: true`.
-- **Some rules have false positives** - Use the learning system or comment suppressions to handle them.
-- **Fix command is conservative** - Not all violations have automatic fixes.
-
-## Troubleshooting
-
-**Semantic analysis not working:**
-```bash
-strictswift check Sources/ --verbose  # Check SourceKit status
-xcode-select --install                 # Ensure Xcode CLI tools
-```
-
-**Cache issues:**
-```bash
-strictswift check Sources/ --clear-cache
-```
-
-**Fix broke something:**
-```bash
-strictswift fix --undo  # Restore from backup
-git checkout .           # Or restore from git
-```
-
-## Files Created
-
-| File | Purpose | Commit? |
-|------|---------|---------|
-| `.strictswift.yml` | Configuration | Yes |
-| `.strictswift-baseline.json` | Known violations baseline | Yes |
-| `.strictswift-cache/` | Analysis cache | No |
-| `.strictswift-backup/` | Pre-fix backups | No |
-| `.strictswift-learned.json` | Learning system data | Optional |
-
-Add to `.gitignore`:
-```gitignore
-.strictswift-cache/
-.strictswift-backup/
-.strictswift-last-run.json
-```
+See [Acceptance/Release-Gates.md](Acceptance/Release-Gates.md),
+[Acceptance/Apple-Expansion-Gates.md](Acceptance/Apple-Expansion-Gates.md), and
+[Acceptance/Northstar-Adjudication.md](Acceptance/Northstar-Adjudication.md)
+for the recorded environments, hashes, findings, and scope boundaries.
 
 ## Development
 
+Keep SwiftPM scratch data outside the checkout when validating changes:
+
 ```bash
-swift test                              # Run tests (590+)
-swift build -c release                  # Release build
-.build/debug/strictswift check Sources/ # Dogfood
+Scripts/run-tests.sh
+Scripts/run-tests.sh --filter CodeDuplicationRuleTests
 ```
 
-## Contributing
+The runner selects a stable, toolchain-specific scratch directory outside the
+checkout. This avoids macOS test-bundle loader failures caused by inherited
+filesystem metadata and lets AI agents reuse build products safely. Set
+`STRICTSWIFT_SCRATCH_PATH` to choose another external directory, or
+`STRICTSWIFT_USE_PREBUILTS=1` to allow SwiftPM's experimental dependency
+prebuilts.
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Run the registry and consistency gates before release:
+
+```bash
+strictswift rules --format markdown --output Documentation/RuleReference.generated.md
+swift build -c release --scratch-path /absolute/external/strictswift-build
+Scripts/run-performance-gates.sh /absolute/path/to/release/strictswift
+```
+
+The performance harness rejects executables resolved from a SwiftPM `debug`
+directory so debug overhead cannot be mistaken for an analyzer regression.
 
 ## License
 
-MIT
+StrictSwift is available under the [MIT License](LICENSE).

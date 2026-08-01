@@ -23,7 +23,7 @@ final class ForceUnwrapRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 1, "Should detect one force unwrap")
-        XCTAssertEqual(violations.first?.ruleId, "force_unwrap")
+        XCTAssertEqual(violations.first?.ruleId, "force-unwrap")
         XCTAssertEqual(violations.first?.category, .safety)
     }
     
@@ -90,7 +90,7 @@ final class ForceTryRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 1, "Should detect one force try")
-        XCTAssertEqual(violations.first?.ruleId, "force_try")
+        XCTAssertEqual(violations.first?.ruleId, "force-try")
     }
     
     func testNoFalsePositivesOnRegularTry() async throws {
@@ -138,7 +138,7 @@ final class FatalErrorRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 1, "Should detect fatalError")
-        XCTAssertEqual(violations.first?.ruleId, "fatal_error")
+        XCTAssertEqual(violations.first?.ruleId, "fatal-error")
     }
     
     func testDetectsPreconditionFailure() async throws {
@@ -185,7 +185,7 @@ final class PrintInProductionRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 1, "Should detect print statement")
-        XCTAssertEqual(violations.first?.ruleId, "print_in_production")
+        XCTAssertEqual(violations.first?.ruleId, "print-in-production")
     }
     
     func testDetectsDump() async throws {
@@ -230,7 +230,7 @@ final class MutableStaticRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertGreaterThanOrEqual(violations.count, 1, "Should detect mutable static")
-        XCTAssertEqual(violations.first?.ruleId, "mutable_static")
+        XCTAssertEqual(violations.first?.ruleId, "mutable-static")
     }
     
     func testNoFalsePositivesOnStaticLet() async throws {

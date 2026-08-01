@@ -1,0 +1,1 @@
+Tests/Fixtures/CompilerEvidence/Sources/Fixture.swift:5:5: warning: 'oldAPI()' is deprecated: use currentAPI [availability_deprecated] [#DeprecatedDeclaration]

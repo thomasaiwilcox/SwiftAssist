@@ -52,23 +52,23 @@ final class EndToEndTests: XCTestCase {
         let _ = sourceFile.url.deletingLastPathComponent()
 
         // Create analyzer with default configuration
-        let configuration = Configuration(profile: .criticalCore)
+        let configuration = Configuration(profile: .critical)
         let analyzer = Analyzer(configuration: configuration)
 
         // Run analysis
         let allViolations = try await analyzer.analyze(paths: [sourceFile.url.path])
         
-        // Filter to only force_unwrap violations for this test
-        let violations = allViolations.filter { $0.ruleId == "force_unwrap" }
+        // Filter to only force-unwrap violations for this test
+        let violations = allViolations.filter { $0.ruleId == "force-unwrap" }
 
         // Verify results
         XCTAssertEqual(violations.count, 4, "Should detect exactly 4 force unwrap violations")
 
         // Verify all violations are force unwrap violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "force_unwrap")
+            XCTAssertEqual(violation.ruleId, "force-unwrap")
             XCTAssertEqual(violation.category, .safety)
-            XCTAssertEqual(violation.severity, .warning) // critical-core configures safety as warning
+            XCTAssertEqual(violation.severity, .warning) // critical configures safety as warning
         }
 
         // Verify locations are correct (adjusted for actual line numbers)
@@ -118,14 +118,14 @@ final class EndToEndTests: XCTestCase {
             createMockViolation(
                 line: 10,
                 file: URL(fileURLWithPath: "/test.swift"),
-                ruleId: "force_unwrap",
+                ruleId: "force-unwrap",
                 message: "Force unwrap (!) of optional value",
                 severity: .error
             ),
             createMockViolation(
                 line: 15,
                 file: URL(fileURLWithPath: "/test.swift"),
-                ruleId: "force_unwrap",
+                ruleId: "force-unwrap",
                 message: "Force unwrap in method chaining",
                 severity: .error
             )
@@ -135,19 +135,19 @@ final class EndToEndTests: XCTestCase {
         let humanReporter = HumanReporter()
         let humanOutput = try humanReporter.generateReport(violations)
 
-        XCTAssertTrue(humanOutput.contains("ERROR [SAFETY.force_unwrap]"))
+        XCTAssertTrue(humanOutput.contains("ERROR [DETERMINISTIC; SAFETY.force-unwrap]"))
         XCTAssertTrue(humanOutput.contains("Line 10"))
         XCTAssertTrue(humanOutput.contains("Line 15"))
-        XCTAssertTrue(humanOutput.contains("2 violation(s)"))
-        XCTAssertTrue(humanOutput.contains("2 error(s)"))
+        XCTAssertTrue(humanOutput.contains("2 finding(s)"))
+        XCTAssertTrue(humanOutput.contains("2 gateable error(s)"))
 
         // Test JSON Reporter (compact)
         let jsonReporter = JSONReporter(pretty: false)
         let jsonOutput = try jsonReporter.generateReport(violations)
 
-        XCTAssertTrue(jsonOutput.contains("\"version\":2"))
+        XCTAssertTrue(jsonOutput.contains("\"schemaVersion\":3"))
         XCTAssertTrue(jsonOutput.contains("\"violations\""))
-        XCTAssertTrue(jsonOutput.contains("\"force_unwrap\""))
+        XCTAssertTrue(jsonOutput.contains("\"force-unwrap\""))
         XCTAssertTrue(jsonOutput.contains("\"total\":2"))
         XCTAssertTrue(jsonOutput.contains("\"errors\":2")) // Mock violations are configured with error severity
 
@@ -160,7 +160,7 @@ final class EndToEndTests: XCTestCase {
         let jsonPrettyOutput = try jsonPrettyReporter.generateReport(violations)
 
         // Pretty JSON may have spaces after colons
-        XCTAssertTrue(jsonPrettyOutput.contains("\"version\"") && jsonPrettyOutput.contains("2"), "Should contain version 2")
+        XCTAssertTrue(jsonPrettyOutput.contains("\"schemaVersion\"") && jsonPrettyOutput.contains("3"), "Should contain schema version 3")
         XCTAssertTrue(jsonPrettyOutput.contains("\"violations\""))
 
         // Verify pretty format (has newlines and indentation)
@@ -170,9 +170,9 @@ final class EndToEndTests: XCTestCase {
 
     func testConfigurationProfiles() throws {
         // Test different profiles have different configurations
-        let criticalCore = Profile.criticalCore.configuration
-        let serverDefault = Profile.serverDefault.configuration
-        let libraryStrict = Profile.libraryStrict.configuration
+        let criticalCore = Profile.critical.configuration
+        let serverDefault = Profile.server.configuration
+        let libraryStrict = Profile.library.configuration
 
         // Verify all profiles have required rule categories
         let requiredCategories: [RuleCategory] = [.memory, .concurrency, .architecture, .safety, .performance, .complexity, .monolith, .dependency]
@@ -233,7 +233,7 @@ final class EndToEndTests: XCTestCase {
         return try SourceFile(url: fileURL)
     }
 
-    private func createMockViolation(line: Int, file: URL, ruleId: String = "force_unwrap", message: String = "Force unwrap (!) of optional value", severity: DiagnosticSeverity = .error) -> Violation {
+    private func createMockViolation(line: Int, file: URL, ruleId: String = "force-unwrap", message: String = "Force unwrap (!) of optional value", severity: DiagnosticSeverity = .error) -> Violation {
         return Violation(
             ruleId: ruleId,
             category: .safety,
@@ -246,7 +246,9 @@ final class EndToEndTests: XCTestCase {
             ),
             relatedLocations: [],
             suggestedFixes: ["Use optional binding instead"],
-            context: [:]
+            context: [:],
+            evidence: .deterministic,
+            provenance: .syntax
         )
     }
 

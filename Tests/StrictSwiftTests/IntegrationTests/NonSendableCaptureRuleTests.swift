@@ -34,7 +34,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "non_sendable_capture")
+        XCTAssertEqual(firstViolation.ruleId, "non-sendable-capture")
         XCTAssertEqual(firstViolation.category, .concurrency)
         XCTAssertEqual(firstViolation.severity, .error)
         XCTAssertTrue(firstViolation.message.contains("UIView"))
@@ -101,7 +101,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "non_sendable_capture")
+        XCTAssertEqual(firstViolation.ruleId, "non-sendable-capture")
         XCTAssertEqual(firstViolation.category, .concurrency)
         XCTAssertEqual(firstViolation.severity, .error)
         XCTAssertTrue(firstViolation.message.contains("non-Sendable"))
@@ -151,7 +151,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
 
         // All violations should be non-Sendable capture violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "non_sendable_capture")
+            XCTAssertEqual(violation.ruleId, "non-sendable-capture")
             XCTAssertEqual(violation.category, .concurrency)
             XCTAssertEqual(violation.severity, .error)
             XCTAssertTrue(violation.message.contains("non-Sendable"))
@@ -220,7 +220,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
 
         // All violations should have correct properties
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "non_sendable_capture")
+            XCTAssertEqual(violation.ruleId, "non-sendable-capture")
             XCTAssertEqual(violation.category, .concurrency)
             XCTAssertEqual(violation.severity, .error)
         }

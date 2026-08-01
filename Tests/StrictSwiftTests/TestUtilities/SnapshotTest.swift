@@ -20,7 +20,7 @@ public struct SnapshotTester {
 
         var result = ""
         for violation in sorted {
-            result += "\(violation.severity.rawValue.uppercased) [\(violation.category.rawValue).\(violation.ruleId)]\n"
+            result += "\(violation.severity.rawValue.uppercased()) [\(violation.category.rawValue).\(violation.ruleId)]\n"
             result += "  \(violation.message)\n"
             result += "  File: \(violation.location.file.path):\(violation.location.line):\(violation.location.column)\n"
             if !violation.suggestedFixes.isEmpty {
@@ -66,7 +66,7 @@ public extension XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
-        let expected = try String(contentsOf: fileURL)
+        let expected = try String(contentsOf: fileURL, encoding: .utf8)
         assertSnapshot(violations, matches: expected, file: file, line: line)
     }
 }

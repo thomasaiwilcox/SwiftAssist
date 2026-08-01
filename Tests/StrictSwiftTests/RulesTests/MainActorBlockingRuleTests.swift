@@ -21,7 +21,7 @@ final class MainActorBlockingRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         return await rule.analyze(sourceFile, in: context)
@@ -42,7 +42,7 @@ final class MainActorBlockingRuleTests: XCTestCase {
         let violations = try await analyze(source)
         
         XCTAssertEqual(violations.count, 1)
-        XCTAssertEqual(violations.first?.ruleId, "mainactor_blocking")
+        XCTAssertEqual(violations.first?.ruleId, "main-actor-blocking")
         XCTAssertTrue(violations.first?.message.contains("Thread.sleep") ?? false)
     }
     

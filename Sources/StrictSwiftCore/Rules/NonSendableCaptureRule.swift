@@ -6,7 +6,7 @@ import SwiftSyntax
 /// This rule uses semantic analysis (when available) to accurately determine if captured
 /// types conform to Sendable. Falls back to syntactic analysis with known-type lists.
 public final class NonSendableCaptureRule: Rule {
-    public var id: String { "non_sendable_capture" }
+    public var id: String { "non-sendable-capture" }
     public var name: String { "Non-Sendable Capture" }
     public var description: String { "Detects non-Sendable types captured in asynchronous contexts which can cause data races" }
     public var category: RuleCategory { .concurrency }

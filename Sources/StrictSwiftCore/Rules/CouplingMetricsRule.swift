@@ -10,7 +10,7 @@ import SwiftSyntax
 ///
 /// Enable with `useEnhancedRules: true` in strictswift.yml
 public final class CouplingMetricsRule: Rule {
-    public var id: String { "coupling_metrics" }
+    public var id: String { "coupling-metrics" }
     public var name: String { "Coupling Metrics" }
     public var description: String { "Detects types with problematic coupling characteristics" }
     public var category: RuleCategory { .architecture }
@@ -28,7 +28,7 @@ public final class CouplingMetricsRule: Rule {
         guard context.configuration.useEnhancedRules else { return [] }
 
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
         guard ruleConfig.enabled else { return [] }
         
         let maxAfferentCoupling = ruleConfig.parameter("maxAfferentCoupling", defaultValue: defaultMaxAfferentCoupling)
@@ -38,7 +38,8 @@ public final class CouplingMetricsRule: Rule {
         var violations: [Violation] = []
         let graph = context.globalGraph()
 
-        for symbol in sourceFile.symbols where symbol.kind.isTypeDeclaration {
+        let typeKinds: Set<SymbolKind> = [.class, .struct, .enum, .protocol, .actor]
+        for symbol in sourceFile.symbols where typeKinds.contains(symbol.kind) {
             let afferent = graph.getReferencedBy(symbol.id).count
             let efferent = graph.getReferences(symbol.id).count
             let total = afferent + efferent
@@ -68,6 +69,10 @@ public final class CouplingMetricsRule: Rule {
                 .message("\(symbol.kind) '\(symbol.name)': \(issues.joined(separator: "; "))")
                 .suggestFix("Consider extracting stable abstractions or reducing dependencies")
                 .severity(ruleConfig.severity)
+                .matchedConstruct("\(symbol.kind.rawValue) \(symbol.qualifiedName)")
+                .addSupportingContext(key: "afferentCoupling", value: String(afferent))
+                .addSupportingContext(key: "efferentCoupling", value: String(efferent))
+                .addSupportingContext(key: "instability", value: String(instability))
                 .build()
             violations.append(violation)
         }

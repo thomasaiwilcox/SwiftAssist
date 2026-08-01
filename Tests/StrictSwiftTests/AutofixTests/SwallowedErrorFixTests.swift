@@ -23,16 +23,42 @@ final class SwallowedErrorFixTests: XCTestCase {
         XCTAssertEqual(violations.count, 1, "Expected 1 violation")
         let violation = violations[0]
         
-        XCTAssertTrue(violation.hasAutoFix, "Violation should have auto-fix")
+        XCTAssertTrue(violation.hasStructuredSuggestions, "Violation should have a review-required suggestion")
         
         let fix = violation.structuredFixes[0]
         XCTAssertEqual(fix.title, "Add TODO comment")
         
-        // Apply fix
+        // Review-required suggestions cannot bypass the empty v2 allowlist.
         let applier = FixApplier()
-        let fixedSource = try await applier.apply(fix: fix, to: source)
-        
-        XCTAssertTrue(fixedSource.contains("// TODO: Handle error"))
+        do {
+            _ = try await applier.apply(fix: fix, to: source)
+            XCTFail("Expected review-required fix to be rejected")
+        } catch FixError.notAllowlisted(let ruleId) {
+            XCTAssertEqual(ruleId, "swallowed-error")
+        }
+    }
+
+    func testDocumentedBestEffortAndExpectedPatternCatchesAreNotFlagged() async throws {
+        let source = """
+        func bestEffort() {
+            do {
+                try something()
+            } catch {
+                // Best-effort cleanup must not replace the primary result.
+            }
+
+            do {
+                try something()
+            } catch ExpectedError.cancelled {
+            }
+        }
+        """
+        let sourceFile = try createSourceFile(content: source, filename: "IntentionalCatch.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+
+        let violations = await SwallowedErrorRule().analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.count, 0)
     }
 
     // MARK: - Helpers
@@ -50,7 +76,7 @@ final class SwallowedErrorFixTests: XCTestCase {
     
     private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
         let projectRoot = sourceFile.url.deletingLastPathComponent()
-        let configuration = Configuration.loadCriticalCore()
+        let configuration = Configuration.loadCritical()
         return AnalysisContext(configuration: configuration, projectRoot: projectRoot)
     }
 }

@@ -65,7 +65,7 @@ final class SourceKitIntegrationTests: XCTestCase {
         try "class Foo {}".write(to: testFile, atomically: true, encoding: .utf8)
         
         // Create context
-        let config = Configuration.load(from: nil, profile: .criticalCore)
+        let config = try Configuration.load(from: nil, profile: .critical)
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         // Initially no semantic config

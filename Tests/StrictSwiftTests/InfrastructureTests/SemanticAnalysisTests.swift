@@ -258,7 +258,7 @@ final class SemanticAnalysisTests: XCTestCase {
     
     func testYAMLConfigFromConfiguration() {
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .hybrid,
             semanticStrict: true,
             perRuleSemanticModes: ["dead_code": .full],
@@ -352,7 +352,7 @@ final class SemanticAnalysisTests: XCTestCase {
         // Setup configuration with per-rule semantic mode overrides
         // Note: semanticMode here simulates YAML project-level setting (not CLI)
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .hybrid,  // This is the project-level YAML setting
             semanticStrict: false,
             perRuleSemanticModes: ["dead-code": .full, "unused_import": .off],
@@ -398,7 +398,7 @@ final class SemanticAnalysisTests: XCTestCase {
         XCTAssertTrue(deadCodeResolved?.isStrict ?? false)
         
         // Test rule without override: should fall back to global config (project YAML)
-        let forceUnwrapResolved = context.semanticModeForRule("force_unwrap")
+        let forceUnwrapResolved = context.semanticModeForRule("force-unwrap")
         XCTAssertNotNil(forceUnwrapResolved)
         XCTAssertEqual(forceUnwrapResolved?.effectiveMode, .hybrid) // Global config mode
         XCTAssertEqual(forceUnwrapResolved?.modeSource, .projectYAML)
@@ -407,7 +407,7 @@ final class SemanticAnalysisTests: XCTestCase {
     func testAnalysisContextSemanticModeForRuleFallback() {
         // Setup configuration without per-rule overrides
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .hybrid,
             semanticStrict: true
         )
@@ -451,7 +451,7 @@ final class SemanticAnalysisTests: XCTestCase {
     func testAnalysisContextSemanticModeForRuleWithCLIOverride() {
         // Test that when CLI mode is set globally, per-rule overrides still work
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .off,  // Global CLI setting (simulating --semantic off)
             semanticStrict: false,
             perRuleSemanticModes: ["dead-code": .full],
@@ -498,7 +498,7 @@ final class SemanticAnalysisTests: XCTestCase {
         XCTAssertEqual(deadCodeResolved?.modeSource, .perRuleYAML)
         
         // Rule without override falls back to global (CLI)
-        let otherResolved = context.semanticModeForRule("force_unwrap")
+        let otherResolved = context.semanticModeForRule("force-unwrap")
         XCTAssertNotNil(otherResolved)
         XCTAssertEqual(otherResolved?.effectiveMode, SemanticMode.off)
         XCTAssertEqual(otherResolved?.modeSource, SemanticModeResolver.ConfigurationSource.cli)
@@ -509,10 +509,10 @@ final class SemanticAnalysisTests: XCTestCase {
     func testHasSemanticAnalysisForRuleWithOverride() {
         // Setup: global semantic is OFF, but specific rule has FULL override
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .off,  // Global: off
             semanticStrict: false,
-            perRuleSemanticModes: ["non_sendable_capture": .full],  // Per-rule override to full
+            perRuleSemanticModes: ["non-sendable-capture": .full],  // Per-rule override to full
             perRuleSemanticStrict: [:]
         )
         
@@ -549,19 +549,19 @@ final class SemanticAnalysisTests: XCTestCase {
         // Global check should be false (semantic is off globally)
         XCTAssertFalse(context.hasSemanticAnalysis)
         
-        // Per-rule check for non_sendable_capture should be true (has per-rule override to full)
-        XCTAssertTrue(context.hasSemanticAnalysis(forRule: "non_sendable_capture"))
-        XCTAssertEqual(context.effectiveSemanticMode(forRule: "non_sendable_capture"), .full)
+        // Per-rule check for non-sendable-capture should be true (has per-rule override to full)
+        XCTAssertTrue(context.hasSemanticAnalysis(forRule: "non-sendable-capture"))
+        XCTAssertEqual(context.effectiveSemanticMode(forRule: "non-sendable-capture"), .full)
         
         // Per-rule check for other rule should be false (no override, falls back to global)
-        XCTAssertFalse(context.hasSemanticAnalysis(forRule: "force_unwrap"))
-        XCTAssertEqual(context.effectiveSemanticMode(forRule: "force_unwrap"), .off)
+        XCTAssertFalse(context.hasSemanticAnalysis(forRule: "force-unwrap"))
+        XCTAssertEqual(context.effectiveSemanticMode(forRule: "force-unwrap"), .off)
     }
     
     func testIsSemanticStrictForRule() {
         // Setup: global strict is false, but specific rule has strict=true
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .hybrid,
             semanticStrict: false,  // Global: not strict
             perRuleSemanticModes: ["dead-code": .full],
@@ -599,8 +599,8 @@ final class SemanticAnalysisTests: XCTestCase {
         // dead-code has strict override
         XCTAssertTrue(context.isSemanticStrict(forRule: "dead-code"))
         
-        // force_unwrap has no override, falls back to global (false)
-        XCTAssertFalse(context.isSemanticStrict(forRule: "force_unwrap"))
+        // force-unwrap has no override, falls back to global (false)
+        XCTAssertFalse(context.isSemanticStrict(forRule: "force-unwrap"))
     }
     
     // MARK: - Integration Tests for Per-Rule Semantic Override with Resolver Capability
@@ -612,10 +612,10 @@ final class SemanticAnalysisTests: XCTestCase {
     func testPerRuleOverrideElevatesResolverCapability() async throws {
         // Setup: global semantic is OFF, but specific rule requests HYBRID
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .off,  // Global: off
             semanticStrict: false,
-            perRuleSemanticModes: ["non_sendable_capture": .hybrid],  // Per-rule: hybrid
+            perRuleSemanticModes: ["non-sendable-capture": .hybrid],  // Per-rule: hybrid
             perRuleSemanticStrict: [:]
         )
         
@@ -671,10 +671,10 @@ final class SemanticAnalysisTests: XCTestCase {
     func testSemanticResolverHasCapabilityForPerRuleOverride() {
         // Setup: global semantic is OFF, but specific rule requests FULL
         let config = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             semanticMode: .off,  // Global: off (would normally create resolver with no SourceKit)
             semanticStrict: false,
-            perRuleSemanticModes: ["non_sendable_capture": .full],  // Per-rule: full
+            perRuleSemanticModes: ["non-sendable-capture": .full],  // Per-rule: full
             perRuleSemanticStrict: [:]
         )
         
@@ -734,8 +734,8 @@ final class SemanticAnalysisTests: XCTestCase {
         // 1. Global hasSemanticAnalysis should still be FALSE (global mode is off)
         XCTAssertFalse(context.hasSemanticAnalysis, "Global semantic check should be false")
         
-        // 2. Per-rule hasSemanticAnalysis for non_sendable_capture should be TRUE
-        XCTAssertTrue(context.hasSemanticAnalysis(forRule: "non_sendable_capture"),
+        // 2. Per-rule hasSemanticAnalysis for non-sendable-capture should be TRUE
+        XCTAssertTrue(context.hasSemanticAnalysis(forRule: "non-sendable-capture"),
                       "Per-rule semantic check should be true for overridden rule")
         
         // 3. The resolver's mode should be elevated (full)

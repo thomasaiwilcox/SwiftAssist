@@ -1,0 +1,11 @@
+schema: 2
+profile: critical
+semanticMode: off
+include:
+  - Tests/Fixtures/CLIGating/**
+maxJobs: 1
+advanced:
+  ruleSettings:
+    force-unwrap:
+      enabled: true
+      severity: error

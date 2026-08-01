@@ -1,7 +1,7 @@
 import Foundation
 import SwiftSyntax
 
-// strictswift:ignore-file circular_dependency_graph -- OwnershipGraph↔OwnershipStatistics is intentional helper pattern
+// strictswift:ignore-file circular-dependency -- OwnershipGraph↔OwnershipStatistics is intentional helper pattern
 
 /// Tracks ownership relationships and reference lifetimes for memory safety analysis
 /// SAFETY: @unchecked Sendable is safe because all mutable state (references, nodes)
@@ -115,7 +115,7 @@ public final class OwnershipGraph: @unchecked Sendable {
         // Fire-and-forget pattern removed - now synchronously adds
         // Using synchronous dispatch to ensure data is not lost
         let semaphore = DispatchSemaphore(value: 0)
-        // strictswift:ignore unstructured_task -- Intentional sync-async bridge for deprecated API
+        // strictswift:ignore unstructured-task -- Intentional sync-async bridge for deprecated API
         Task {
             await graphState.addNode(node)
             semaphore.signal()
@@ -129,7 +129,7 @@ public final class OwnershipGraph: @unchecked Sendable {
     public func addReference(_ reference: Reference) {
         // Fire-and-forget pattern removed - now synchronously adds
         let semaphore = DispatchSemaphore(value: 0)
-        // strictswift:ignore unstructured_task -- Intentional sync-async bridge for deprecated API
+        // strictswift:ignore unstructured-task -- Intentional sync-async bridge for deprecated API
         Task {
             await graphState.addReference(reference)
             semaphore.signal()

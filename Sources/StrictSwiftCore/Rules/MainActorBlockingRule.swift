@@ -1,11 +1,10 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects blocking calls in @MainActor contexts
 /// Blocking the main thread causes UI freezes and poor user experience
 public final class MainActorBlockingRule: Rule, @unchecked Sendable {
-    public var id: String { "mainactor_blocking" }
+    public var id: String { "main-actor-blocking" }
     public var name: String { "MainActor Blocking Call" }
     public var description: String { "Detects blocking calls (sync I/O, sleep, etc.) on the main actor/thread" }
     public var category: RuleCategory { .concurrency }
@@ -15,15 +14,12 @@ public final class MainActorBlockingRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = MainActorBlockingAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -116,7 +112,7 @@ private class MainActorBlockingAnalyzer: SyntaxAnyVisitor {
             let functionName = currentFunctionName ?? "(closure)"
             
             let violation = ViolationBuilder(
-                ruleId: "mainactor_blocking",
+                ruleId: "main-actor-blocking",
                 category: .concurrency,
                 location: location
             )

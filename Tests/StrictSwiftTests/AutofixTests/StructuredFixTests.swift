@@ -28,14 +28,14 @@ final class StructuredFixTests: XCTestCase {
         let violation = violations[0]
         
         // Should have structured fixes
-        XCTAssertTrue(violation.hasAutoFix, "Violation should have auto-fix")
+        XCTAssertTrue(violation.hasStructuredSuggestions, "Violation should have a review-required suggestion")
         XCTAssertGreaterThan(violation.structuredFixes.count, 0, "Should have at least one structured fix")
         
         // Check fix content
         for fix in violation.structuredFixes {
             XCTAssertFalse(fix.title.isEmpty, "Fix should have a title")
             XCTAssertFalse(fix.edits.isEmpty, "Fix should have edits")
-            XCTAssertEqual(fix.ruleId, "force_unwrap", "Fix should have correct rule ID")
+            XCTAssertEqual(fix.ruleId, "force-unwrap", "Fix should have correct rule ID")
         }
     }
     
@@ -61,7 +61,7 @@ final class StructuredFixTests: XCTestCase {
         let violation = violations[0]
         
         // Should have structured fixes
-        XCTAssertTrue(violation.hasAutoFix, "Violation should have auto-fix")
+        XCTAssertTrue(violation.hasStructuredSuggestions, "Violation should have a review-required suggestion")
         XCTAssertGreaterThan(violation.structuredFixes.count, 0, "Should have structured fixes")
         
         // Should have try? option
@@ -100,7 +100,7 @@ final class StructuredFixTests: XCTestCase {
         XCTAssertLessThanOrEqual(violation.location.line, 5, "Print should be on line 5 or earlier")
         
         // Should have structured fixes
-        XCTAssertTrue(violation.hasAutoFix, "Violation should have auto-fix")
+        XCTAssertTrue(violation.hasStructuredSuggestions, "Violation should have a review-required suggestion")
         
         // Check fix has correct line range matching the violation
         if let debugFix = violation.structuredFixes.first(where: { $0.title.contains("DEBUG") }) {
@@ -139,7 +139,6 @@ final class StructuredFixTests: XCTestCase {
         
         // Create fix applier and preview
         let options = FixApplier.Options(
-            minimumConfidence: .experimental,
             validateSyntax: false,
             formatAfterFix: false
         )
@@ -148,8 +147,9 @@ final class StructuredFixTests: XCTestCase {
         // Should be able to apply fixes without throwing
         let result = try await applier.applyFixes(from: violations, to: sourceFile.url)
         
-        // Result should have changes
-        XCTAssertTrue(result.hasChanges || result.skippedFixes.count > 0, "Should have either changes or skipped fixes")
+        // v2 starts with an empty automatic allowlist.
+        XCTAssertFalse(result.hasChanges)
+        XCTAssertEqual(result.appliedCount, 0)
     }
     
     // MARK: - Helpers
@@ -167,7 +167,7 @@ final class StructuredFixTests: XCTestCase {
     
     private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
         let projectRoot = sourceFile.url.deletingLastPathComponent()
-        let configuration = Configuration.loadCriticalCore()
+        let configuration = Configuration.loadCritical()
         return AnalysisContext(configuration: configuration, projectRoot: projectRoot)
     }
 }

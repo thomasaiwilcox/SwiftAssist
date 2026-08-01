@@ -26,7 +26,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -37,7 +37,7 @@ final class CircularDependencyRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "circular_dependency")
+            XCTAssertEqual(firstViolation.ruleId, "circular-dependency")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .error)
             XCTAssertTrue(firstViolation.message.contains("circular"))
@@ -81,7 +81,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -92,7 +92,7 @@ final class CircularDependencyRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "circular_dependency")
+            XCTAssertEqual(firstViolation.ruleId, "circular-dependency")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .error)
         }
@@ -135,7 +135,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -146,7 +146,7 @@ final class CircularDependencyRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "circular_dependency")
+            XCTAssertEqual(firstViolation.ruleId, "circular-dependency")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .error)
         }
@@ -196,7 +196,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -206,7 +206,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         // All violations should be circular dependency violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "circular_dependency")
+            XCTAssertEqual(violation.ruleId, "circular-dependency")
             XCTAssertEqual(violation.category, .architecture)
             XCTAssertEqual(violation.severity, .error)
             XCTAssertTrue(violation.message.contains("circular"))
@@ -275,7 +275,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -298,7 +298,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -321,7 +321,7 @@ final class CircularDependencyRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)

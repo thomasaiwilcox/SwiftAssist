@@ -34,8 +34,8 @@ final class AnalysisRunnerTests: XCTestCase {
         let statistics = PatternStatistics(projectRoot: tempDir)
         let learning = LearningSystem(corrections: corrections, statistics: statistics)
         
-        // Configure to enable force_unwrap rule
-        let config = Configuration(profile: .criticalCore)
+        // Configure to enable force-unwrap rule
+        let config = Configuration(profile: .critical)
         
         let runner = AnalysisRunner(
             configuration: config,
@@ -60,12 +60,12 @@ final class AnalysisRunnerTests: XCTestCase {
         // Pre-record false positives for a pattern to trigger suppression
         let patternHash = "test-pattern"
         for _ in 0..<5 {
-            await statistics.recordFeedback(ruleId: "force_unwrap", patternHash: patternHash, isPositive: false)
+            await statistics.recordFeedback(ruleId: "force-unwrap", patternHash: patternHash, isPositive: false)
         }
         
         let learning = LearningSystem(corrections: corrections, statistics: statistics)
         
-        let config = Configuration(profile: .criticalCore)
+        let config = Configuration(profile: .critical)
         let runner = AnalysisRunner(
             configuration: config,
             cache: nil,
@@ -86,7 +86,7 @@ final class AnalysisRunnerTests: XCTestCase {
         let testFile = testSourceDir.appendingPathComponent("Simple.swift")
         try "let x = 42".write(to: testFile, atomically: true, encoding: .utf8)
         
-        let config = Configuration(profile: .criticalCore)
+        let config = Configuration(profile: .critical)
         let runner = AnalysisRunner(
             configuration: config,
             cache: nil,
@@ -108,24 +108,24 @@ final class AnalysisRunnerTests: XCTestCase {
         // Record some feedback to populate stats
         _ = await corrections.recordFeedback(
             violationId: "test-1",
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             filePath: "/test.swift",
             line: 1,
             feedback: .used
         )
         _ = await corrections.recordFeedback(
             violationId: "test-2",
-            ruleId: "data_race",
+            ruleId: "data-race",
             filePath: "/test.swift",
             line: 2,
             feedback: .unused
         )
         
-        await statistics.recordViolationReported(ruleId: "force_unwrap")
+        await statistics.recordViolationReported(ruleId: "force-unwrap")
         
         let learning = LearningSystem(corrections: corrections, statistics: statistics)
         
-        let config = Configuration(profile: .criticalCore)
+        let config = Configuration(profile: .critical)
         let runner = AnalysisRunner(
             configuration: config,
             cache: nil,
@@ -152,7 +152,7 @@ final class AnalysisRunnerTests: XCTestCase {
         let statistics = PatternStatistics(projectRoot: tempDir)
         let learning = LearningSystem(corrections: corrections, statistics: statistics)
         
-        let config = Configuration(profile: .criticalCore)
+        let config = Configuration(profile: .critical)
         let runner = AnalysisRunner(
             configuration: config,
             cache: nil,
@@ -160,7 +160,7 @@ final class AnalysisRunnerTests: XCTestCase {
         )
         
         // Create a violation to record feedback for
-        let violation = createTestViolation(ruleId: "force_unwrap", line: 10)
+        let violation = createTestViolation(ruleId: "force-unwrap", line: 10)
         
         try await runner.recordFeedback(for: violation, feedback: .used, note: "Valid finding")
         
@@ -174,7 +174,7 @@ final class AnalysisRunnerTests: XCTestCase {
     func testAnalysisRunnerWithDisabledLearning() async throws {
         let learning = LearningSystem(projectRoot: tempDir, enabled: false)
         
-        let config = Configuration(profile: .criticalCore)
+        let config = Configuration(profile: .critical)
         let runner = AnalysisRunner(
             configuration: config,
             cache: nil,
@@ -199,7 +199,7 @@ final class AnalysisRunnerTests: XCTestCase {
         let statistics = PatternStatistics(projectRoot: tempDir)
         let learning = LearningSystem(corrections: corrections, statistics: statistics)
         
-        let config = Configuration(profile: .criticalCore)
+        let config = Configuration(profile: .critical)
         let runner = AnalysisRunner(
             configuration: config,
             cache: nil,

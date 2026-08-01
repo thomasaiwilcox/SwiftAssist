@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects repeated allocations and performance anti-patterns
 /// SAFETY: @unchecked Sendable is safe because allocationTracker is created in init()
 /// and the analyze() method creates fresh analyzers per call for thread safety.
 public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
-    public var id: String { "repeated_allocation" }
+    public var id: String { "repeated-allocation" }
     public var name: String { "Repeated Allocation" }
     public var description: String { "Detects repeated allocations and performance anti-patterns that can impact performance" }
     public var category: RuleCategory { .performance }
@@ -24,8 +23,8 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
         var violations: [Violation] = []
 
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
 
         // Get configuration parameters
@@ -33,8 +32,6 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
         let checkStringConcatenation = ruleConfig.parameter("checkStringConcatenation", defaultValue: true)
         let checkArrayGrowth = ruleConfig.parameter("checkArrayGrowth", defaultValue: true)
         let checkClosureAllocation = ruleConfig.parameter("checkClosureAllocation", defaultValue: true)
-        let performanceThreshold = ruleConfig.parameter("performanceThreshold", defaultValue: "medium")
-
         // Perform allocation analysis
         let analysisResult = allocationTracker.analyze(sourceFile)
 
@@ -52,7 +49,8 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
             maxLoopAllocations: maxLoopAllocations,
             checkStringConcatenation: checkStringConcatenation,
             checkArrayGrowth: checkArrayGrowth,
-            checkClosureAllocation: checkClosureAllocation
+            checkClosureAllocation: checkClosureAllocation,
+            annotationTracker: context.annotationTracker()
         ))
 
         return violations
@@ -92,12 +90,10 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
         maxLoopAllocations: Int,
         checkStringConcatenation: Bool,
         checkArrayGrowth: Bool,
-        checkClosureAllocation: Bool
+        checkClosureAllocation: Bool,
+        annotationTracker: AnnotationScopeTracker
     ) -> [Violation] {
         var violations: [Violation] = []
-
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
 
         let patternAnalyzer = AllocationPatternAnalyzer(
             sourceFile: sourceFile,
@@ -105,9 +101,10 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
             maxLoopAllocations: maxLoopAllocations,
             checkStringConcatenation: checkStringConcatenation,
             checkArrayGrowth: checkArrayGrowth,
-            checkClosureAllocation: checkClosureAllocation
+            checkClosureAllocation: checkClosureAllocation,
+            annotationTracker: annotationTracker
         )
-        patternAnalyzer.walk(tree)
+        patternAnalyzer.walk(sourceFile.tree)
 
         violations.append(contentsOf: patternAnalyzer.violations)
 
@@ -134,6 +131,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
     private let checkStringConcatenation: Bool
     private let checkArrayGrowth: Bool
     private let checkClosureAllocation: Bool
+    private let annotationTracker: AnnotationScopeTracker
 
     var violations: [Violation] = []
     private var inLoop: Bool = false
@@ -146,7 +144,8 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         maxLoopAllocations: Int,
         checkStringConcatenation: Bool,
         checkArrayGrowth: Bool,
-        checkClosureAllocation: Bool
+        checkClosureAllocation: Bool,
+        annotationTracker: AnnotationScopeTracker
     ) {
         self.sourceFile = sourceFile
         self.ruleConfig = ruleConfig
@@ -154,6 +153,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         self.checkStringConcatenation = checkStringConcatenation
         self.checkArrayGrowth = checkArrayGrowth
         self.checkClosureAllocation = checkClosureAllocation
+        self.annotationTracker = annotationTracker
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -216,7 +216,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
                     if inLoop && isExpensiveLoopAllocation(calledFunction) {
                         let locationInfo = sourceFile.location(of: node)
                         let violation = ViolationBuilder(
-                            ruleId: "repeated_allocation",
+                            ruleId: "repeated-allocation",
                             category: .performance,
                             location: locationInfo
                         )
@@ -248,7 +248,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
             if inLoop && isExpensiveLoopAllocation(calledFunction) {
                 let locationInfo = sourceFile.location(of: node)
                 let violation = ViolationBuilder(
-                    ruleId: "repeated_allocation",
+                    ruleId: "repeated-allocation",
                     category: .performance,
                     location: locationInfo
                 )
@@ -278,7 +278,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
                     if inLoop {
                         let locationInfo = sourceFile.location(of: node)
                         let violation = ViolationBuilder(
-                            ruleId: "repeated_allocation",
+                            ruleId: "repeated-allocation",
                             category: .performance,
                             location: locationInfo
                         )
@@ -330,16 +330,28 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
 
     private func trackAllocation(location: AbsolutePosition) {
         if inLoop {
+            let locationInfo = sourceFile.location(for: location)
+            
+            // Skip violations in @TestOnly code
+            if annotationTracker.isInScope(annotation: .testOnly, file: sourceFile.url, line: locationInfo.line) {
+                return
+            }
+            
             loopAllocations += 1
+            
+            // Lower threshold in @PerformanceCritical or @HotPath code
+            let inPerformanceCriticalCode = annotationTracker.isInScope(annotation: .performanceCritical, file: sourceFile.url, line: locationInfo.line) ||
+                                           annotationTracker.isInScope(annotation: .hotPath, file: sourceFile.url, line: locationInfo.line)
+            let effectiveThreshold = inPerformanceCriticalCode ? max(1, maxLoopAllocations / 2) : maxLoopAllocations
 
-            if loopAllocations > maxLoopAllocations {
-                let locationInfo = sourceFile.location(for: location)
+            if loopAllocations > effectiveThreshold {
+                let contextNote = inPerformanceCriticalCode ? " (stricter threshold in @PerformanceCritical/@HotPath code)" : ""
                 let violation = ViolationBuilder(
-                    ruleId: "repeated_allocation",
+                    ruleId: "repeated-allocation",
                     category: .performance,
                     location: locationInfo
                 )
-                .message("Too many allocations in loop (\(loopAllocations), threshold: \(maxLoopAllocations))")
+                .message("Too many allocations in loop (\(loopAllocations), threshold: \(effectiveThreshold))\(contextNote)")
                 .suggestFix("Move allocations outside loop or use pooling/reuse patterns")
                 .severity(.warning)
                 .build()
@@ -360,7 +372,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         if isExpensiveAllocation(expressionString) {
             let locationInfo = sourceFile.location(for: location)
             let violation = ViolationBuilder(
-                ruleId: "repeated_allocation",
+                ruleId: "repeated-allocation",
                 category: .performance,
                 location: locationInfo
             )
@@ -381,7 +393,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         if elementCount > maxArrayLiteralSize {
             let locationInfo = sourceFile.location(for: location)
             let violation = ViolationBuilder(
-                ruleId: "repeated_allocation",
+                ruleId: "repeated-allocation",
                 category: .performance,
                 location: locationInfo
             )
@@ -425,7 +437,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         if isStringConcatenation(leftString, rightString, operator: operatorText) && inLoop {
             let locationInfo = sourceFile.location(for: binaryExpr.position)
             let violation = ViolationBuilder(
-                ruleId: "repeated_allocation",
+                ruleId: "repeated-allocation",
                 category: .performance,
                 location: locationInfo
             )

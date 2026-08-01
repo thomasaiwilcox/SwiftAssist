@@ -29,7 +29,7 @@ final class RepeatedAllocationRuleTests: XCTestCase {
         
         // Should detect allocation in loop
         XCTAssertFalse(violations.isEmpty, "Should detect allocation in loop")
-        XCTAssertEqual(violations.first?.ruleId, "repeated_allocation")
+        XCTAssertEqual(violations.first?.ruleId, "repeated-allocation")
         XCTAssertEqual(violations.first?.category, .performance)
     }
     
@@ -63,8 +63,8 @@ final class RepeatedAllocationRuleTests: XCTestCase {
     }
 }
 
-/// Tests for LargeStructCopyRule
-final class LargeStructCopyRuleTests: XCTestCase {
+/// Tests for the consolidated large-value advisory rule.
+final class ConsolidatedLargeValueTypeRuleTests: XCTestCase {
     
     func testDetectsLargeStructCopy() async throws {
         var properties = ""
@@ -83,7 +83,7 @@ final class LargeStructCopyRuleTests: XCTestCase {
         """
         
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = LargeStructCopyRule()
+        let rule = LargeValueTypeRule()
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
@@ -93,7 +93,7 @@ final class LargeStructCopyRuleTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         // Should detect large struct (may or may not detect the copy depending on analysis depth)
-        XCTAssertEqual(violations.first?.ruleId ?? "large_struct_copy", "large_struct_copy")
+        XCTAssertEqual(violations.first?.ruleId, "large-value-type")
     }
     
     func testNoFalsePositiveOnSmallStruct() async throws {
@@ -110,7 +110,7 @@ final class LargeStructCopyRuleTests: XCTestCase {
         """
         
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = LargeStructCopyRule()
+        let rule = LargeValueTypeRule()
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
@@ -154,7 +154,58 @@ final class EscapingReferenceRuleTests: XCTestCase {
         
         // Should detect escaping reference (self captured in stored closure)
         XCTAssertFalse(violations.isEmpty, "Should detect escaping reference")
-        XCTAssertEqual(violations.first?.ruleId, "escaping_reference")
+        XCTAssertEqual(violations.first?.ruleId, "escaping-reference")
+    }
+
+    func testDoesNotTreatValueTypeSelfOrKeyPathSelfAsRetainCycle() async {
+        let sourceCode = """
+        struct Screen {
+            let values: [Int]
+
+            var body: [Int] {
+                values.map { value in
+                    [value].sorted { $0[keyPath: \\.self] < $1[keyPath: \\.self] }
+                }.flatMap { $0 }
+            }
+        }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/ValueView.swift"),
+            source: sourceCode
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: Configuration()
+        )
+
+        let violations = await EscapingReferenceRule().analyze(sourceFile, in: context)
+
+        XCTAssertFalse(violations.contains { $0.message.contains("retain cycle") })
+    }
+
+    func testWithUnsafeBytesReturningCopiedArrayIsNotPointerEscape() async {
+        let sourceCode = """
+        extension UInt64 {
+            var bytes: [UInt8] {
+                let value = bigEndian
+                return withUnsafeBytes(of: value) { Array($0) }
+            }
+        }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/CopiedBytes.swift"),
+            source: sourceCode
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: Configuration()
+        )
+
+        let violations = await EscapingReferenceRule().analyze(sourceFile, in: context)
+
+        XCTAssertFalse(violations.contains { $0.message.contains("unsafe pointer") })
     }
 }
 
@@ -163,7 +214,7 @@ final class ExclusiveAccessRuleTests: XCTestCase {
     
     func testRuleInitializes() async throws {
         let rule = ExclusiveAccessRule()
-        XCTAssertEqual(rule.id, "exclusive_access")
+        XCTAssertEqual(rule.id, "exclusive-access")
         XCTAssertEqual(rule.category, .memory)
     }
     

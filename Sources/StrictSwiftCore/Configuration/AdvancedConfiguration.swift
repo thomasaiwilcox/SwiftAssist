@@ -177,7 +177,7 @@ extension RuleSpecificConfiguration: Codable {
 }
 
 /// File pattern configuration for rules
-public struct FilePatternConfiguration: Codable, Equatable, Sendable {
+public struct FilePatternConfiguration: Equatable, Sendable {
     public let include: [String]
     public let exclude: [String]
     public let excludeTestFiles: Bool
@@ -204,11 +204,12 @@ public struct FilePatternConfiguration: Codable, Equatable, Sendable {
         )
     }
 
-    public func shouldInclude(file: String) -> Bool {
+    public func shouldInclude(file: String, role: SourceRole? = nil) -> Bool {
         let path = URL(fileURLWithPath: file).path
 
-        // Check if it's a test file
-        if excludeTestFiles && (path.contains("Test") || path.contains("test")) {
+        // A path by itself is not role metadata. Classified callers pass the
+        // centralized role; compatibility callers fail closed as production.
+        if excludeTestFiles && (role ?? .production) == .test {
             return false
         }
 
@@ -242,6 +243,36 @@ public struct FilePatternConfiguration: Codable, Equatable, Sendable {
         }
 
         return false
+    }
+}
+
+extension FilePatternConfiguration: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case include, exclude, excludeTestFiles, excludeGeneratedFiles
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            include: try container.decodeIfPresent([String].self, forKey: .include) ?? [],
+            exclude: try container.decodeIfPresent([String].self, forKey: .exclude) ?? [],
+            excludeTestFiles: try container.decodeIfPresent(
+                Bool.self,
+                forKey: .excludeTestFiles
+            ) ?? false,
+            excludeGeneratedFiles: try container.decodeIfPresent(
+                Bool.self,
+                forKey: .excludeGeneratedFiles
+            ) ?? true
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(include, forKey: .include)
+        try container.encode(exclude, forKey: .exclude)
+        try container.encode(excludeTestFiles, forKey: .excludeTestFiles)
+        try container.encode(excludeGeneratedFiles, forKey: .excludeGeneratedFiles)
     }
 }
 
@@ -362,8 +393,10 @@ public struct PerformanceConfiguration: Codable, Equatable, Sendable {
 }
 
 /// Analysis scope configuration
-public struct ScopeConfiguration: Codable, Equatable, Sendable {
-    public let analyzeTests: Bool
+public struct ScopeConfiguration: Equatable, Sendable {
+    public let scope: AnalysisScope
+    public let testPolicy: TestAnalysisPolicy
+    public let roleMappings: [SourceRoleMapping]
     public let analyzeExtensions: Bool
     public let analyzeGeneratedCode: Bool
     public let minFileSizeLines: Int
@@ -372,7 +405,10 @@ public struct ScopeConfiguration: Codable, Equatable, Sendable {
     public let excludeVendorCode: Bool
 
     public init(
-        analyzeTests: Bool = true,
+        scope: AnalysisScope = .production,
+        testPolicy: TestAnalysisPolicy = .relaxed,
+        roleMappings: [SourceRoleMapping] = [],
+        analyzeTests: Bool? = nil,
         analyzeExtensions: Bool = true,
         analyzeGeneratedCode: Bool = false,
         minFileSizeLines: Int = 1,
@@ -380,7 +416,9 @@ public struct ScopeConfiguration: Codable, Equatable, Sendable {
         excludeEmptyFiles: Bool = true,
         excludeVendorCode: Bool = true
     ) {
-        self.analyzeTests = analyzeTests
+        self.scope = analyzeTests.map { $0 ? .all : .production } ?? scope
+        self.testPolicy = testPolicy
+        self.roleMappings = roleMappings
         self.analyzeExtensions = analyzeExtensions
         self.analyzeGeneratedCode = analyzeGeneratedCode
         self.minFileSizeLines = minFileSizeLines
@@ -388,10 +426,66 @@ public struct ScopeConfiguration: Codable, Equatable, Sendable {
         self.excludeEmptyFiles = excludeEmptyFiles
         self.excludeVendorCode = excludeVendorCode
     }
+
+    @available(*, deprecated, message: "Use scope instead")
+    public var analyzeTests: Bool {
+        scope != .production
+    }
+}
+
+extension ScopeConfiguration: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case scope, testPolicy, roleMappings, analyzeTests, analyzeExtensions
+        case analyzeGeneratedCode, minFileSizeLines, maxFileSizeLines
+        case excludeEmptyFiles, excludeVendorCode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if container.contains(.scope), container.contains(.analyzeTests) {
+            throw DecodingError.dataCorruptedError(
+                forKey: .scope,
+                in: container,
+                debugDescription: "scope and deprecated analyzeTests cannot both be supplied"
+            )
+        }
+        let decodedScope: AnalysisScope
+        if container.contains(.scope) {
+            decodedScope = try container.decode(AnalysisScope.self, forKey: .scope)
+        } else if container.contains(.analyzeTests) {
+            decodedScope = try container.decode(Bool.self, forKey: .analyzeTests) ? .all : .production
+        } else {
+            decodedScope = .production
+        }
+        self.init(
+            scope: decodedScope,
+            testPolicy: try container.decodeIfPresent(TestAnalysisPolicy.self, forKey: .testPolicy) ?? .relaxed,
+            roleMappings: try container.decodeIfPresent([SourceRoleMapping].self, forKey: .roleMappings) ?? [],
+            analyzeExtensions: try container.decodeIfPresent(Bool.self, forKey: .analyzeExtensions) ?? true,
+            analyzeGeneratedCode: try container.decodeIfPresent(Bool.self, forKey: .analyzeGeneratedCode) ?? false,
+            minFileSizeLines: try container.decodeIfPresent(Int.self, forKey: .minFileSizeLines) ?? 1,
+            maxFileSizeLines: try container.decodeIfPresent(Int.self, forKey: .maxFileSizeLines) ?? 10_000,
+            excludeEmptyFiles: try container.decodeIfPresent(Bool.self, forKey: .excludeEmptyFiles) ?? true,
+            excludeVendorCode: try container.decodeIfPresent(Bool.self, forKey: .excludeVendorCode) ?? true
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(scope, forKey: .scope)
+        try container.encode(testPolicy, forKey: .testPolicy)
+        try container.encode(roleMappings, forKey: .roleMappings)
+        try container.encode(analyzeExtensions, forKey: .analyzeExtensions)
+        try container.encode(analyzeGeneratedCode, forKey: .analyzeGeneratedCode)
+        try container.encode(minFileSizeLines, forKey: .minFileSizeLines)
+        try container.encode(maxFileSizeLines, forKey: .maxFileSizeLines)
+        try container.encode(excludeEmptyFiles, forKey: .excludeEmptyFiles)
+        try container.encode(excludeVendorCode, forKey: .excludeVendorCode)
+    }
 }
 
 /// Configuration value that can represent different types
-public enum ConfigurationValue: Equatable, Sendable {
+public enum ConfigurationValue: Equatable, Hashable, Sendable {
     case stringValue(String)
     case integerValue(Int)
     case doubleValue(Double)
@@ -424,13 +518,14 @@ extension ConfigurationValue: Codable {
             self = .stringValue(stringValue)
             return
         }
-        // Try arrays
-        if let arrayValue = try? container.decode([ConfigurationValue].self) {
-            self = .arrayValue(arrayValue)
-            return
-        }
+        // Decode homogeneous string arrays first so descriptor defaults and
+        // YAML string-list options preserve their declared v2 value type.
         if let stringArrayValue = try? container.decode([String].self) {
             self = .stringArrayValue(stringArrayValue)
+            return
+        }
+        if let arrayValue = try? container.decode([ConfigurationValue].self) {
+            self = .arrayValue(arrayValue)
             return
         }
         
@@ -521,10 +616,10 @@ extension ConfigurationValue {
             return .doubleValue(doubleValue)
         } else if let booleanValue = value as? Bool {
             return .booleanValue(booleanValue)
-        } else if let arrayValue = value as? [Any] {
-            return .arrayValue(arrayValue.map { create($0) })
         } else if let stringArrayValue = value as? [String] {
             return .stringArrayValue(stringArrayValue)
+        } else if let arrayValue = value as? [Any] {
+            return .arrayValue(arrayValue.map { create($0) })
         } else {
             // Fallback to string representation
             return .stringValue(String(describing: value))
@@ -622,7 +717,7 @@ extension AdvancedConfiguration {
             enableIncrementalAnalysis: true
         ),
         scopeSettings: ScopeConfiguration(
-            analyzeTests: true,
+            scope: .production,
             analyzeGeneratedCode: false,
             maxFileSizeLines: 5000
         )

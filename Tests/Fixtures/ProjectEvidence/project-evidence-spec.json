@@ -1,0 +1,21 @@
+{
+  "format": "strictswift-project-evidence-spec",
+  "producer": "strictswift-neutral-project-fixture/2",
+  "schema": 2,
+  "targets": [
+    {
+      "buildSettings": "Project/resolved-settings.json",
+      "configuration": "Debug",
+      "coveredRuleIds": [
+        "apple-build-configuration"
+      ],
+      "id": "App-Debug-iphoneos",
+      "name": "App",
+      "platform": "iOS",
+      "productType": "com.apple.product-type.application",
+      "sources": [
+        "Sources/App.swift"
+      ]
+    }
+  ]
+}

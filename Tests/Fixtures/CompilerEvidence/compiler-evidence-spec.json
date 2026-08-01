@@ -1,0 +1,28 @@
+{
+  "diagnosticMappings": [
+    {
+      "diagnosticId": "availability_deprecated",
+      "ruleId": "deprecated-api"
+    }
+  ],
+  "format": "strictswift-compiler-evidence-spec",
+  "invocations": [
+    {
+      "arguments": "Tests/Fixtures/CompilerEvidence/compiler-arguments.json",
+      "compilerVersion": "Swift fixture 6.0",
+      "coveredRuleIds": [
+        "deprecated-api"
+      ],
+      "diagnostics": "Tests/Fixtures/CompilerEvidence/compiler-diagnostics.txt",
+      "diagnosticsComplete": true,
+      "exitStatus": 0,
+      "id": "fixture-compile",
+      "moduleName": "CompilerEvidenceFixture",
+      "sources": [
+        "Tests/Fixtures/CompilerEvidence/Sources/Fixture.swift"
+      ]
+    }
+  ],
+  "producer": "strictswift-fixture-adapter/2",
+  "schema": 2
+}

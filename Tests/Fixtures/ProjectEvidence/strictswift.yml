@@ -1,0 +1,13 @@
+schema: 2
+profile: apple-app
+projectEvidence: project-evidence.json
+requiredCapabilities:
+  - project-evidence
+
+advanced:
+  ruleSettings:
+    apple-build-configuration:
+      enabled: true
+      severity: error
+      parameters:
+        requiredBuildSettings: ["SWIFT_VERSION=6.1"]

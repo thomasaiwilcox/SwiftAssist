@@ -10,7 +10,15 @@ inputs:
   paths:
     description: 'Paths to analyze (space-separated)'
     required: false
-    default: 'Sources/'
+    default: 'Sources/ Tests/'
+  scope:
+    description: 'Source scope (production, tests, all)'
+    required: false
+    default: 'production'
+  test-policy:
+    description: 'Test analysis policy (relaxed, strict, test-rules-only)'
+    required: false
+    default: 'relaxed'
   baseline:
     description: 'Path to baseline file for suppressing existing violations'
     required: false
@@ -18,9 +26,9 @@ inputs:
     description: 'Path to configuration file'
     required: false
   profile:
-    description: 'Analysis profile (critical-core, strict, performance, all)'
+    description: 'Schema-v2 profile (standard, apple-app, server, library, critical)'
     required: false
-    default: 'critical-core'
+    default: 'critical'
   only-changed:
     description: 'Only analyze files changed since base ref'
     required: false
@@ -66,30 +74,29 @@ runs:
     - name: Install StrictSwift
       shell: bash
       run: |
+        set -euo pipefail
+
         # Detect runner OS
         RUNNER_OS="${{ runner.os }}"
         echo "Detected runner OS: $RUNNER_OS"
         
-        # StrictSwift currently only supports macOS
-        if [ "$RUNNER_OS" != "macOS" ]; then
-          echo "::error::StrictSwift currently only supports macOS runners. Please use 'runs-on: macos-latest' or 'runs-on: macos-14' in your workflow."
-          echo ""
-          echo "Example workflow configuration:"
-          echo "  jobs:"
-          echo "    analyze:"
-          echo "      runs-on: macos-latest"
-          echo "      steps:"
-          echo "        - uses: actions/checkout@v4"
-          echo "        - uses: thomasaiwilcox/StrictSwift/.github/actions/strictswift-scan@main"
+        if [ "$RUNNER_OS" != "macOS" ] && [ "$RUNNER_OS" != "Linux" ]; then
+          echo "::error::StrictSwift release artifacts support macOS and Linux runners."
           exit 1
         fi
         
         # Install StrictSwift via Homebrew or from releases
-        if command -v brew &> /dev/null; then
+        if [ "$RUNNER_OS" = "macOS" ] && command -v brew &> /dev/null; then
           echo "Installing StrictSwift via Homebrew..."
-          brew tap thomasaiwilcox/strictswift || true
+          if ! brew tap | grep -Fxq 'thomasaiwilcox/strictswift'; then
+            brew tap thomasaiwilcox/strictswift
+          fi
           if [ "${{ inputs.strictswift-version }}" = "latest" ]; then
-            brew install strictswift || brew upgrade strictswift
+            if brew list --formula strictswift >/dev/null 2>&1; then
+              brew upgrade strictswift
+            else
+              brew install strictswift
+            fi
           else
             brew install strictswift@${{ inputs.strictswift-version }}
           fi
@@ -97,57 +104,81 @@ runs:
           echo "Installing StrictSwift from GitHub releases..."
           VERSION="${{ inputs.strictswift-version }}"
           if [ "$VERSION" = "latest" ]; then
-            VERSION=$(curl -s https://api.github.com/repos/thomasaiwilcox/StrictSwift/releases/latest | jq -r .tag_name)
+            RELEASE_JSON="$RUNNER_TEMP/strictswift-release.json"
+            curl --fail --show-error --silent --location \
+              https://api.github.com/repos/thomasaiwilcox/StrictSwift/releases/latest \
+              --output "$RELEASE_JSON"
+            VERSION=$(jq -er .tag_name "$RELEASE_JSON")
           fi
-          curl -L "https://github.com/thomasaiwilcox/StrictSwift/releases/download/${VERSION}/strictswift-${VERSION}-macos.tar.gz" | tar xz
-          sudo mv strictswift /usr/local/bin/
+          MACHINE_ARCH="$(uname -m)"
+          case "$RUNNER_OS:$MACHINE_ARCH" in
+            macOS:arm64) PLATFORM_ARCH="macos-arm64" ;;
+            Linux:x86_64) PLATFORM_ARCH="linux-x86_64" ;;
+            *)
+              echo "::error::No StrictSwift artifact for $RUNNER_OS $MACHINE_ARCH."
+              exit 1
+              ;;
+          esac
+          ARCHIVE="$RUNNER_TEMP/strictswift-${VERSION}-${PLATFORM_ARCH}.tar.gz"
+          curl --fail --show-error --silent --location \
+            "https://github.com/thomasaiwilcox/StrictSwift/releases/download/${VERSION}/strictswift-${VERSION}-${PLATFORM_ARCH}.tar.gz" \
+            --output "$ARCHIVE"
+          INSTALL_DIRECTORY="$(mktemp -d "$RUNNER_TEMP/strictswift-install.XXXXXX")"
+          trap 'rm -rf -- "$INSTALL_DIRECTORY"' EXIT
+          tar -xzf "$ARCHIVE" -C "$INSTALL_DIRECTORY"
+          sudo install -m 0755 "$INSTALL_DIRECTORY/strictswift" /usr/local/bin/strictswift
         fi
         
         # Verify installation
-        strictswift --version || echo "StrictSwift installed successfully"
+        strictswift --version
 
     - name: Run StrictSwift Analysis
       id: analyze
       shell: bash
       run: |
+        set -euo pipefail
+
         # Build command arguments
-        ARGS="check"
-        ARGS="$ARGS --profile ${{ inputs.profile }}"
-        ARGS="$ARGS --format sarif"
-        ARGS="$ARGS --min-severity ${{ inputs.min-severity }}"
+        ARGS=(check --profile "${{ inputs.profile }}" --format sarif --min-severity "${{ inputs.min-severity }}" --scope "${{ inputs.scope }}" --test-policy "${{ inputs.test-policy }}")
         
         if [ -n "${{ inputs.config }}" ]; then
-          ARGS="$ARGS --config ${{ inputs.config }}"
+          ARGS+=(--config "${{ inputs.config }}")
         fi
         
         if [ -n "${{ inputs.baseline }}" ]; then
-          ARGS="$ARGS --baseline ${{ inputs.baseline }}"
+          ARGS+=(--baseline "${{ inputs.baseline }}")
         fi
         
         if [ "${{ inputs.only-changed }}" = "true" ]; then
-          ARGS="$ARGS --only-changed --base ${{ inputs.base }}"
+          ARGS+=(--only-changed --base "${{ inputs.base }}")
         fi
         
         # Always run with --fail-on-error false so analyzer exits 0 on violations
         # We'll enforce fail-on-error ourselves after parsing SARIF, ensuring
         # results are uploaded before failing the build
-        ARGS="$ARGS --fail-on-error false"
+        ARGS+=(--fail-on-error false)
         
-        # Add paths
-        ARGS="$ARGS ${{ inputs.paths }}"
+        # `paths` is explicitly a space-separated input.
+        read -r -a INPUT_PATHS <<< "${{ inputs.paths }}"
+        ARGS+=("${INPUT_PATHS[@]}")
         
         # Create output directory
-        mkdir -p ${{ github.workspace }}/.strictswift
+        mkdir -p "${{ github.workspace }}/.strictswift"
         SARIF_FILE="${{ github.workspace }}/.strictswift/results.sarif"
         STDERR_LOG="${{ github.workspace }}/.strictswift/stderr.log"
         
         # Run analysis - capture stdout (SARIF JSON) to file, stderr to console and log
         # This ensures the SARIF file contains only valid JSON
-        echo "Running: strictswift $ARGS"
+        printf 'Running:'
+        printf ' %q' strictswift "${ARGS[@]}"
+        printf '\n'
         set +e
-        strictswift $ARGS > "$SARIF_FILE" 2> >(tee "$STDERR_LOG" >&2)
+        strictswift "${ARGS[@]}" > "$SARIF_FILE" 2> "$STDERR_LOG"
         EXIT_CODE=$?
         set -e
+        if [ -s "$STDERR_LOG" ]; then
+          cat "$STDERR_LOG" >&2
+        fi
         
         # Check if strictswift terminated abnormally (crash, bad args, etc.)
         # Since we run with --fail-on-error false, exit 0 = success, non-zero = crash
@@ -155,60 +186,33 @@ runs:
           echo "::error::StrictSwift crashed or failed to run (exit code $EXIT_CODE)"
           echo "Check stderr output above for details."
           
-          # Show stderr log if available
-          if [ -f "$STDERR_LOG" ] && [ -s "$STDERR_LOG" ]; then
-            echo "Stderr output:"
-            cat "$STDERR_LOG"
-          fi
-          
-          # Check if we got valid SARIF despite the error (partial results)
-          if [ -f "$SARIF_FILE" ] && jq empty "$SARIF_FILE" 2>/dev/null; then
-            echo "::warning::Partial SARIF output available despite error"
-            # Continue to parse and upload partial results
-          else
-            # No valid SARIF - clean up and exit
-            if [ -f "$SARIF_FILE" ]; then
-              rm -f "$SARIF_FILE"
-            fi
-            exit $EXIT_CODE
-          fi
+          exit "$EXIT_CODE"
         fi
         
         # Validate SARIF output is valid JSON
         if [ -f "$SARIF_FILE" ]; then
-          if ! jq empty "$SARIF_FILE" 2>/dev/null; then
-            echo "::warning::SARIF output is not valid JSON. Check stderr for errors."
-            # Show first few lines to help debug
-            echo "First 10 lines of output:"
-            head -10 "$SARIF_FILE"
-            TOTAL=0
-            ERRORS=0
-            WARNINGS=0
-          else
-            # Parse results for summary
-            TOTAL=$(jq '.runs[0].results | length' "$SARIF_FILE" 2>/dev/null || echo "0")
-            ERRORS=$(jq '[.runs[0].results[] | select(.level == "error")] | length' "$SARIF_FILE" 2>/dev/null || echo "0")
-            WARNINGS=$(jq '[.runs[0].results[] | select(.level == "warning")] | length' "$SARIF_FILE" 2>/dev/null || echo "0")
-          fi
+          jq empty "$SARIF_FILE"
+          TOTAL=$(jq '.runs[0].results | length' "$SARIF_FILE")
+          ERRORS=$(jq '[.runs[0].results[] | select(.level == "error" and .properties.gateable == true)] | length' "$SARIF_FILE")
+          WARNINGS=$(jq '[.runs[0].results[] | select(.level == "warning")] | length' "$SARIF_FILE")
         else
-          TOTAL=0
-          ERRORS=0
-          WARNINGS=0
+          echo "::error::StrictSwift did not create a SARIF report."
+          exit 1
         fi
         
-        echo "violations=$TOTAL" >> $GITHUB_OUTPUT
-        echo "errors=$ERRORS" >> $GITHUB_OUTPUT
-        echo "warnings=$WARNINGS" >> $GITHUB_OUTPUT
-        echo "sarif-file=$SARIF_FILE" >> $GITHUB_OUTPUT
+        echo "violations=$TOTAL" >> "$GITHUB_OUTPUT"
+        echo "errors=$ERRORS" >> "$GITHUB_OUTPUT"
+        echo "warnings=$WARNINGS" >> "$GITHUB_OUTPUT"
+        echo "sarif-file=$SARIF_FILE" >> "$GITHUB_OUTPUT"
         
         # Summary
-        echo "### StrictSwift Analysis Results" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "| Metric | Count |" >> $GITHUB_STEP_SUMMARY
-        echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
-        echo "| Total Violations | $TOTAL |" >> $GITHUB_STEP_SUMMARY
-        echo "| Errors | $ERRORS |" >> $GITHUB_STEP_SUMMARY
-        echo "| Warnings | $WARNINGS |" >> $GITHUB_STEP_SUMMARY
+        echo "### StrictSwift Analysis Results" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Metric | Count |" >> "$GITHUB_STEP_SUMMARY"
+        echo "|--------|-------|" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Total Findings | $TOTAL |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Gateable Errors | $ERRORS |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Warnings | $WARNINGS |" >> "$GITHUB_STEP_SUMMARY"
         
         # Exit with original code if fail-on-error is true
         if [ "${{ inputs.fail-on-error }}" = "true" ] && [ "$ERRORS" -gt 0 ]; then
@@ -217,7 +221,7 @@ runs:
         fi
 
     - name: Upload SARIF to GitHub Code Scanning
-      if: inputs.upload-sarif == 'true' && always()
+      if: inputs.upload-sarif == 'true' && steps.analyze.outputs.sarif-file != '' && always()
       uses: github/codeql-action/upload-sarif@v3
       with:
         sarif_file: ${{ steps.analyze.outputs.sarif-file }}

@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects test methods that have no assertions
 public final class AssertionCoverageRule: Rule {
-    public var id: String { "assertion_coverage" }
+    public var id: String { "assertion-coverage" }
     public var name: String { "Test Assertion Coverage" }
     public var description: String { "Detects test methods without any assertions, which may indicate incomplete tests" }
     public var category: RuleCategory { .testing }
@@ -24,10 +24,7 @@ public final class AssertionCoverageRule: Rule {
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        let path = sourceFile.url.path.lowercased()
-        // Only analyze test files
-        return sourceFile.url.pathExtension == "swift" &&
-               (path.contains("test") || path.contains("spec"))
+        sourceFile.url.pathExtension == "swift" && sourceFile.isTestSource
     }
 }
 
@@ -35,19 +32,6 @@ public final class AssertionCoverageRule: Rule {
 private final class AssertionCoverageVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
     var violations: [Violation] = []
-    
-    /// XCTest assertion functions
-    private static let xctestAssertions: Set<String> = [
-        "XCTAssert", "XCTAssertTrue", "XCTAssertFalse",
-        "XCTAssertNil", "XCTAssertNotNil",
-        "XCTAssertEqual", "XCTAssertNotEqual",
-        "XCTAssertIdentical", "XCTAssertNotIdentical",
-        "XCTAssertGreaterThan", "XCTAssertGreaterThanOrEqual",
-        "XCTAssertLessThan", "XCTAssertLessThanOrEqual",
-        "XCTAssertThrowsError", "XCTAssertNoThrow",
-        "XCTFail", "XCTSkip", "XCTSkipIf", "XCTSkipUnless",
-        "XCTUnwrap", "XCTExpectFailure"
-    ]
     
     /// Track if we're in a test class
     private var inTestClass = false
@@ -101,7 +85,7 @@ private final class AssertionCoverageVisitor: SyntaxVisitor {
             
             violations.append(
                 ViolationBuilder(
-                    ruleId: "assertion_coverage",
+                    ruleId: "assertion-coverage",
                     category: .testing,
                     location: location
                 )

@@ -44,7 +44,7 @@ final class MemorySafetyRulesTests: XCTestCase {
         // Should detect the escaping closure
         XCTAssertFalse(violations.isEmpty, "Should detect escaping reference violation")
 
-        let escapingViolations = violations.filter { $0.ruleId == "escaping_reference" }
+        let escapingViolations = violations.filter { $0.ruleId == "escaping-reference" }
         XCTAssertFalse(escapingViolations.isEmpty, "Should have escaping reference violations")
 
         // Verify location accuracy
@@ -80,10 +80,10 @@ final class MemorySafetyRulesTests: XCTestCase {
 
         // Create configuration with low capture limit
         var config = Configuration()
-        config.setRuleParameter("escaping_reference", "maxClosureCaptureCount", value: 3)
-        config.setRuleParameter("escaping_reference", "allowCapturingSelf", value: false)
-        config.setRuleParameter("escaping_reference", "severity", value: "warning")
-        config.enableRule("escaping_reference", enabled: true)
+        config.setRuleParameter("escaping-reference", "maxClosureCaptureCount", value: 3)
+        config.setRuleParameter("escaping-reference", "allowCapturingSelf", value: false)
+        config.setRuleParameter("escaping-reference", "severity", value: "warning")
+        config.enableRule("escaping-reference", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -94,7 +94,7 @@ final class MemorySafetyRulesTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
 
         // Should detect too many captures
-        let captureViolations = violations.filter { $0.ruleId == "escaping_reference" }
+        let captureViolations = violations.filter { $0.ruleId == "escaping-reference" }
         XCTAssertFalse(captureViolations.isEmpty, "Should detect too many captures")
 
         // Verify severity is applied correctly
@@ -141,7 +141,7 @@ final class MemorySafetyRulesTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
 
         // Should analyze the exclusive access patterns
-        let accessViolations = violations.filter { $0.ruleId == "exclusive_access" }
+        let accessViolations = violations.filter { $0.ruleId == "exclusive-access" }
         // Note: This might not detect violations in simple cases, but should at least run without errors
         XCTAssertNotNil(accessViolations, "Should complete analysis without errors")
     }
@@ -172,9 +172,9 @@ final class MemorySafetyRulesTests: XCTestCase {
 
         // Configure to check in-out parameters
         var config = Configuration()
-        config.setRuleParameter("exclusive_access", "checkInOutParameters", value: true)
-        config.setRuleParameter("exclusive_access", "maxConcurrentAccess", value: 1)
-        config.enableRule("exclusive_access", enabled: true)
+        config.setRuleParameter("exclusive-access", "checkInOutParameters", value: true)
+        config.setRuleParameter("exclusive-access", "maxConcurrentAccess", value: 1)
+        config.enableRule("exclusive-access", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],

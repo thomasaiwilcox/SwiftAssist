@@ -28,7 +28,7 @@ final class EnhancedGodClassRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertFalse(violations.isEmpty, "Should detect god class with many methods")
-        XCTAssertEqual(violations.first?.ruleId, "enhanced_god_class")
+        XCTAssertEqual(violations.first?.ruleId, "god-class")
         XCTAssertEqual(violations.first?.category, .architecture)
     }
     
@@ -81,7 +81,7 @@ final class CircularDependencyRuleUnitTests: XCTestCase {
         """
         
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = CircularDependencyRule()
+        let rule = CircularDependencyGraphRule()
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
@@ -117,7 +117,7 @@ final class GlobalStateRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertGreaterThanOrEqual(violations.count, 1, "Should detect global mutable state")
-        XCTAssertEqual(violations.first?.ruleId, "global_state")
+        XCTAssertEqual(violations.first?.ruleId, "global-state")
     }
     
     func testNoFalsePositiveOnGlobalConstants() async throws {
@@ -149,7 +149,7 @@ final class EnhancedLayeredDependenciesRuleUnitTests: XCTestCase {
     
     func testRuleInitializes() async throws {
         let rule = EnhancedLayeredDependenciesRule()
-        XCTAssertEqual(rule.id, "enhanced_layered_dependencies")
+        XCTAssertEqual(rule.id, "layered-dependencies")
         XCTAssertEqual(rule.category, .architecture)
     }
     

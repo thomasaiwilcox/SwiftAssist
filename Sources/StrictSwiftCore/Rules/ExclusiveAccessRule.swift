@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects exclusive access violations that could cause data races
 /// SAFETY: @unchecked Sendable is safe because this rule has no stored state.
 /// OwnershipAnalyzer instances are created fresh per analysis call for thread safety.
 public final class ExclusiveAccessRule: Rule, @unchecked Sendable {
-    public var id: String { "exclusive_access" }
+    public var id: String { "exclusive-access" }
     public var name: String { "Exclusive Access" }
     public var description: String { "Detects overlapping mutable accesses to stored properties and variables that could cause data races. Only flags true concurrent access patterns, not sequential mutations." }
     public var category: RuleCategory { .memory }
@@ -24,8 +23,8 @@ public final class ExclusiveAccessRule: Rule, @unchecked Sendable {
         var violations: [Violation] = []
 
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
 
         // Perform ownership analysis - create new analyzer per file for thread safety
@@ -38,8 +37,6 @@ public final class ExclusiveAccessRule: Rule, @unchecked Sendable {
         let checkMutableGlobalState = ruleConfig.parameter("checkMutableGlobalState", defaultValue: true)
 
         // Analyze source code for additional exclusive access patterns
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
         let analyzer = ExclusiveAccessAnalyzer(
             sourceFile: sourceFile,
             ruleConfig: ruleConfig,
@@ -47,7 +44,7 @@ public final class ExclusiveAccessRule: Rule, @unchecked Sendable {
             checkInOutParameters: checkInOutParameters,
             checkMutableGlobalState: checkMutableGlobalState
         )
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
 
         violations.append(contentsOf: analyzer.violations)
         violations.append(contentsOf: convertOwnershipIssuesToViolations(exclusiveAccessIssues, sourceFile: sourceFile))
@@ -194,7 +191,7 @@ private class ExclusiveAccessAnalyzer: SyntaxAnyVisitor {
                     if let identifier = bindings.pattern.as(IdentifierPatternSyntax.self)?.identifier {
                         let location = sourceFile.location(for: decl.position)
                         violations.append(ViolationBuilder(
-                            ruleId: "exclusive_access",
+                            ruleId: "exclusive-access",
                             category: .memory,
                             location: location
                         )
@@ -358,7 +355,7 @@ private class ExclusiveAccessAnalyzer: SyntaxAnyVisitor {
                 let locationInfo = sourceFile.location(for: latestWrite.location)
                 
                 violations.append(ViolationBuilder(
-                    ruleId: "exclusive_access",
+                    ruleId: "exclusive-access",
                     category: .memory,
                     location: locationInfo
                 )
@@ -379,7 +376,7 @@ private class ExclusiveAccessAnalyzer: SyntaxAnyVisitor {
                 let locationInfo = sourceFile.location(for: latestWrite.location)
                 
                 violations.append(ViolationBuilder(
-                    ruleId: "exclusive_access",
+                    ruleId: "exclusive-access",
                     category: .memory,
                     location: locationInfo
                 )

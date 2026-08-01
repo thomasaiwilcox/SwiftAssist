@@ -21,7 +21,7 @@ final class CombineRetainCycleRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         return await rule.analyze(sourceFile, in: context)
@@ -49,7 +49,7 @@ final class CombineRetainCycleRuleTests: XCTestCase {
         let violations = try await analyze(source)
         
         XCTAssertGreaterThanOrEqual(violations.count, 1)
-        XCTAssertTrue(violations.contains { $0.ruleId == "combine_retain_cycle" })
+        XCTAssertTrue(violations.contains { $0.ruleId == "combine-retain-cycle" })
     }
     
     func testAllowsSinkWithWeakSelf() async throws {
@@ -71,7 +71,7 @@ final class CombineRetainCycleRuleTests: XCTestCase {
         
         let violations = try await analyze(source)
         
-        XCTAssertFalse(violations.contains { $0.ruleId == "combine_retain_cycle" })
+        XCTAssertFalse(violations.contains { $0.ruleId == "combine-retain-cycle" })
     }
     
     func testAllowsSinkWithUnownedSelf() async throws {
@@ -94,7 +94,7 @@ final class CombineRetainCycleRuleTests: XCTestCase {
         let violations = try await analyze(source)
         
         // This is allowed by CombineRetainCycleRule (though UnownedAsyncRule might flag it)
-        XCTAssertFalse(violations.contains { $0.ruleId == "combine_retain_cycle" })
+        XCTAssertFalse(violations.contains { $0.ruleId == "combine-retain-cycle" })
     }
     
     func testIgnoresNonCombineCode() async throws {
@@ -113,7 +113,7 @@ final class CombineRetainCycleRuleTests: XCTestCase {
         
         let violations = try await analyze(source)
         
-        XCTAssertFalse(violations.contains { $0.ruleId == "combine_retain_cycle" })
+        XCTAssertFalse(violations.contains { $0.ruleId == "combine-retain-cycle" })
     }
     
     func testDetectsReceiveWithStrongSelf() async throws {
@@ -155,6 +155,6 @@ final class CombineRetainCycleRuleTests: XCTestCase {
         let violations = try await analyze(source)
         
         // Structs don't create retain cycles, so no violation
-        XCTAssertFalse(violations.contains { $0.ruleId == "combine_retain_cycle" })
+        XCTAssertFalse(violations.contains { $0.ruleId == "combine-retain-cycle" })
     }
 }

@@ -1,5 +1,11 @@
 # StrictSwift Implementation Plan
 
+> **Historical v1 plan.** This file records the original implementation
+> sequence and is not the schema-v2 contract. Rule counts, retired IDs,
+> profiles, and autofix claims below are superseded by
+> `Documentation/RuleReference.generated.md`,
+> `Documentation/RuleMigration-v2.md`, and `Acceptance/Release-Gates.md`.
+
 **Based on PRD v1.0**
 **Last Updated: November 2025**
 
@@ -30,7 +36,7 @@ This implementation plan breaks down the development of StrictSwift into managea
 
 **0.3 Configuration System**
 - [x] Design and implement configuration file format (YAML)
-- [x] Create profile system (critical-core, server-default, etc.)
+- [x] Create profile system (critical, server, etc.)
 - [x] Implement rule severity management
 - [x] Add baseline file support
 
@@ -265,7 +271,7 @@ This implementation plan breaks down the development of StrictSwift into managea
 ### Objectives
 - Address user feedback
 - Implement v1.1 and v1.3 features
-- Begin work on rust-inspired profile
+- Begin work on critical profile
 
 ### Tasks
 
@@ -289,7 +295,7 @@ This implementation plan breaks down the development of StrictSwift into managea
 
 ### Deliverables
 - ✅ v1.1 with enhanced features
-- ✅ Beta rust-inspired profile
+- ✅ Beta critical profile
 - ✅ Foundation for v2.0 features
 
 ---
@@ -347,4 +353,297 @@ This implementation plan breaks down the development of StrictSwift into managea
 
 ---
 
-This implementation plan provides a clear path from concept to production, with each phase delivering incremental value while building toward the complete vision of StrictSwift as "Critical Swift Mode" for safety-critical development.
+## Phase 7: Universal Swift Rules & Quick Wins (Month 6)
+
+### Objectives
+- Add universally applicable rules for all Swift projects
+- Implement quick-win safety improvements
+- Expand rule coverage to 60+ rules
+
+### Tasks
+
+**7.1 Universal Safety Rules**
+- [x] `unsafe-documentation` - Detect `// unsafe:` comments requiring proper documentation
+- [x] `unimplemented-code` - Flag TODOs, FIXMEs, and placeholder implementations
+- [x] `force-cast` - Detect `as!` force casts with autofix support
+- [x] `dynamic-cast` - Warn about unsafe dynamic casting patterns
+
+**7.2 Performance Rules**
+- [x] `deterministic-code` - Flag non-deterministic patterns (random, timestamps)
+- [x] `protocol-existential` - Detect expensive protocol existential usage
+
+**7.3 Additional Architecture Rules**
+- [x] Enhanced god class detection variants
+- [x] Import direction validation
+- [x] Foundation-in-core detection
+
+### Deliverables
+- ✅ 5 new rules implemented
+- ✅ Force-cast autofix with configurable confidence
+- ✅ Test coverage maintained at 780+ tests
+- ✅ 100% test pass rate
+
+### Statistics
+- **Rules Added**: 5 (force-cast, unimplemented-code, unsafe-documentation, deterministic-code, protocol-existential)
+- **Total Rules**: ~60
+- **Test Count**: 780+
+- **Completion**: ✅ Complete
+
+---
+
+## Phase 8: High-Value Safety Rules (Month 7)
+
+### Objectives
+- Focus on high-impact safety rules with memory leak prevention
+- Add autofix support for critical patterns
+- Improve developer experience with automatic corrections
+
+### Tasks
+
+**8.1 Memory Safety with Autofix**
+- [x] `weak-self-capture` - Detect missing `[weak self]` in escaping closures
+  - Autofix: Insert `[weak self]` into capture lists
+  - Handles both existing and new capture lists
+  - Configurable confidence level (default: safe)
+
+**8.2 Concurrency Safety with Autofix**
+- [x] `fire-and-forget-task` - Detect fire-and-forget Task patterns
+  - Autofix: Wrap with `let _ =` to acknowledge intent
+  - Safe confidence level
+  - Prevents silent error suppression
+
+**8.3 API Safety**
+- [x] `deprecated-api` - Flag deprecated API usage with replacement suggestions
+
+### Deliverables
+- ✅ 3 high-value rules implemented
+- ✅ 2 autofix-enabled rules (weak-self-capture, fire-and-forget-task)
+- ✅ Configurable autofix confidence system established
+- ✅ Test suite passing with 780+ tests
+
+### Statistics
+- **Rules Added**: 3 (weak-self-capture, fire-and-forget-task, deprecated-api)
+- **Autofix Rules**: +2 (total: 12)
+- **Total Rules**: ~63
+- **Test Count**: 780+
+- **Completion**: ✅ Complete
+
+---
+
+## Phase 9: Advanced Safety & Concurrency (Month 8)
+
+### Objectives
+- Implement complex safety patterns
+- Add advanced concurrency rules
+- Enhance code quality detection
+
+### Tasks
+
+**9.1 Advanced Error Handling**
+- [x] `concealed-error` - Detect errors caught but not properly handled/logged
+  - Identifies empty catch blocks
+  - Flags catch without logging or propagation
+  - Improves error visibility and debugging
+
+**9.2 Advanced Concurrency with Autofix**
+- [x] `actor-reentrancy-issue` - Detect actor reentrancy bugs
+  - Autofix: Extract properties to local variables before await
+  - Suggested confidence level (requires manual verification)
+  - Prevents state corruption from suspension points
+
+**9.3 Complexity Detection**
+- [x] `optional-chaining-depth` - Detect excessive optional chaining
+  - Threshold: 3+ levels (a?.b?.c?.d?)
+  - Suggests guard let or intermediate extraction
+  - Improves code readability
+
+### Deliverables
+- ✅ 3 advanced rules implemented
+- ✅ Actor reentrancy autofix with suggested confidence
+- ✅ Test suite expanded to handle complex patterns
+- ✅ 100% test pass rate maintained
+
+### Statistics
+- **Rules Added**: 3 (concealed-error, actor-reentrancy-issue, optional-chaining-depth)
+- **Autofix Rules**: +1 (total: 13)
+- **Total Rules**: ~66
+- **Test Count**: 780+
+- **Completion**: ✅ Complete
+
+---
+
+## Phase 10: SwiftUI & Production Readiness (Month 9)
+
+### Objectives
+- Add SwiftUI-specific rules
+- Enhance existing rules with autofixes
+- Achieve comprehensive documentation
+- Prepare for production release
+
+### Tasks
+
+**10.1 Test Fixes**
+- [x] Fix 4 failing tests in ActorReentrancyIssueRule and FireAndForgetTaskRule
+  - Enhanced property detection with 11 patterns
+  - Fixed assertion logic and assignment detection
+  - Achieved 100% test pass rate (780 → 787 tests)
+
+**10.2 SwiftUI Rules**
+- [x] `swiftui-stateobject-init` - Detect @StateObject without private access control
+  - Prevents StateObject recreation on view updates
+  - Enforces private property access
+  - 144 lines, 4 comprehensive tests
+  
+- [x] `swiftui-view-body-complexity` - Flag complex view body properties
+  - Detects excessive elements, branches, and nesting
+  - Suggests view extraction for maintainability
+  - 178 lines, 3 tests
+
+**10.3 Autofix Enhancements**
+Enhanced 4 Phase 7-9 rules with configurable autofixes:
+
+- [x] `force-cast` (Phase 7) - Enhanced with autofix
+  - Transforms `as!` → `as? ?? <#default#>`
+  - Uses AsExprSyntax detection
+  - Safe confidence level
+  
+- [x] `weak-self-capture` (Phase 8) - Already had autofix
+  - Inserts `[weak self]` in closures
+  - Handles existing/new capture lists
+  - Safe confidence level
+  
+- [x] `fire-and-forget-task` (Phase 8) - Already had autofix
+  - Wraps Task with `let _ =`
+  - Acknowledges intentional fire-and-forget
+  - Safe confidence level
+  
+- [x] `actor-reentrancy-issue` (Phase 9) - Enhanced with autofix
+  - Extracts properties to local variables before await
+  - Prevents reentrancy issues
+  - Suggested confidence level
+
+**10.4 Autofix System Architecture**
+- [x] Configurable `FixConfidence` enum (.safe, .suggested, .experimental)
+- [x] Parameter-based confidence configuration: `autofixConfidence`
+- [x] Default confidence: "safe" for production safety
+- [x] StructuredFix with TextEdit and SourceRange
+- [x] Empty range insertion pattern using .replace FixKind
+
+**10.5 Documentation Phase**
+- [x] Comprehensive README.md rewrite (836 lines, all 73 rules)
+  - Complete installation guide
+  - Full configuration reference
+  - CI/CD integration examples (GitHub Actions, GitLab CI, Jenkins)
+  - IDE integration instructions (Xcode, VS Code)
+  - Auto-fix system documentation
+  
+- [x] RulesRoadmap.md rewrite
+  - Complete rule reference table (73 rules)
+  - Rules organized by phase (Phases 1-10)
+  - Auto-fix enabled rules section (14 rules)
+  - Rules by category breakdown
+  - Configuration profiles documentation
+  
+- [x] copilot-instructions.md expansion
+  - Created comprehensive copilot-rules-reference.md (separate file)
+  - All 73 rules documented with patterns and fixes
+  - Quick reference table for common fixes
+  - AI agent priority guide
+  - Detailed code examples for 20+ critical rules
+
+### Deliverables
+- ✅ 2 SwiftUI rules implemented and tested
+- ✅ 4 rules enhanced with autofix support
+- ✅ Configurable autofix confidence system
+- ✅ 787 tests passing (100% pass rate)
+- ✅ Comprehensive documentation (README, RulesRoadmap, Copilot guide)
+- ✅ Production-ready autofix system with backup/undo
+
+### Statistics
+- **Rules Added**: 2 SwiftUI rules (swiftui-stateobject-init, swiftui-view-body-complexity)
+- **Rules Enhanced**: 4 with autofixes (force-cast, weak-self-capture, fire-and-forget-task, actor-reentrancy-issue)
+- **Autofix Rules**: 14 total (safe: 11, suggested: 3)
+- **Total Rules**: 73 (100% implemented)
+- **Test Count**: 787 (100% pass rate)
+- **Documentation**: 3 major files rewritten, 1 comprehensive guide created
+- **Completion**: ✅ Complete
+
+### Technical Highlights
+- **FixKind Usage**: .replace with empty range for insertions (no generic .insert)
+- **Type System**: FixConfidence is top-level enum, not nested in StructuredFix
+- **Placeholder Pattern**: `<#default#>` placeholders for context-aware defaults
+- **Backup System**: Automatic backups in `.strictswift-backup/` before fixes
+- **Undo Capability**: `strictswift fix --undo` restores from backup
+
+---
+
+## Updated Statistics (Post Phase 10)
+
+### Overall Progress
+- **Total Rules**: 73 (100% implemented)
+- **Rule Distribution**:
+  - Safety: 15 rules (21%)
+  - Concurrency: 13 rules (18%)
+  - Memory: 6 rules (8%)
+  - Architecture: 16 rules (22%)
+  - Complexity: 5 rules (7%)
+  - Performance: 12 rules (16%)
+  - Security: 4 rules (5%)
+  - Testing: 4 rules (5%)
+
+### Autofix Coverage
+- **Total Autofix Rules**: 14 (19% of all rules)
+- **Safe Confidence**: 11 rules
+  - force-unwrap, force-try, force-cast, swallowed-error, resource-leak
+  - print-in-production, string-concatenation-loop, weak-delegate
+  - weak-self-capture, fire-and-forget-task, combine-retain-cycle
+- **Suggested Confidence**: 3 rules
+  - unowned-async, actor-reentrancy-issue, dead-code
+
+### Test Coverage
+- **Total Tests**: 787
+- **Pass Rate**: 100%
+- **Execution Time**: ~4.5 seconds
+- **Coverage**: All 73 rules have test coverage
+
+### Documentation
+- **README.md**: 836 lines (complete with all 73 rules)
+- **RulesRoadmap.md**: Complete phase-by-phase breakdown
+- **copilot-rules-reference.md**: Comprehensive AI agent guide
+- **IMPLEMENTATION_PLAN.md**: Updated with Phases 7-10
+
+### Development Timeline
+- **Phases 0-6**: Weeks 1-26 (Foundation through Post-Launch)
+- **Phase 7**: Month 6 (Universal Rules)
+- **Phase 8**: Month 7 (High-Value Safety)
+- **Phase 9**: Month 8 (Advanced Safety & Concurrency)
+- **Phase 10**: Month 9 (SwiftUI & Production Readiness)
+- **Total Development**: ~9 months to full production readiness
+
+---
+
+## Next Steps (Post Phase 10)
+
+### Documentation Completion
+- [ ] Create Documentation/RuleReference.md - Comprehensive rule-by-rule guide
+- [ ] Create Documentation/Configuration.md - Full YAML schema reference
+- [ ] Create Documentation/Integration.md - Xcode/VS Code/CI integration guide
+
+### Future Enhancements (v1.1+)
+- [ ] Enhanced autofix with AI suggestions
+- [ ] Telemetry-driven rule tuning
+- [ ] Plugin system for custom rules
+- [ ] Accuracy measurement and false positive tracking
+- [ ] Docker image for CI environments
+- [ ] Homebrew formula for easy installation
+
+### Community & Adoption
+- [ ] Migration guide from SwiftLint
+- [ ] Best practices guide for adopting StrictSwift
+- [ ] Example configurations for common project types
+- [ ] Video tutorials and screencasts
+- [ ] Community showcase of projects using StrictSwift
+
+---
+
+This implementation plan now reflects the complete journey from concept to a production-ready tool with 73 rules, 14 autofixes, comprehensive documentation, and 100% test coverage. StrictSwift has achieved its vision of being a comprehensive static analysis tool for Swift 6+ that enforces safety, architecture, and code quality standards inspired by Rust's safety-first approach.

@@ -23,7 +23,7 @@ final class StringConcatenationFixTests: XCTestCase {
         XCTAssertEqual(violations.count, 1, "Expected 1 violation")
         let violation = violations[0]
         
-        XCTAssertTrue(violation.hasAutoFix, "Violation should have auto-fix")
+        XCTAssertTrue(violation.hasStructuredSuggestions, "Violation should have a review-required suggestion")
         XCTAssertEqual(violation.structuredFixes.count, 1, "Should have 1 structured fix")
         
         let fix = violation.structuredFixes[0]
@@ -39,20 +39,14 @@ final class StringConcatenationFixTests: XCTestCase {
         let edit2 = fix.edits[1]
         XCTAssertEqual(edit2.newText, ")")
         
-        // Apply fixes to verify result
+        // Review-required suggestions cannot bypass the empty v2 allowlist.
         let applier = FixApplier()
-        let fixedSource = try await applier.apply(fix: fix, to: source)
-        
-        let expectedSource = """
-        func test() {
-            var str = ""
-            for i in 0..<10 {
-                str .append("a")
-            }
+        do {
+            _ = try await applier.apply(fix: fix, to: source)
+            XCTFail("Expected review-required fix to be rejected")
+        } catch FixError.notAllowlisted(let ruleId) {
+            XCTAssertEqual(ruleId, "string-concatenation-loop")
         }
-        """
-        
-        XCTAssertEqual(fixedSource, expectedSource)
     }
 
     // MARK: - Helpers
@@ -72,7 +66,7 @@ final class StringConcatenationFixTests: XCTestCase {
         let projectRoot = sourceFile.url.deletingLastPathComponent()
         // Use Configuration with empty include list so temp files aren't filtered out
         let configuration = Configuration(
-            profile: .criticalCore,
+            profile: .critical,
             include: [],  // Empty means no filtering
             exclude: []
         )

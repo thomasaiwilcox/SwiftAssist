@@ -12,6 +12,96 @@ public enum SourceKitError: Error, Sendable {
     case cancelled
 }
 
+/// Coordinates the SourceKit callback, timeout, and request-handle lifetime.
+/// SourceKit may race an immediate response with handle publication, so every
+/// transition is serialized and the continuation is resumed exactly once.
+private final class PendingSourceKitRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    private let api: SourceKitDAPI
+    private var continuation: CheckedContinuation<SKDResponse, Error>?
+    private var handle: sourcekitd_request_handle_t?
+    private var finished = false
+    private var timedOut = false
+
+    init(
+        api: SourceKitDAPI,
+        continuation: CheckedContinuation<SKDResponse, Error>
+    ) {
+        self.api = api
+        self.continuation = continuation
+    }
+
+    func install(handle: sourcekitd_request_handle_t?) {
+        guard let handle else { return }
+        lock.lock()
+        if finished {
+            let cancel = timedOut
+            lock.unlock()
+            if cancel { api.cancel_request(handle) }
+            api.request_handle_dispose(handle)
+            return
+        }
+        self.handle = handle
+        lock.unlock()
+    }
+
+    func receive(_ responsePointer: sourcekitd_response_t?) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            if let responsePointer {
+                api.response_dispose(responsePointer)
+            }
+            return
+        }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        let handle = self.handle
+        self.handle = nil
+        lock.unlock()
+
+        if let handle {
+            api.request_handle_dispose(handle)
+        }
+        guard let responsePointer else {
+            continuation?.resume(throwing: SourceKitError.invalidResponse)
+            return
+        }
+        let response = SKDResponse(raw: responsePointer, api: api)
+        if response.isError {
+            let kind = response.errorKind ?? .failed
+            let description = response.errorDescription ?? "Unknown error"
+            continuation?.resume(
+                throwing: SourceKitError.requestFailed(kind: kind, description: description)
+            )
+        } else {
+            continuation?.resume(returning: response)
+        }
+    }
+
+    func timeout() {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        timedOut = true
+        let continuation = self.continuation
+        self.continuation = nil
+        let handle = self.handle
+        self.handle = nil
+        lock.unlock()
+
+        if let handle {
+            api.cancel_request(handle)
+            api.request_handle_dispose(handle)
+        }
+        continuation?.resume(throwing: SourceKitError.timeout)
+    }
+}
+
 // MARK: - Request Builder
 
 /// Builder for constructing SourceKit request dictionaries
@@ -212,41 +302,39 @@ public actor SourceKitDService {
         return builder
     }
     
-    /// Send a synchronous request (runs on background thread)
-    public func sendSync(_ request: sourcekitd_request_t) async throws -> SKDResponse {
+    /// Send a cancellable asynchronous SourceKit request with a hard timeout.
+    public func send(
+        _ request: sourcekitd_request_t,
+        timeout: TimeInterval = 1.0
+    ) async throws -> SKDResponse {
         guard let api = api else { throw SourceKitError.notLoaded }
-        
-        // Run sync request on background thread to not block actor
-        // Note: sourcekitd_request_t is a type alias for UnsafeMutableRawPointer
-        // We convert to Int and back to avoid Sendable issues - this is safe because
-        // the pointer value is just an address that remains valid for the duration
         let requestBits = Int(bitPattern: request)
         return try await withCheckedThrowingContinuation { continuation in
-            // strictswift:ignore actor_isolation -- Intentional: bridging sync SourceKit API to async
-            DispatchQueue.global(qos: .userInitiated).async {
-                guard let requestPtr = UnsafeMutableRawPointer(bitPattern: requestBits) else {
-                    continuation.resume(throwing: SourceKitError.invalidResponse)
-                    return
-                }
-                guard let responsePtr = api.send_request_sync(requestPtr) else {
-                    continuation.resume(throwing: SourceKitError.invalidResponse)
-                    return
-                }
-                
-                // Release the request now that we're done with it
-                api.request_release(requestPtr)
-                
-                let response = SKDResponse(raw: responsePtr, api: api)
-                
-                if response.isError {
-                    let kind = response.errorKind ?? .failed
-                    let description = response.errorDescription ?? "Unknown error"
-                    continuation.resume(throwing: SourceKitError.requestFailed(kind: kind, description: description))
-                } else {
-                    continuation.resume(returning: response)
-                }
+            guard let requestPointer = UnsafeMutableRawPointer(bitPattern: requestBits) else {
+                continuation.resume(throwing: SourceKitError.invalidResponse)
+                return
+            }
+            let pending = PendingSourceKitRequest(api: api, continuation: continuation)
+            let receiver: sourcekitd_response_receiver_t = { response in
+                pending.receive(response)
+            }
+            var handle: sourcekitd_request_handle_t?
+            api.send_request(requestPointer, &handle, receiver)
+            api.request_release(requestPointer)
+            pending.install(handle: handle)
+
+            let nanoseconds = UInt64(max(0.001, timeout) * 1_000_000_000)
+            Task.detached(priority: .userInitiated) {
+                try? await Task.sleep(nanoseconds: nanoseconds)
+                pending.timeout()
             }
         }
+    }
+
+    /// Source-compatible alias retained for existing clients. Requests are now
+    /// asynchronous and bounded rather than dispatched around a blocking API.
+    public func sendSync(_ request: sourcekitd_request_t) async throws -> SKDResponse {
+        try await send(request)
     }
     
     /// Parse a cursor info response into structured data
@@ -364,7 +452,8 @@ extension SourceKitDService {
         at offset: Int64,
         in filePath: String,
         sourceText: String? = nil,
-        compilerArgs: [String] = []
+        compilerArgs: [String] = [],
+        timeout: TimeInterval = 1.0
     ) async throws -> CursorInfoResult {
         let builder = try createCursorInfoRequest()
         
@@ -384,7 +473,7 @@ extension SourceKitDService {
             builder.setCompilerArgs(compilerArgs)
         }
         
-        let response = try await sendSync(builder.build())
+        let response = try await send(builder.build(), timeout: timeout)
         return parseCursorInfo(response)
     }
     

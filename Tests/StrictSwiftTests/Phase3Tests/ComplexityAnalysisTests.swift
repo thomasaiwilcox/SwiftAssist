@@ -44,7 +44,7 @@ final class ComplexityAnalysisTests: XCTestCase {
         
         // Use a lower threshold to ensure violations are triggered
         var config = Configuration()
-        config.setRuleParameter("cyclomatic_complexity", "maxComplexity", value: 3)
+        config.setRuleParameter("cyclomatic-complexity", "maxComplexity", value: 3)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -57,11 +57,11 @@ final class ComplexityAnalysisTests: XCTestCase {
         // Should detect complexity violations
         XCTAssertFalse(violations.isEmpty, "Should detect cyclomatic complexity violations")
 
-        let complexityViolations = violations.filter { $0.ruleId == "cyclomatic_complexity" }
+        let complexityViolations = violations.filter { $0.ruleId == "cyclomatic-complexity" }
         XCTAssertFalse(complexityViolations.isEmpty, "Should have cyclomatic complexity violations")
         
         // Filter for function-specific violations (not file-level)
-        let functionViolations = complexityViolations.filter { $0.message.contains("Function") }
+        let functionViolations = complexityViolations.filter { $0.message.contains("Callable") }
         XCTAssertFalse(functionViolations.isEmpty, "Should have function-level complexity violations")
 
         // Verify function-level violations have correct location (not line 1)
@@ -98,9 +98,8 @@ final class ComplexityAnalysisTests: XCTestCase {
 
         // Set a low threshold to trigger violations
         var config = Configuration()
-        config.setRuleParameter("cyclomatic_complexity", "maxComplexity", value: 3)
-        config.setRuleParameter("cyclomatic_complexity", "maxFileComplexity", value: 5)
-        config.enableRule("cyclomatic_complexity", enabled: true)
+        config.setRuleParameter("cyclomatic-complexity", "maxComplexity", value: 3)
+        config.enableRule("cyclomatic-complexity", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -114,7 +113,7 @@ final class ComplexityAnalysisTests: XCTestCase {
         XCTAssertFalse(violations.isEmpty, "Should detect complexity violations with low threshold")
 
         // Verify configuration is applied
-        let functionViolations = violations.filter { $0.ruleId == "cyclomatic_complexity" }
+        let functionViolations = violations.filter { $0.ruleId == "cyclomatic-complexity" }
         XCTAssertFalse(functionViolations.isEmpty, "Should have function-level complexity violations")
     }
 
@@ -156,7 +155,7 @@ final class ComplexityAnalysisTests: XCTestCase {
         // Should detect excessive nesting
         XCTAssertFalse(violations.isEmpty, "Should detect nesting depth violations")
 
-        let nestingViolations = violations.filter { $0.ruleId == "nesting_depth" }
+        let nestingViolations = violations.filter { $0.ruleId == "nesting-depth" }
         XCTAssertFalse(nestingViolations.isEmpty, "Should have nesting depth violations")
 
         // Verify location accuracy
@@ -198,8 +197,8 @@ final class ComplexityAnalysisTests: XCTestCase {
 
         // Set a lower threshold for testing
         var config = Configuration()
-        config.setRuleParameter("nesting_depth", "maxNestingDepth", value: 4)
-        config.enableRule("nesting_depth", enabled: true)
+        config.setRuleParameter("nesting-depth", "maxNestingDepth", value: 4)
+        config.enableRule("nesting-depth", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -258,8 +257,8 @@ final class ComplexityAnalysisTests: XCTestCase {
         
         // Configure with a lower threshold so the test function triggers a violation
         var config = Configuration()
-        config.setRuleParameter("function_length", "maxFunctionLength", value: 20)
-        config.enableRule("function_length", enabled: true)
+        config.setRuleParameter("function-length", "maxFunctionLength", value: 20)
+        config.enableRule("function-length", enabled: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -272,7 +271,7 @@ final class ComplexityAnalysisTests: XCTestCase {
         // Should detect function length violations
         XCTAssertFalse(violations.isEmpty, "Should detect function length violations")
 
-        let lengthViolations = violations.filter { $0.ruleId == "function_length" }
+        let lengthViolations = violations.filter { $0.ruleId == "function-length" }
         XCTAssertFalse(lengthViolations.isEmpty, "Should have function length violations")
     }
 
@@ -289,9 +288,8 @@ final class ComplexityAnalysisTests: XCTestCase {
 
         // Set very low threshold to trigger violations
         var config = Configuration()
-        config.setRuleParameter("function_length", "maxFunctionLength", value: 2)
-        config.setRuleParameter("function_length", "countEmptyLines", value: true)
-        config.enableRule("function_length", enabled: true)
+        config.setRuleParameter("function-length", "maxFunctionLength", value: 2)
+        config.enableRule("function-length", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -382,7 +380,7 @@ final class ComplexityAnalysisTests: XCTestCase {
         for i in 1...50 {
             sourceCode += """
 
-            func function\\(i)(data: [String]) -> String {
+            func function\(i)(data: [String]) -> String {
                 var result = ""
 
                 for item in data {
@@ -414,10 +412,12 @@ final class ComplexityAnalysisTests: XCTestCase {
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/performance_complexity.swift"), source: sourceCode)
 
         let complexityRule = CyclomaticComplexityRule()
+        var configuration = Configuration()
+        configuration.setRuleParameter("cyclomatic-complexity", "maxComplexity", value: 4)
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+            configuration: configuration
         )
 
         // Measure performance
@@ -430,6 +430,6 @@ final class ComplexityAnalysisTests: XCTestCase {
         XCTAssertNotNil(violations, "Should complete complexity analysis")
 
         // Should analyze all functions
-        XCTAssertGreaterThan(violations.count, 0, "Should analyze multiple functions")
+        XCTAssertEqual(violations.count, 50, "Should measure each generated function independently")
     }
 }

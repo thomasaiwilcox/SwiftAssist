@@ -3,7 +3,7 @@ import SwiftSyntax
 /// Rule that detects regex compilation inside loops
 /// SAFETY: @unchecked Sendable is safe because the rule is stateless and analyze() creates a fresh visitor.
 public final class RegexCompilationInLoopRule: Rule, @unchecked Sendable {
-    public var id: String { "regex_compilation_in_loop" }
+    public var id: String { "regex-compilation-in-loop" }
     public var name: String { "Regex Compilation in Loop" }
     public var description: String { "Detects regex compilation inside loops which is expensive" }
     public var category: RuleCategory { .performance }
@@ -64,7 +64,7 @@ private final class RegexCompilationVisitor: SyntaxVisitor {
         if isRegexCompilation(called) {
             violations.append(
                 ViolationBuilder(
-                    ruleId: "regex_compilation_in_loop",
+                    ruleId: "regex-compilation-in-loop",
                     category: .performance,
                     location: sourceFile.location(of: node)
                 )

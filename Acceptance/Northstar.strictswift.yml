@@ -1,0 +1,57 @@
+schema: 2
+profile: apple-app
+semanticMode: off
+requiredCapabilities:
+  - syntax
+  - project-graph
+include:
+  - "Sources/**"
+exclude:
+  - "**/*.generated.swift"
+  - "**/Generated/**"
+maxJobs: 2
+
+# Northstar's SwiftPM target directories provide an exact module mapping for
+# project-graph cycle detection. Other architectural policies are deliberately
+# not guessed: layer direction and forbidden module edges require an explicit
+# product policy before they can become acceptance gates.
+advanced:
+  ruleSettings:
+    circular-dependency:
+      enabled: true
+      severity: error
+      parameters:
+        sourceModuleMappings:
+          - "Sources/NorthstarActivities/**=NorthstarActivities"
+          - "Sources/NorthstarAnalytics/**=NorthstarAnalytics"
+          - "Sources/NorthstarApp/**=NorthstarApp"
+          - "Sources/NorthstarBackup/**=NorthstarBackup"
+          - "Sources/NorthstarCalendar/**=NorthstarCalendar"
+          - "Sources/NorthstarCommands/**=NorthstarCommands"
+          - "Sources/NorthstarContacts/**=NorthstarContacts"
+          - "Sources/NorthstarCore/**=NorthstarCore"
+          - "Sources/NorthstarData/**=NorthstarData"
+          - "Sources/NorthstarDesign/**=NorthstarDesign"
+          - "Sources/NorthstarDevelopmentApp/**=NorthstarDevelopmentApp"
+          - "Sources/NorthstarDiagnostics/**=NorthstarDiagnostics"
+          - "Sources/NorthstarEntitlements/**=NorthstarEntitlements"
+          - "Sources/NorthstarExtensions/**=NorthstarExtensions"
+          - "Sources/NorthstarImport/**=NorthstarImport"
+          - "Sources/NorthstarIntelligence/**=NorthstarIntelligence"
+          - "Sources/NorthstarIntents/**=NorthstarIntents"
+          - "Sources/NorthstarLocation/**=NorthstarLocation"
+          - "Sources/NorthstarNotifications/**=NorthstarNotifications"
+          - "Sources/NorthstarOnboarding/**=NorthstarOnboarding"
+          - "Sources/NorthstarParsing/**=NorthstarParsing"
+          - "Sources/NorthstarPencil/**=NorthstarPencil"
+          - "Sources/NorthstarPlatform/**=NorthstarPlatform"
+          - "Sources/NorthstarPrivacy/**=NorthstarPrivacy"
+          - "Sources/NorthstarProjections/**=NorthstarProjections"
+          - "Sources/NorthstarRelease/**=NorthstarRelease"
+          - "Sources/NorthstarSearch/**=NorthstarSearch"
+          - "Sources/NorthstarSecurity/**=NorthstarSecurity"
+          - "Sources/NorthstarSettings/**=NorthstarSettings"
+          - "Sources/NorthstarShareExtension/**=NorthstarShareExtension"
+          - "Sources/NorthstarSync/**=NorthstarSync"
+          - "Sources/NorthstarWatch/**=NorthstarWatch"
+          - "Sources/NorthstarWidgets/**=NorthstarWidgets"

@@ -1,5 +1,10 @@
 ⸻
 
+> **Historical v1 product requirements.** Schema v2 deliberately narrows
+> deterministic claims, makes heuristic findings advisory, and ships with an
+> empty automatic-fix allowlist. The current contracts live in `README.md`,
+> `Documentation/`, and `Acceptance/`.
+
 📄 StrictSwift – Product Requirements Document (PRD)
 
 A strict, production-grade static analysis tool for Swift 6+ codebases that enforces an opt-in subset of Swift aligned with Rust-grade safety guarantees.
@@ -81,7 +86,7 @@ StrictSwift is not:
 	•	Execution surfaces: CLI, SwiftPM build plugin, SourceKit-LSP service.
 
 6.2 Workflow Snapshot
-	1. `strictswift baseline --profile critical-core` captures existing violations.
+	1. `strictswift baseline --profile critical` captures existing violations.
 	2. Developers run `strictswift check` locally for fast feedback (human output).
 	3. CI runs `strictswift ci --format json-detailed --fail-on error` using baselines.
 	4. `strictswift fix` provides safe automated rewrites for confined patterns.
@@ -156,16 +161,16 @@ StrictSwift groups rules into families with phased depth. MVP scope focuses on h
 
 Profiles allow teams to pick the strictness they can tolerate:
 
-	•	critical-core (default for infra modules) — errors for concurrency, architecture, and safety rules; warnings for select performance heuristics.
-	•	server-default — balances productivity and safety; concurrency/ownership issues are errors, structural/perf issues warnings.
-	•	library-strict — focuses on public API stability, module layering, and documentation completeness.
-	•	app-relaxed — light-touch checks (unsafe APIs, obvious concurrency mistakes) for UI/prototype code.
-	•	rust-inspired (beta) — opt-in profile applying Rust-inspired safety patterns, activated per-target only after the verification suite passes.
+	•	critical (default for infra modules) — errors for concurrency, architecture, and safety rules; warnings for select performance heuristics.
+	•	server — balances productivity and safety; concurrency/ownership issues are errors, structural/perf issues warnings.
+	•	library — focuses on public API stability, module layering, and documentation completeness.
+	•	apple-app — light-touch checks (unsafe APIs, obvious concurrency mistakes) for UI/prototype code.
+	•	critical (beta) — opt-in profile applying Rust-inspired safety patterns, activated per-target only after the verification suite passes.
 
 Configuration example:
 
 ```
-profile: critical-core
+profile: critical
 
 rules:
   memory:
@@ -174,18 +179,18 @@ rules:
     weak_use_after_free: warning
   concurrency:
     require_sendable_capture: error
-    unstructured_task: error
-    mutable_global_state: error
+    unstructured-task: error
+    mutable_global-state: error
   architecture:
     max_file_length: 350
-    layered_dependencies:
+    layered-dependencies:
       application → services → core → platform
   safety:
-    force_unwrap: error
+    force-unwrap: error
     try_bang: error
-    fatal_error_without_annotation: error
+    fatal-error_without_annotation: error
   performance:
-    large_struct_copy: warning
+    large-struct-copy: warning
     arc_hot_path: warning
 baseline: .strictswift-baseline.json
 ```
@@ -195,7 +200,7 @@ baseline: .strictswift-baseline.json
 9. Adoption & Migration
 
 	•	Baseline files record known violations so legacy code can adopt StrictSwift without blocking merges.
-	•	`strictswift migrate --from server-default --to critical-core` emits a step-by-step checklist (rules newly enforced, suggested refactors).
+	•	`strictswift migrate --from server --to critical` emits a step-by-step checklist (rules newly enforced, suggested refactors).
 	•	Severity overrides can be scoped per-target or per-path to support carve-outs.
 	•	Telemetry (opt-in) captures most common violations to inform default tuning.
 	•	`strictswift explain <rule>` links diagnostics to documentation, rationale, and remediation examples.
@@ -208,7 +213,7 @@ baseline: .strictswift-baseline.json
 Rust-style, actionable errors:
 
 ```
-ERROR [Concurrency.non_sendable_capture]
+ERROR [Concurrency.non-sendable-capture]
   Non-Sendable value 'Cache' captured inside @Sendable closure.
   File: Sources/Engine/CacheWorker.swift:54
   Fix: mark Cache as Sendable or capture a Sendable wrapper (weak or actor hop).
@@ -220,7 +225,7 @@ Structured JSON for CI, AI assistants, and auditing:
 ```
 {
   "version": 2,
-  "profile": "critical-core",
+  "profile": "critical",
   "baseline_applied": true,
   "summary": {
     "errors": 3,
@@ -229,7 +234,7 @@ Structured JSON for CI, AI assistants, and auditing:
   },
   "violations": [
     {
-      "rule_id": "concurrency.non_sendable_capture",
+      "rule_id": "concurrency.non-sendable-capture",
       "severity": "error",
       "message": "Non-Sendable value 'Cache' captured…",
       "locations": [{"file": "Sources/Engine/CacheWorker.swift", "line": 54}],
@@ -357,7 +362,7 @@ Could have (post-1.1):
 19. Roadmap Highlights
 
 	v1.1 — autofixes, telemetry-tuned thresholds, SourceKit integration, expanded performance heuristics.
-	v1.3 — rust-inspired profile graduation (after harness validation), move-only enforcement, actor region inference beta.
+	v1.3 — critical profile graduation (after harness validation), move-only enforcement, actor region inference beta.
 	v2.0 — formal verification hooks, linear-type experiments, automated refactoring engine powered by rule metadata.
 
 ⸻
@@ -365,7 +370,7 @@ Could have (post-1.1):
 20. Success Criteria for Launch
 
 StrictSwift v1 is successful when:
-	1. At least one major Swift backend or infrastructure project enforces `critical-core` in CI.
+	1. At least one major Swift backend or infrastructure project enforces `critical` in CI.
 	2. Participating teams report measurable reductions in concurrency or unsafe-code incidents.
 	3. The verification harness shows ≤5% false positives and ≥95% detection on seeded issues.
 	4. IDE (SourceKit-LSP) users receive the same diagnostics as CLI/CI runs.

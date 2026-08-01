@@ -70,7 +70,7 @@ If the LSP server is not in your PATH, configure its location:
 | `strictswift.enable` | Enable/disable StrictSwift | `true` |
 | `strictswift.serverPath` | Path to LSP server executable | `""` (searches PATH) |
 | `strictswift.configPath` | Path to `.strictswift.yml` | `""` (auto-detect) |
-| `strictswift.profile` | Analysis profile (criticalCore, serverDefault, appRelaxed, libraryStrict, rustInspired) | `"criticalCore"` |
+| `strictswift.profile` | Analysis profile (`standard`, `apple-app`, `server`, `library`, `critical`) | `"standard"` |
 | `strictswift.trace.server` | LSP trace level | `"off"` |
 
 ## Commands
@@ -78,57 +78,57 @@ If the LSP server is not in your PATH, configure its location:
 - **StrictSwift: Restart Language Server** - Restart the LSP server
 - **StrictSwift: Analyze Current File** - Run analysis on the current file
 - **StrictSwift: Analyze Workspace** - Run analysis on all Swift files
-- **StrictSwift: Fix All Auto-Fixable Issues** - Apply all available fixes
+- **StrictSwift: Show Autofix Status** - Explain that the v2 automatic allowlist is empty
 
 ## Rules
 
 StrictSwift includes 43+ rules across multiple categories:
 
 ### Safety
-- `force_unwrap` - Avoid force unwrapping optionals
-- `force_try` - Avoid force try expressions
-- `fatal_error` - Avoid fatal error in production
-- `print_in_production` - Remove debug print statements
-- `swallowed_error` - Detect silently swallowed errors
-- `resource_leak` - Detect potential resource leaks
+- `force-unwrap` - Avoid force unwrapping optionals
+- `force-try` - Avoid force try expressions
+- `fatal-error` - Avoid fatal error in production
+- `print-in-production` - Remove debug print statements
+- `swallowed-error` - Detect silently swallowed errors
+- `resource-leak` - Detect potential resource leaks
 
 ### Concurrency
-- `actor_isolation` - Proper actor isolation
-- `data_race` - Potential data race detection
-- `non_sendable_capture` - Non-Sendable types in concurrent contexts
-- `unstructured_task` - Prefer structured concurrency
+- `actor-isolation` - Proper actor isolation
+- `data-race` - Potential data race detection
+- `non-sendable-capture` - Non-Sendable types in concurrent contexts
+- `unstructured-task` - Prefer structured concurrency
 
 ### Architecture
-- `circular_dependency` - Detect circular module dependencies
-- `god_class` / `enhanced_god_class` - Detect overly large classes
-- `layered_dependencies` - Enforce architectural layers
+- `circular-dependency` - Detect circular module dependencies
+- `god-class` / `god-class` - Detect overly large classes
+- `layered-dependencies` - Enforce architectural layers
 - `dead_code` - Detect unused code across files
-- `module_boundary` - Enforce module boundaries
-- `import_direction` - Enforce import direction rules
+- `module-boundary` - Enforce module boundaries
+- `import-direction` - Enforce import direction rules
 
 ### Memory
 - `retain_cycle` - Detect potential retain cycles
-- `escaping_reference` - Unsafe escaping references
-- `exclusive_access` - Potential exclusive access violations
+- `escaping-reference` - Unsafe escaping references
+- `exclusive-access` - Potential exclusive access violations
 
 ### Complexity
-- `cyclomatic_complexity` - Function complexity thresholds
-- `function_length` - Maximum function length
-- `nesting_depth` - Maximum nesting depth
+- `cyclomatic-complexity` - Function complexity thresholds
+- `function-length` - Maximum function length
+- `nesting-depth` - Maximum nesting depth
 - `file_length` - Maximum file length
 
 ### Performance
-- `arc_churn` - Detect excessive ARC operations
-- `large_struct_copy` - Detect expensive struct copies
-- `repeated_allocation` - Detect allocations in loops
-- `hot_path_validation` - Performance-critical path checks
+- `arc-churn` - Detect excessive ARC operations
+- `large-value-type` - Advise on potentially expensive large-value passing
+- `repeated-allocation` - Detect allocations in loops
+- `hot-path-validation` - Performance-critical path checks
 
 ### Graph-Enhanced Rules (opt-in)
 Enable with `useEnhancedRules: true` in `.strictswift.yml`:
-- `god_class_enhanced` - Cross-file coupling analysis
-- `coupling_metrics` - Afferent/efferent coupling metrics
-- `circular_dependency_graph` - DFS-based cycle detection
-- `non_sendable_capture_graph` - Symbol graph Sendable checking
+- `god-class` - Cross-file coupling analysis
+- `coupling-metrics` - Afferent/efferent coupling metrics
+- `circular-dependency` - DFS-based cycle detection
+- `non-sendable-capture` - Symbol graph Sendable checking
 
 ## Contributing
 

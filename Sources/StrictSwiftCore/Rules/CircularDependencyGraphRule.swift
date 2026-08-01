@@ -1,116 +1,134 @@
 import Foundation
-import SwiftSyntax
 
-/// Enhanced circular dependency detection using GlobalReferenceGraph
+/// Detects cycles in an explicitly mapped module import graph.
 ///
-/// This rule uses the actual symbol reference graph to detect cycles,
-/// providing accurate cross-file dependency analysis.
-///
-/// Enable with `useEnhancedRules: true` in strictswift.yml
+/// Swift source does not reliably encode its owning Xcode module. Requiring
+/// `sourceModuleMappings` keeps the result deterministic and avoids guessing
+/// module ownership from arbitrary folder or type names.
 public final class CircularDependencyGraphRule: Rule {
-    public var id: String { "circular_dependency_graph" }
-    public var name: String { "Circular Dependency (Graph)" }
-    public var description: String { "Detects circular dependencies using cross-file symbol graph" }
+    public var id: String { "circular-dependency" }
+    public var name: String { "Circular Module Dependency" }
+    public var description: String {
+        "Detects cycles in the configured source-module import graph"
+    }
     public var category: RuleCategory { .architecture }
     public var defaultSeverity: DiagnosticSeverity { .error }
-    public var enabledByDefault: Bool { false } // Opt-in via useEnhancedRules
+    public var enabledByDefault: Bool { false }
 
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        guard context.configuration.useEnhancedRules else { return [] }
+        // This is a project-graph rule, not a per-file rule. RuleEngine invokes
+        // every enabled rule for every file, so elect the first canonical file
+        // to build and inspect the graph exactly once. Findings still point at
+        // the concrete import that closes each cycle and suppression filtering
+        // is performed against that target file by RuleEngine.
+        guard sourceFile.url == context.canonicalSourceFile?.url else { return [] }
+        let allSourceFiles = context.allSourceFiles
 
-        var violations: [Violation] = []
-        let graph = context.globalGraph()
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        let mappings = ConfiguredDependencyPolicy.mappings(
+            from: configuration.parameter("sourceModuleMappings", defaultValue: [String]())
+        )
+        guard !mappings.isEmpty else { return [] }
 
-        // Check each type in this file for cycles
-        for symbol in sourceFile.symbols where symbol.kind.isTypeDeclaration {
-            if let cycle = detectCycle(from: symbol.id, in: graph) {
-                // Create a set of type names (without the last element which duplicates the first)
-                let cycleTypes = Set(cycle.dropLast().map { $0.qualifiedName })
-                
-                // Use context-level deduplication to avoid reporting same cycle from multiple files
-                guard context.shouldReportCycle(withTypes: cycleTypes) else {
+        let mappedFiles: [(file: SourceFile, module: String)] = allSourceFiles.compactMap { file in
+            ConfiguredDependencyPolicy.mappedPath(
+                for: file.url,
+                relativeTo: context.projectRoot,
+                mappings: mappings
+            ).map { (file, $0) }
+        }
+        let knownModules = Set(mappedFiles.map { $0.module })
+        var graph: [String: Set<String>] = [:]
+        for mappedFile in mappedFiles {
+            let imports = mappedFile.file.imports
+                .map(\.moduleName)
+                .filter { knownModules.contains($0) && $0 != mappedFile.module }
+            graph[mappedFile.module, default: []].formUnion(imports)
+        }
+
+        var findings: [Violation] = []
+        var reportedEdges = Set<ConfiguredDependencyPolicy.Edge>()
+        for mappedFile in mappedFiles {
+            let sourceModule = mappedFile.module
+            for importedModule in mappedFile.file.imports where knownModules.contains(importedModule.moduleName) {
+                guard let returnPath = path(
+                    from: importedModule.moduleName,
+                    to: sourceModule,
+                    graph: graph
+                ) else {
                     continue
                 }
-                
-                let cycleDescription = formatCycle(cycle)
-                
-                let violation = ViolationBuilder(ruleId: id, category: category, location: symbol.location)
-                    .message("Circular dependency detected: \(cycleDescription)")
-                    .suggestFix("Break the cycle by extracting a shared protocol or removing one dependency")
-                    .severity(defaultSeverity)
-                    .build()
-                violations.append(violation)
+                let cycle = [sourceModule] + returnPath
+                let canonicalCycle = canonicalRotation(of: Array(cycle.dropLast()))
+                guard canonicalCycle.count >= 2,
+                      canonicalCycle[0] == sourceModule,
+                      canonicalCycle[1] == importedModule.moduleName else {
+                    continue
+                }
+
+                let canonicalFile = mappedFiles
+                    .filter { candidate in
+                        candidate.module == sourceModule &&
+                            candidate.file.imports.contains { $0.moduleName == importedModule.moduleName }
+                    }
+                    .map { $0.file.url.standardizedFileURL.path }
+                    .min()
+                guard let canonicalFile,
+                      mappedFile.file.url.standardizedFileURL.path == canonicalFile else { continue }
+
+                let reportingEdge = ConfiguredDependencyPolicy.Edge(
+                    source: sourceModule,
+                    destination: importedModule.moduleName
+                )
+                guard reportedEdges.insert(reportingEdge).inserted else { continue }
+
+                let renderedCycle = canonicalCycle + [canonicalCycle[0]]
+
+                findings.append(
+                    ViolationBuilder(ruleId: id, category: category, location: importedModule.location)
+                        .message("Configured module dependency cycle: \(renderedCycle.joined(separator: " -> "))")
+                        .suggestFix("Remove at least one import edge from the configured module graph")
+                        .severity(configuration.severity)
+                        .matchedConstruct("import \(importedModule.moduleName)")
+                        .addSupportingContext(key: "cycle", value: renderedCycle.joined(separator: "->"))
+                        .build()
+                )
             }
         }
-
-        return violations
+        return findings
     }
 
-    /// Detects a cycle starting from the given symbol using DFS
-    /// Only detects cycles with 2+ distinct types (self-references are intentionally ignored)
-    private func detectCycle(from startID: SymbolID, in graph: GlobalReferenceGraph) -> [SymbolID]? {
-        var visited = Set<SymbolID>()
-        var path: [SymbolID] = []
-        var inPath = Set<SymbolID>()
-        
-        func dfs(_ current: SymbolID) -> [SymbolID]? {
-            if inPath.contains(current) {
-                // Found a cycle - extract the cycle from path
-                if let cycleStart = path.firstIndex(where: { $0 == current }) {
-                    let cycle = Array(path[cycleStart...]) + [current]
-                    // Only report cycles with 2+ distinct types
-                    // Self-references (Type → Type) are normal for recursive types
-                    let distinctTypes = Set(cycle.map { $0.qualifiedName })
-                    if distinctTypes.count >= 2 {
-                        return cycle
-                    }
-                }
-                return nil
-            }
-            
-            if visited.contains(current) { return nil }
-            
-            visited.insert(current)
-            inPath.insert(current)
-            path.append(current)
-            
-            // Only follow type references (not all references)
-            // Skip self-references to avoid trivial cycles
-            let dependencies = graph.getReferences(current).filter { 
-                isTypeSymbol($0) && $0.qualifiedName != current.qualifiedName 
-            }
-            
-            for dep in dependencies {
-                if let cycle = dfs(dep) {
-                    return cycle
+    private func canonicalRotation(of cycle: [String]) -> [String] {
+        guard !cycle.isEmpty else { return [] }
+        return cycle.indices
+            .map { index in Array(cycle[index...]) + Array(cycle[..<index]) }
+            .min { lhs, rhs in
+                lhs.joined(separator: "\u{0}") < rhs.joined(separator: "\u{0}")
+            } ?? cycle
+    }
+
+    private func path(
+        from start: String,
+        to destination: String,
+        graph: [String: Set<String>]
+    ) -> [String]? {
+        var visited = Set<String>()
+
+        func visit(_ module: String, currentPath: [String]) -> [String]? {
+            guard visited.insert(module).inserted else { return nil }
+            let nextPath = currentPath + [module]
+            if module == destination { return nextPath }
+
+            for dependency in graph[module, default: []].sorted() {
+                if let result = visit(dependency, currentPath: nextPath) {
+                    return result
                 }
             }
-            
-            path.removeLast()
-            inPath.remove(current)
             return nil
         }
-        
-        return dfs(startID)
-    }
 
-    /// Check if a symbol ID represents a type (class, struct, enum, actor)
-    /// Note: This function is used in closure on line 82 but not detected by static analysis
-    // strictswift:ignore dead-code -- Used in closure filter, false positive from static analysis
-    private func isTypeSymbol(_ id: SymbolID) -> Bool {
-        let kind = id.kind
-        return kind == .class || kind == .struct || kind == .enum || kind == .actor
-    }
-
-    /// Format cycle as readable string
-    private func formatCycle(_ cycle: [SymbolID]) -> String {
-        let names = cycle.map { $0.qualifiedName.components(separatedBy: ".").last ?? $0.qualifiedName }
-        return names.joined(separator: " → ")
-    }
-
-    public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        return visit(start, currentPath: [])
     }
 }

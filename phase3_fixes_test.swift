@@ -7,14 +7,14 @@ func testConfigurationAPI() {
     var config = Configuration()
 
     // Test setRuleParameter - this should compile now
-    config.setRuleParameter("escaping_reference", "maxClosureCaptureCount", value: 3)
-    config.setRuleParameter("exclusive_access", "checkInOutParameters", value: true)
-    config.setRuleParameter("cyclomatic_complexity", "maxComplexity", value: 10)
+    config.setRuleParameter("escaping-reference", "maxClosureCaptureCount", value: 3)
+    config.setRuleParameter("exclusive-access", "checkInOutParameters", value: true)
+    config.setRuleParameter("cyclomatic-complexity", "maxComplexity", value: 10)
 
     // Test enableRule - this should compile now
-    config.enableRule("escaping_reference", enabled: true)
-    config.enableRule("exclusive_access", enabled: false)
-    config.enableRule("cyclomatic_complexity", enabled: true)
+    config.enableRule("escaping-reference", enabled: true)
+    config.enableRule("exclusive-access", enabled: false)
+    config.enableRule("cyclomatic-complexity", enabled: true)
 
     print("✅ Configuration API methods working correctly")
 }

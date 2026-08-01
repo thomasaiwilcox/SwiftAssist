@@ -1,0 +1,46 @@
+{
+  "coverage": [
+    {
+      "invocationIds": [
+        "fixture-compile"
+      ],
+      "ruleId": "deprecated-api"
+    }
+  ],
+  "findings": [
+    {
+      "column": 5,
+      "diagnosticId": "availability_deprecated",
+      "factKind": "compiler-diagnostic",
+      "file": "Tests/Fixtures/CompilerEvidence/Sources/Fixture.swift",
+      "invocationId": "fixture-compile",
+      "line": 5,
+      "matchedConstruct": "oldAPI()",
+      "message": "'oldAPI()' is deprecated: use currentAPI",
+      "ruleId": "deprecated-api",
+      "supportingContext": {
+        "compilerDiagnosticSeverity": "warning"
+      }
+    }
+  ],
+  "format": "strictswift-compiler-evidence",
+  "invocations": [
+    {
+      "argumentsSHA256": "4dfce621cfbe1fafebb8378f596d33286655e8f32d803e81986507a126ba3174",
+      "compilerVersion": "Swift fixture 6.0",
+      "diagnosticsComplete": true,
+      "diagnosticsSHA256": "64e5507b5a7111e66ddf82bd5eb71cf8498912a0f41ab0544aad6fcb059fcf7f",
+      "exitStatus": 0,
+      "id": "fixture-compile",
+      "moduleName": "CompilerEvidenceFixture",
+      "sources": [
+        {
+          "path": "Tests/Fixtures/CompilerEvidence/Sources/Fixture.swift",
+          "sha256": "1a2a21f5dd539f5dbbf86352b69748cf8292f562dfabb521c48362c0868781ef"
+        }
+      ]
+    }
+  ],
+  "producer": "strictswift-fixture-adapter/2",
+  "schema": 2
+}

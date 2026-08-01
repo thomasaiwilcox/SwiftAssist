@@ -15,7 +15,7 @@ struct Phase3Test {
     }
 
     func testStructCopy() {
-        // This should trigger LargeStructCopyRule
+        // This should trigger the consolidated LargeValueTypeRule advisory.
         var largeStruct = LargeStruct(
             data: Data(repeating: 0, count: 1024),
             strings: ["test1", "test2", "test3"],

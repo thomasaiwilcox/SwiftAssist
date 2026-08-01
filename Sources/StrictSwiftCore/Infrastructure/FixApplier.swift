@@ -7,8 +7,6 @@ public actor FixApplier {
     
     /// Options for fix application
     public struct Options: Sendable {
-        /// Only apply fixes with this confidence level or higher
-        public let minimumConfidence: FixConfidence
         /// Whether to validate syntax after applying fixes
         public let validateSyntax: Bool
         /// Whether to format the code after applying fixes
@@ -17,30 +15,21 @@ public actor FixApplier {
         public let maxFixesPerFile: Int?
         
         public init(
-            minimumConfidence: FixConfidence = .suggested,
             validateSyntax: Bool = true,
             formatAfterFix: Bool = false,
             maxFixesPerFile: Int? = nil
         ) {
-            self.minimumConfidence = minimumConfidence
             self.validateSyntax = validateSyntax
             self.formatAfterFix = formatAfterFix
             self.maxFixesPerFile = maxFixesPerFile
         }
         
-        /// Default options for safe fixes only
-        public static let safeOnly = Options(minimumConfidence: .safe)
-        
-        /// Default options for all suggested fixes
-        public static let suggested = Options(minimumConfidence: .suggested)
-        
-        /// Default options for all fixes including experimental
-        public static let all = Options(minimumConfidence: .experimental)
+        public static let equivalentOnly = Options()
     }
     
     private let options: Options
     
-    public init(options: Options = .suggested) {
+    public init(options: Options = .equivalentOnly) {
         self.options = options
     }
     
@@ -54,8 +43,15 @@ public actor FixApplier {
         // Read original content
         let originalContent = try String(contentsOf: fileURL, encoding: .utf8)
         
-        // Filter fixes by confidence
-        let eligibleFixes = fixes.filter { $0.confidence >= options.minimumConfidence }
+        // v2 begins with an empty allowlist. A fix is ineligible even when its
+        // edit is labelled equivalent until that rule has dedicated idempotence
+        // and behavioral-equivalence fixtures.
+        let eligibleFixes = fixes.filter { AutomaticFixPolicy.canApply($0) }
+        var skippedFixes = fixes
+            .filter { !AutomaticFixPolicy.canApply($0) }
+            .map { fix in
+                (fix: fix, reason: "Not admitted by the schema-v2 automatic-fix allowlist")
+            }
         
         // Limit number of fixes if configured
         let fixesToApply: [StructuredFix]
@@ -71,7 +67,6 @@ public actor FixApplier {
         // Apply fixes
         var modifiedContent = originalContent
         var appliedFixes: [StructuredFix] = []
-        var skippedFixes: [(fix: StructuredFix, reason: String)] = []
         
         for fix in sortedFixes {
             do {
@@ -124,17 +119,13 @@ public actor FixApplier {
         from violations: [Violation],
         to fileURL: URL
     ) async throws -> FixApplicationResult {
-        // Take only fixes that meet confidence threshold, preferring the preferred fix
+        // Take only allowlisted behavior-equivalent fixes, preferring the preferred fix.
         let fixes = violations.compactMap { violation -> StructuredFix? in
-            // First try preferred fix if it meets confidence threshold
             if let preferred = violation.preferredFix,
-               preferred.confidence >= options.minimumConfidence {
+               AutomaticFixPolicy.canApply(preferred) {
                 return preferred
             }
-            // Otherwise find first fix that meets confidence threshold
-            return violation.structuredFixes.first {
-                $0.confidence >= options.minimumConfidence
-            }
+            return violation.structuredFixes.first(where: AutomaticFixPolicy.canApply)
         }
         return try await applyFixes(fixes, to: fileURL)
     }
@@ -156,6 +147,16 @@ public actor FixApplier {
     /// Write fix results to disk
     public func writeResults(_ results: [FixApplicationResult]) async throws {
         for result in results where result.hasChanges {
+            // Do not trust a caller-constructed result as proof of eligibility.
+            // Re-check the central policy at the final filesystem boundary so
+            // the empty v2 allowlist cannot be bypassed through this public API.
+            guard result.appliedCount == result.appliedFixes.count,
+                  !result.appliedFixes.isEmpty,
+                  result.appliedFixes.allSatisfy(AutomaticFixPolicy.canApply) else {
+                throw FixError.notAllowlisted(
+                    result.appliedFixes.first?.ruleId ?? "unknown"
+                )
+            }
             try result.modifiedContent.write(to: result.file, atomically: true, encoding: .utf8)
         }
     }
@@ -205,6 +206,9 @@ public actor FixApplier {
     
     /// Apply a single fix to a string content (useful for testing)
     public func apply(fix: StructuredFix, to content: String) throws -> String {
+        guard AutomaticFixPolicy.canApply(fix) else {
+            throw FixError.notAllowlisted(fix.ruleId)
+        }
         return try applyFix(fix, to: content)
     }
     
@@ -264,6 +268,7 @@ public actor FixApplier {
 
 /// Errors that can occur during fix application
 public enum FixError: Error, LocalizedError {
+    case notAllowlisted(String)
     case invalidRange(String)
     case conflictingEdits(String)
     case syntaxError(String)
@@ -272,6 +277,8 @@ public enum FixError: Error, LocalizedError {
     
     public var errorDescription: String? {
         switch self {
+        case .notAllowlisted(let ruleId):
+            return "Rule '\(ruleId)' is not admitted by the schema-v2 automatic-fix allowlist"
         case .invalidRange(let msg): return "Invalid range: \(msg)"
         case .conflictingEdits(let msg): return "Conflicting edits: \(msg)"
         case .syntaxError(let msg): return "Syntax error: \(msg)"
@@ -310,7 +317,7 @@ public struct FixPatterns {
             kind: .insertIfLet,
             edits: [TextEdit(range: range, newText: newText)],
             isPreferred: true,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Replace force unwrap with optional binding",
             ruleId: ruleId
         )
@@ -330,7 +337,7 @@ public struct FixPatterns {
             kind: .insertGuard,
             edits: [TextEdit(range: range, newText: newText)],
             isPreferred: false,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Replace force unwrap with guard statement",
             ruleId: ruleId
         )
@@ -347,7 +354,7 @@ public struct FixPatterns {
             kind: .replaceWithTryOptional,
             edits: [TextEdit(range: range, newText: "try? \(expression)")],
             isPreferred: false,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Replace force try with optional try",
             ruleId: ruleId
         )
@@ -372,7 +379,7 @@ public struct FixPatterns {
             kind: .addDoCatch,
             edits: [TextEdit(range: range, newText: newText)],
             isPreferred: true,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Wrap expression in do-catch block",
             ruleId: ruleId
         )
@@ -391,7 +398,7 @@ public struct FixPatterns {
             kind: .wrapConditional,
             edits: [TextEdit(range: range, newText: newText)],
             isPreferred: true,
-            confidence: .safe,
+            safety: .reviewRequired,
             description: "Wrap in conditional compilation for debug builds only",
             ruleId: ruleId
         )
@@ -408,7 +415,7 @@ public struct FixPatterns {
             kind: .removeCode,
             edits: [TextEdit.delete(range: range)],
             isPreferred: false,
-            confidence: .experimental,
+            safety: .reviewRequired,
             description: description,
             ruleId: ruleId
         )

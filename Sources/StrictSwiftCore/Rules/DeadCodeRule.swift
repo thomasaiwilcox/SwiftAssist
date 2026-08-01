@@ -16,50 +16,60 @@ public final class DeadCodeRule: Rule, Sendable {
     /// Minimum confidence level to report (filters out low confidence by default)
     private let minimumConfidence: DeadCodeConfidence
     
-    public init(configuration: DeadCodeConfiguration = .libraryDefault, minimumConfidence: DeadCodeConfidence = .medium) {
+    public init(configuration: DeadCodeConfiguration = .libraryDefault, minimumConfidence: DeadCodeConfidence = .high) {
         self.analyzerConfiguration = configuration
         self.minimumConfidence = minimumConfidence
     }
     
     public convenience init() {
-        self.init(configuration: .libraryDefault, minimumConfidence: .medium)
+        self.init(configuration: .libraryDefault, minimumConfidence: .high)
     }
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        // Dead code analysis requires all files - we only run on the first file
-        // and analyze the entire project, then filter violations for this file
-        let allFiles = context.allSourceFiles
-        guard !allFiles.isEmpty else {
-            return []
-        }
-        
-        // Only perform analysis once, on the first file
-        guard sourceFile.url == allFiles.first?.url else {
-            return []
-        }
+        // Dead-code analysis is project scoped. Elect its stable owner in O(1)
+        // before materializing the sorted file list; sorting the entire project
+        // once per non-owner file makes advisory analysis quadratic.
+        guard sourceFile.url == context.canonicalSourceFile?.url else { return [] }
         
         // Get rule configuration from context
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
         // Build DeadCodeConfiguration from parameters or use default
         let deadCodeConfig = buildConfiguration(from: ruleConfig, context: context)
         
-        // Get minimum confidence from config (default: medium for safety)
-        let minConfidenceString = ruleConfig.parameter("minimumConfidence", defaultValue: "medium")
+        // Syntax-only dead-code candidates are useful by default only for
+        // private/fileprivate declarations. Internal symbols frequently form
+        // module or framework entry surfaces that a project graph cannot
+        // prove live without compiler/index evidence.
+        let minConfidenceString = ruleConfig.parameter("minimumConfidence", defaultValue: "high")
         let minConfidence = DeadCodeConfidence(rawValue: minConfidenceString) ?? minimumConfidence
         
         // Use the shared global reference graph (lazily built on first access)
         let graph = context.globalGraph()
         
         // Run dead code analysis
-        let analyzer = DeadCodeAnalyzer(graph: graph, configuration: deadCodeConfig)
+        let testSourcePaths = Set(
+            context.allSourceFiles
+                .filter { $0.sourceRole == .test }
+                .map { $0.url.standardizedFileURL.path }
+        )
+        let analyzer = DeadCodeAnalyzer(
+            graph: graph,
+            configuration: deadCodeConfig,
+            testSourcePaths: testSourcePaths
+        )
         let result = analyzer.analyze()
         
         // Convert dead symbols to violations, filtering by confidence
         return result.deadSymbolsWithConfidence
             .filter { $0.confidence >= minConfidence }
+            // Syntax-only reachability cannot model every Apple framework,
+            // SwiftUI/result-builder, macro, reflection, or test-runner entry
+            // point. Report only the narrower, supportable advisory pattern:
+            // no analyzed reference occurrence resolved to the declaration.
+            .filter { !graph.hasStaticReference(to: $0.symbol.id) }
             .map { deadInfo in
                 createViolation(for: deadInfo.symbol, confidence: deadInfo.confidence, result: result)
             }
@@ -72,7 +82,7 @@ public final class DeadCodeRule: Rule, Sendable {
         
         // Extract mode - if not specified, try to auto-detect
         if let mode = ruleConfig.parameters["mode"] {
-            params["mode"] = mode.stringValue
+            params["mode"] = mode.asString
         } else {
             // Auto-detect mode based on project structure
             let detectedMode = detectProjectMode(from: context)
@@ -81,30 +91,30 @@ public final class DeadCodeRule: Rule, Sendable {
         
         // Extract boolean parameters
         if let treatPublicAsEntryPoint = ruleConfig.parameters["treatPublicAsEntryPoint"],
-           let boolValue = treatPublicAsEntryPoint.boolValue {
+           let boolValue = treatPublicAsEntryPoint.asBool {
             params["treatPublicAsEntryPoint"] = boolValue
         }
         if let treatOpenAsEntryPoint = ruleConfig.parameters["treatOpenAsEntryPoint"],
-           let boolValue = treatOpenAsEntryPoint.boolValue {
+           let boolValue = treatOpenAsEntryPoint.asBool {
             params["treatOpenAsEntryPoint"] = boolValue
         }
         
         // Extract array parameters (convert ConfigurationValue arrays to String arrays)
         if let ignoredPrefixes = ruleConfig.parameters["ignoredPrefixes"],
-           let arrayValue = ignoredPrefixes.arrayValue {
-            params["ignoredPrefixes"] = arrayValue.map { $0.stringValue }
+           let arrayValue = ignoredPrefixes.asArray {
+            params["ignoredPrefixes"] = arrayValue.map(\.asString)
         }
         if let ignoredPatterns = ruleConfig.parameters["ignoredPatterns"],
-           let arrayValue = ignoredPatterns.arrayValue {
-            params["ignoredPatterns"] = arrayValue.map { $0.stringValue }
+           let arrayValue = ignoredPatterns.asArray {
+            params["ignoredPatterns"] = arrayValue.map(\.asString)
         }
         if let entryPointAttributes = ruleConfig.parameters["entryPointAttributes"],
-           let arrayValue = entryPointAttributes.arrayValue {
-            params["entryPointAttributes"] = arrayValue.map { $0.stringValue }
+           let arrayValue = entryPointAttributes.asArray {
+            params["entryPointAttributes"] = arrayValue.map(\.asString)
         }
         if let entryPointFilePatterns = ruleConfig.parameters["entryPointFilePatterns"],
-           let arrayValue = entryPointFilePatterns.arrayValue {
-            params["entryPointFilePatterns"] = arrayValue.map { $0.stringValue }
+           let arrayValue = entryPointFilePatterns.asArray {
+            params["entryPointFilePatterns"] = arrayValue.map(\.asString)
         }
         
         return DeadCodeConfiguration.from(parameters: params)
@@ -165,7 +175,7 @@ public final class DeadCodeRule: Rule, Sendable {
     private func createViolation(for symbol: Symbol, confidence: DeadCodeConfidence, result: DeadCodeResult) -> Violation {
         let symbolKindDescription = describeSymbolKind(symbol.kind)
         let confidenceLabel = confidenceDescription(confidence)
-        let message = "\(symbolKindDescription) '\(symbol.name)' appears to be unused (\(confidenceLabel) confidence)"
+        let message = "\(symbolKindDescription) '\(symbol.name)' has no statically resolved references and may be unused (\(confidenceLabel) confidence)"
         
         var builder = ViolationBuilder(
             ruleId: id,
@@ -179,6 +189,11 @@ public final class DeadCodeRule: Rule, Sendable {
         .addContext(key: "qualifiedName", value: symbol.qualifiedName)
         .addContext(key: "accessibility", value: symbol.accessibility.rawValue)
         .addContext(key: "confidence", value: confidence.rawValue)
+        .matchedConstruct("\(symbol.kind.rawValue) \(symbol.qualifiedName)")
+        .addSupportingContext(key: "symbolId", value: symbol.id.id)
+        .addSupportingContext(key: "accessibility", value: symbol.accessibility.rawValue)
+        .addSupportingContext(key: "confidence", value: confidence.rawValue)
+        .addSupportingContext(key: "referenceEvidence", value: "no-statically-resolved-reference")
         
         // Add suggested fix based on symbol kind
         builder = builder.suggestFix(suggestedFixFor(symbol, confidence: confidence))
@@ -281,7 +296,7 @@ public final class DeadCodeRule: Rule, Sendable {
             kind: .removeCode,
             edits: [edit],
             isPreferred: confidence == .high,
-            confidence: confidence == .high ? .suggested : .experimental,
+            safety: .reviewRequired,
             description: "Remove the unused \(symbolKindDescription) declaration",
             ruleId: id
         )

@@ -1,0 +1,55 @@
+{
+  "coverage": [
+    {
+      "ruleId": "apple-build-configuration",
+      "targetIds": [
+        "App-Debug-iphoneos"
+      ]
+    }
+  ],
+  "findings": [],
+  "format": "strictswift-project-evidence",
+  "producer": "strictswift-neutral-project-fixture/2",
+  "schema": 2,
+  "targets": [
+    {
+      "configuration": "Debug",
+      "extractionComplete": true,
+      "facts": {
+        "appGroups": [],
+        "backgroundModes": [],
+        "buildSettings": {
+          "CODE_SIGN_ENTITLEMENTS": "Configuration/App.entitlements",
+          "CONFIGURATION": "Debug",
+          "PRODUCT_BUNDLE_IDENTIFIER": "example.StrictSwiftFixture",
+          "SDKROOT": "iphoneos",
+          "SWIFT_VERSION": "6"
+        },
+        "entitlements": {},
+        "iCloudContainers": [],
+        "infoPlist": {},
+        "persistence": {},
+        "privacyAccessedAPITypes": [],
+        "resources": []
+      },
+      "factsSHA256": "7231512e4a9ea0bcd1787145d9b16e3e1caf47f37091bdbe339fe71f7752061e",
+      "id": "App-Debug-iphoneos",
+      "inputs": [
+        {
+          "kind": "build-settings",
+          "path": "Project/resolved-settings.json",
+          "sha256": "88ada3811c286724b1ca9840b13b1c6d701e9e88a851aead67801a797e81e2ed"
+        }
+      ],
+      "name": "App",
+      "platform": "iOS",
+      "productType": "com.apple.product-type.application",
+      "sources": [
+        {
+          "path": "Sources/App.swift",
+          "sha256": "35e4aca99de0dab497ee4b518216b71901b5b4cc2886c6a9a5e7854bd975a094"
+        }
+      ]
+    }
+  ]
+}

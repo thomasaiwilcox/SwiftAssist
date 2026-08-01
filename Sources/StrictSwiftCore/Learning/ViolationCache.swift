@@ -6,6 +6,9 @@ public struct CachedViolation: Codable, Sendable {
     public let ruleId: String
     public let category: String
     public let severity: String
+    public let evidence: String
+    public let provenance: String
+    public let gateable: Bool
     public let message: String
     public let filePath: String
     public let line: Int
@@ -17,6 +20,9 @@ public struct CachedViolation: Codable, Sendable {
         self.ruleId = violation.ruleId
         self.category = violation.category.rawValue
         self.severity = violation.severity.rawValue
+        self.evidence = violation.evidence.rawValue
+        self.provenance = violation.provenance.rawValue
+        self.gateable = violation.gateable
         self.message = violation.message
         self.filePath = violation.location.file.path
         self.line = violation.location.line
@@ -27,7 +33,8 @@ public struct CachedViolation: Codable, Sendable {
 
 /// Data structure stored in the cache file
 struct ViolationCacheData: Codable {
-    var version: Int = 1
+    static let currentVersion = 2
+    var version: Int = currentVersion
     var lastRunDate: Date
     var violations: [String: CachedViolation] // indexed by stableId
     
@@ -156,11 +163,21 @@ public actor ViolationCache {
             let jsonData = try Data(contentsOf: URL(fileURLWithPath: path))
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            data = try decoder.decode(ViolationCacheData.self, from: jsonData)
+            let decoded = try decoder.decode(ViolationCacheData.self, from: jsonData)
+            guard decoded.version == ViolationCacheData.currentVersion else {
+                StrictSwiftLogger.debug(
+                    "Rejected violation cache schema \(decoded.version); schema 2 is required"
+                )
+                data = ViolationCacheData()
+                try? FileManager.default.removeItem(atPath: path)
+                return
+            }
+            data = decoded
         } catch {
             // Cache is best-effort, log for debugging and start with empty cache
             StrictSwiftLogger.debug("Failed to load violation cache: \(error)")
             data = ViolationCacheData()
+            try? FileManager.default.removeItem(atPath: path)
         }
     }
 }

@@ -43,10 +43,10 @@ final class ArchitectureAnalysisTests: XCTestCase {
 
         // Configure with Clean Architecture policy
         var config = Configuration()
-        config.setRuleParameter("module_boundary", "architecturePattern", value: "clean_architecture")
-        config.setRuleParameter("module_boundary", "enforceLayering", value: true)
-        config.setRuleParameter("module_boundary", "forbiddenModules", value: ["UIKit"])
-        config.enableRule("module_boundary", enabled: true)
+        config.setRuleParameter("module-boundary", "architecturePattern", value: "clean_architecture")
+        config.setRuleParameter("module-boundary", "enforceLayering", value: true)
+        config.setRuleParameter("module-boundary", "forbiddenModules", value: ["UIKit"])
+        config.enableRule("module-boundary", enabled: true)
 
         let context = AnalysisContext(
             configuration: config,
@@ -58,7 +58,7 @@ final class ArchitectureAnalysisTests: XCTestCase {
         // Should detect module boundary violations
         XCTAssertFalse(violations.isEmpty, "Should detect module boundary violations")
 
-        let boundaryViolations = violations.filter { $0.ruleId == "module_boundary" }
+        let boundaryViolations = violations.filter { $0.ruleId == "module-boundary" }
         XCTAssertFalse(boundaryViolations.isEmpty, "Should have module boundary violations")
 
         // Check that we have forbidden import violations (UIKit is forbidden)
@@ -94,9 +94,9 @@ final class ArchitectureAnalysisTests: XCTestCase {
 
         // Configure with a low dependency threshold to trigger violations
         var config = Configuration()
-        config.setRuleParameter("module_boundary", "detectCircularDependencies", value: true)
-        config.setRuleParameter("module_boundary", "maxModuleDependencies", value: 2) // Low threshold
-        config.enableRule("module_boundary", enabled: true)
+        config.setRuleParameter("module-boundary", "detectCircularDependencies", value: true)
+        config.setRuleParameter("module-boundary", "maxModuleDependencies", value: 2) // Low threshold
+        config.enableRule("module-boundary", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile1],
@@ -142,11 +142,11 @@ final class ArchitectureAnalysisTests: XCTestCase {
 
         // Configure with import direction enforcement
         var config = Configuration()
-        config.setRuleParameter("import_direction", "enforceStrictLayering", value: true)
-        config.setRuleParameter("import_direction", "allowTestImports", value: false)
-        config.setRuleParameter("import_direction", "forbiddenImports", value: ["UIKit", "SwiftUI"])
-        config.setRuleParameter("import_direction", "architecturePattern", value: "clean_architecture")
-        config.enableRule("import_direction", enabled: true)
+        config.setRuleParameter("import-direction", "enforceStrictLayering", value: true)
+        config.setRuleParameter("import-direction", "allowTestImports", value: false)
+        config.setRuleParameter("import-direction", "forbiddenImports", value: ["UIKit", "SwiftUI"])
+        config.setRuleParameter("import-direction", "architecturePattern", value: "clean_architecture")
+        config.enableRule("import-direction", enabled: true)
 
         let context = AnalysisContext(
             configuration: config,
@@ -158,7 +158,7 @@ final class ArchitectureAnalysisTests: XCTestCase {
         // Should detect import direction violations
         XCTAssertFalse(violations.isEmpty, "Should detect import direction violations")
 
-        let importViolations = violations.filter { $0.ruleId == "import_direction" }
+        let importViolations = violations.filter { $0.ruleId == "import-direction" }
         XCTAssertFalse(importViolations.isEmpty, "Should have import direction violations")
 
         // Verify forbidden imports are detected
@@ -208,12 +208,12 @@ final class ArchitectureAnalysisTests: XCTestCase {
 
         let rule = ImportDirectionRule()
 
-        // Configure architectural layer enforcement
+        // v2 enforces explicit import policy and does not infer architecture
+        // from filenames or framework names.
         var config = Configuration()
-        config.setRuleParameter("import_direction", "architecturePattern", value: "mvvm")
-        config.setRuleParameter("import_direction", "enforceStrictLayering", value: true)
-        config.setRuleParameter("import_direction", "allowTestImports", value: false)
-        config.enableRule("import_direction", enabled: true)
+        config.setRuleParameter("import-direction", "forbiddenImports", value: ["UIKit", "SwiftUI"])
+        config.setRuleParameter("import-direction", "allowTestImports", value: false)
+        config.enableRule("import-direction", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [presentationFile, domainFile, dataFile],
@@ -225,9 +225,10 @@ final class ArchitectureAnalysisTests: XCTestCase {
         let domainViolations = await rule.analyze(domainFile, in: context)
         let dataViolations = await rule.analyze(dataFile, in: context)
 
-        // Domain and data layers should have violations for importing UI frameworks
-        XCTAssertTrue(domainViolations.count > 0, "Domain layer should have import violations")
-        XCTAssertTrue(dataViolations.count > 0, "Data layer should have import violations")
+        // This explicit policy is global; no filename-based layer inference occurs.
+        XCTAssertEqual(presentationViolations.count, 2)
+        XCTAssertEqual(domainViolations.count, 1)
+        XCTAssertEqual(dataViolations.count, 2)
 
         // Verify that violations exist (location may vary depending on implementation)
         let allViolations = domainViolations + dataViolations
@@ -270,9 +271,9 @@ final class ArchitectureAnalysisTests: XCTestCase {
 
         // Configure to detect forbidden imports
         var config = Configuration()
-        config.setRuleParameter("module_boundary", "forbiddenModules", value: ["UIKit", "SwiftUI"])
-        config.enableRule("module_boundary", enabled: true)
-        config.enableRule("import_direction", enabled: true)
+        config.setRuleParameter("module-boundary", "forbiddenModules", value: ["UIKit", "SwiftUI"])
+        config.enableRule("module-boundary", enabled: true)
+        config.enableRule("import-direction", enabled: true)
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -334,10 +335,17 @@ final class ArchitectureAnalysisTests: XCTestCase {
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/architecture_performance.swift"), source: sourceCode)
 
         let importRule = ImportDirectionRule()
+        var configuration = Configuration()
+        configuration.enableRule("import-direction", enabled: true)
+        configuration.setRuleParameter(
+            "import-direction",
+            "forbiddenImportPatterns",
+            value: ["Module*"]
+        )
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+            configuration: configuration
         )
 
         // Measure performance
@@ -350,6 +358,6 @@ final class ArchitectureAnalysisTests: XCTestCase {
         XCTAssertNotNil(violations, "Should complete architecture analysis")
 
         // Should analyze all imports
-        XCTAssertGreaterThan(violations.count, 0, "Should analyze multiple imports")
+        XCTAssertEqual(violations.count, 50, "Should enforce the anchored module glob for every generated import")
     }
 }

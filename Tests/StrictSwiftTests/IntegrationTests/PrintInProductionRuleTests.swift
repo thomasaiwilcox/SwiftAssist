@@ -26,7 +26,7 @@ final class PrintInProductionRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "print_in_production")
+        XCTAssertEqual(firstViolation.ruleId, "print-in-production")
         XCTAssertEqual(firstViolation.category, .safety)
         XCTAssertEqual(firstViolation.severity, .warning)
         XCTAssertTrue(firstViolation.message.contains("print()"))
@@ -102,7 +102,7 @@ final class PrintInProductionRuleTests: XCTestCase {
 
         // All violations should be print violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "print_in_production")
+            XCTAssertEqual(violation.ruleId, "print-in-production")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .warning)
             XCTAssertTrue(violation.message.contains("print()"))
@@ -169,7 +169,7 @@ final class PrintInProductionRuleTests: XCTestCase {
 
         // All violations should have correct properties
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "print_in_production")
+            XCTAssertEqual(violation.ruleId, "print-in-production")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .warning)
         }

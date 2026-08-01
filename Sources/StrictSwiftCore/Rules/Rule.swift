@@ -21,6 +21,9 @@ public protocol Rule: Sendable {
     /// Whether this rule is enabled by default
     var enabledByDefault: Bool { get }
 
+    /// Immutable v2 metadata used for gating, capability checks, and documentation.
+    var descriptor: RuleDescriptor { get }
+
     /// Analyze a source file for violations
     func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation]
 
@@ -32,6 +35,7 @@ public protocol Rule: Sendable {
 public extension Rule {
     var defaultSeverity: DiagnosticSeverity { .warning }
     var enabledByDefault: Bool { true }
+    var descriptor: RuleDescriptor { RuleCatalog.descriptor(for: self) }
 
     func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
         // By default, analyze all .swift files
@@ -49,6 +53,10 @@ public final class AnalysisContext: @unchecked Sendable {
     public let projectRoot: URL
     /// All source files being analyzed
     private var _sourceFiles: [URL: SourceFile] = [:]
+    /// Lexicographically first source file, maintained incrementally so
+    /// project-scoped rules can elect one owner without sorting the project
+    /// once per file.
+    private var _canonicalSourceFile: SourceFile?
     private let lock = NSLock()
     
     /// Lazily-built global reference graph for cross-file analysis
@@ -61,16 +69,196 @@ public final class AnalysisContext: @unchecked Sendable {
     private var _semanticModeResolved: SemanticModeResolver.ResolvedConfiguration?
     private var _semanticModeResolver: SemanticModeResolver?
     private var _semanticYAMLConfig: SemanticModeYAMLConfig?
+    private var _semanticExecutionStatus = SemanticExecutionStatus(
+        requestedMode: .off,
+        effectiveMode: .off,
+        configurationSource: "Default"
+    )
     private let semanticLock = NSLock()
     
     /// Track reported cycles to avoid duplicate violations across files
     /// Key is a set of type names (order-independent) representing the cycle
     private var _reportedCycles: Set<Set<String>> = []
     private let cycleLock = NSLock()
+    
+    /// Annotation scope tracker for custom annotations
+    /// Lazily built when first accessed
+    private var _annotationTracker: AnnotationScopeTracker?
+    private let annotationLock = NSLock()
+
+    /// Capabilities available to this analysis run.
+    private var _capabilities: Set<AnalysisCapability> = [.syntax, .projectGraph]
+    /// Rules that deliberately abstained because their evidence requirements were unavailable.
+    private var _skippedRules: [String: SkippedRule] = [:]
+    private var _compilerEvidence: CompilerEvidenceStore?
+    private var _projectEvidence: ProjectEvidenceStore?
+    private let capabilityLock = NSLock()
+    /// Shared parse-once recomposition plan for the two cohesion rules. The
+    /// complete computation is serialized so concurrently scheduled
+    /// project-scoped rules cannot duplicate the inventory pass.
+    private var _recompositionPlan: RecompositionPlan?
+    private var _recompositionPlanningFailed = false
+    private let recompositionLock = NSLock()
 
     public init(configuration: Configuration, projectRoot: URL) {
         self.configuration = configuration
         self.projectRoot = projectRoot
+    }
+
+    /// Analysis capabilities currently available to rules.
+    public var capabilities: Set<AnalysisCapability> {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        return _capabilities
+    }
+
+    /// Add capabilities after semantic or index initialization succeeds.
+    public func addCapabilities(_ capabilities: Set<AnalysisCapability>) {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        // External evidence capabilities are admitted only by validated full
+        // coverage. Public callers cannot manufacture them by toggling a flag.
+        _capabilities.formUnion(capabilities.subtracting([.compiler, .projectEvidence]))
+    }
+
+    /// Remove capabilities when a runtime service degrades after preflight.
+    public func removeCapabilities(_ capabilities: Set<AnalysisCapability>) {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        _capabilities.subtract(capabilities)
+    }
+
+    /// Install source-hash-validated compiler evidence for this run.
+    public func setCompilerEvidence(_ evidence: CompilerEvidenceStore) {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        _compilerEvidence = evidence
+    }
+
+    /// Install source/input-hash-validated Apple project evidence for this run.
+    public func setProjectEvidence(_ evidence: ProjectEvidenceStore) {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        _projectEvidence = evidence
+    }
+
+    /// Promote the run-level compiler capability only when the installed
+    /// evidence fully covers every required rule and source.
+    @discardableResult
+    public func promoteCompilerCapabilityIfFullyCovered(
+        ruleIds: Set<String>,
+        sourceFiles: [SourceFile]
+    ) -> Bool {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        guard !ruleIds.isEmpty,
+              _compilerEvidence?.fullyCovers(ruleIds: ruleIds, sourceFiles: sourceFiles) == true else {
+            return false
+        }
+        _capabilities.insert(.compiler)
+        return true
+    }
+
+    /// Promote project evidence only when every enabled project-evidence rule
+    /// covers every applicable source and all target inputs validated.
+    @discardableResult
+    public func promoteProjectEvidenceCapabilityIfFullyCovered(
+        ruleSources: [String: [SourceFile]]
+    ) -> Bool {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        guard _projectEvidence?.fullyCovers(ruleSources: ruleSources) == true else {
+            return false
+        }
+        _capabilities.insert(.projectEvidence)
+        return true
+    }
+
+    /// Exact per-rule variant used when conditional configuration limits a
+    /// compiler rule to a subset of the analyzed sources.
+    @discardableResult
+    public func promoteCompilerCapabilityIfFullyCovered(
+        ruleSources: [String: [SourceFile]]
+    ) -> Bool {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        guard _compilerEvidence?.fullyCovers(ruleSources: ruleSources) == true else {
+            return false
+        }
+        _capabilities.insert(.compiler)
+        return true
+    }
+
+    /// Missing capabilities for one rule and source. Compiler evidence is
+    /// evaluated per rule/source so partial manifests cannot promote unrelated
+    /// compiler rules.
+    public func missingCapabilities(
+        for descriptor: RuleDescriptor,
+        sourceFile: SourceFile
+    ) -> Set<AnalysisCapability> {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        var missing = descriptor.requiredCapabilities.subtracting(_capabilities)
+        if missing.contains(.compiler),
+           _compilerEvidence?.covers(ruleId: descriptor.id, sourceFile: sourceFile) == true {
+            missing.remove(.compiler)
+        }
+        if missing.contains(.projectEvidence),
+           _projectEvidence?.covers(ruleId: descriptor.id, sourceFile: sourceFile) == true {
+            missing.remove(.projectEvidence)
+        }
+        return missing
+    }
+
+    /// Findings supplied by the validated compiler evidence store. Compiler
+    /// rules never execute lexical implementations through RuleEngine.
+    public func compilerViolations(
+        for descriptor: RuleDescriptor,
+        sourceFile: SourceFile,
+        severity: DiagnosticSeverity
+    ) -> [Violation] {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        return _compilerEvidence?.violations(
+            ruleId: descriptor.id,
+            sourceFile: sourceFile,
+            category: descriptor.category,
+            severity: severity
+        ) ?? []
+    }
+
+    /// Findings supplied by a validated Apple project evidence store.
+    public func projectEvidenceViolations(
+        for descriptor: RuleDescriptor,
+        sourceFile: SourceFile,
+        severity: DiagnosticSeverity
+    ) -> [Violation] {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        return _projectEvidence?.violations(
+            ruleId: descriptor.id,
+            sourceFile: sourceFile,
+            category: descriptor.category,
+            severity: severity,
+            parameters: configuration.configuration(
+                for: descriptor.id,
+                file: sourceFile.url.path
+            ).parameters
+        ) ?? []
+    }
+
+    /// Record one capability-driven abstention. Duplicate per-file skips collapse by rule ID.
+    public func recordSkippedRule(_ skippedRule: SkippedRule) {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        _skippedRules[skippedRule.ruleId] = skippedRule
+    }
+
+    /// Deterministically ordered capability-driven abstentions for this run.
+    public var skippedRules: [SkippedRule] {
+        capabilityLock.lock()
+        defer { capabilityLock.unlock() }
+        return _skippedRules.values.sorted { $0.ruleId < $1.ruleId }
     }
 
     /// Backwards-compatible initializer used by legacy tests/utilities that still pass source files & workspace.
@@ -91,13 +279,65 @@ public final class AnalysisContext: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         _sourceFiles[sourceFile.url] = sourceFile
+        if let canonicalSourceFile = _canonicalSourceFile {
+            if sourceFile.url == canonicalSourceFile.url ||
+                sourceFile.url.path < canonicalSourceFile.url.path {
+                _canonicalSourceFile = sourceFile
+            }
+        } else {
+            _canonicalSourceFile = sourceFile
+        }
+    }
+
+    /// Stable owner used by rules that analyze a whole-project construct once.
+    public var canonicalSourceFile: SourceFile? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _canonicalSourceFile
     }
 
     /// Get all source files
     public var allSourceFiles: [SourceFile] {
         lock.lock()
         defer { lock.unlock() }
-        return Array(_sourceFiles.values)
+        return _sourceFiles.values.sorted { $0.url.path < $1.url.path }
+    }
+
+    /// Returns the shared read-only cohesion plan for this analysis run.
+    public func recompositionPlan() -> RecompositionPlan? {
+        recompositionLock.lock()
+        defer { recompositionLock.unlock() }
+        if let plan = _recompositionPlan { return plan }
+        if _recompositionPlanningFailed { return nil }
+        do {
+            let sources = allSourceFiles
+            capabilityLock.lock()
+            let evidenceTargets = Dictionary(uniqueKeysWithValues: sources.compactMap {
+                sourceFile -> (String, String)? in
+                guard let target = _projectEvidence?.recompositionTargetName(
+                    for: sourceFile
+                ) else {
+                    return nil
+                }
+                let root = projectRoot.standardizedFileURL.path
+                let path = sourceFile.url.standardizedFileURL.path
+                let relative = path.hasPrefix(root + "/")
+                    ? String(path.dropFirst(root.count + 1))
+                    : path
+                return (relative, target)
+            })
+            capabilityLock.unlock()
+            let plan = try RecompositionPlanner(
+                projectRoot: projectRoot,
+                configuration: configuration,
+                projectEvidenceTargets: evidenceTargets
+            ).makePlan(sourceFiles: sources)
+            _recompositionPlan = plan
+            return plan
+        } catch {
+            _recompositionPlanningFailed = true
+            return nil
+        }
     }
     
     /// Get or build the global reference graph for cross-file analysis
@@ -116,6 +356,23 @@ public final class AnalysisContext: @unchecked Sendable {
         graph.build(from: files)
         _globalGraph = graph
         return graph
+    }
+    
+    /// Get or build the annotation scope tracker
+    /// The tracker is lazily built on first access and cached for reuse
+    public func annotationTracker() -> AnnotationScopeTracker {
+        annotationLock.lock()
+        defer { annotationLock.unlock() }
+        
+        if let existing = _annotationTracker {
+            return existing
+        }
+        
+        // Build the tracker from all source files
+        let files = allSourceFiles
+        let tracker = AnnotationScopeTracker.analyze(files)
+        _annotationTracker = tracker
+        return tracker
     }
     
     // MARK: - Cycle Tracking
@@ -141,7 +398,8 @@ public final class AnalysisContext: @unchecked Sendable {
         _ resolver: SemanticTypeResolver,
         config: SemanticModeResolver.ResolvedConfiguration,
         modeResolver: SemanticModeResolver? = nil,
-        yamlConfig: SemanticModeYAMLConfig? = nil
+        yamlConfig: SemanticModeYAMLConfig? = nil,
+        executionStatus: SemanticExecutionStatus? = nil
     ) {
         semanticLock.lock()
         defer { semanticLock.unlock() }
@@ -149,6 +407,31 @@ public final class AnalysisContext: @unchecked Sendable {
         _semanticModeResolved = config
         _semanticModeResolver = modeResolver
         _semanticYAMLConfig = yamlConfig
+        _semanticExecutionStatus = executionStatus ?? SemanticExecutionStatus(
+            requestedMode: config.requestedMode,
+            effectiveMode: config.effectiveMode,
+            configurationSource: config.modeSource.rawValue,
+            degradationReason: config.degradation?.reason
+        )
+
+        if config.hasSemantic {
+            addCapabilities([.semantic])
+        }
+        if config.effectiveMode == .full {
+            addCapabilities([.index])
+        }
+    }
+
+    public var semanticExecutionStatus: SemanticExecutionStatus {
+        semanticLock.lock()
+        defer { semanticLock.unlock() }
+        return _semanticExecutionStatus
+    }
+
+    public func updateSemanticExecutionStatus(_ status: SemanticExecutionStatus) {
+        semanticLock.lock()
+        defer { semanticLock.unlock() }
+        _semanticExecutionStatus = status
     }
     
     /// Get the semantic type resolver if available
@@ -242,11 +525,39 @@ public final class AnalysisContext: @unchecked Sendable {
 
     /// Check if a path is included in the analysis
     public func isIncluded(_ path: String) -> Bool {
+        let absolutePath = URL(fileURLWithPath: path).standardizedFileURL.path
+        let rootPath = projectRoot.standardizedFileURL.path
+        let relativePath: String
+        if absolutePath == rootPath {
+            relativePath = ""
+        } else if absolutePath.hasPrefix(rootPath + "/") {
+            relativePath = String(absolutePath.dropFirst(rootPath.count + 1))
+        } else {
+            relativePath = absolutePath
+        }
+
+        func matches(_ pattern: String) -> Bool {
+            func matchesCandidate(_ candidate: String) -> Bool {
+                // Profile and configuration scopes use a trailing slash to
+                // name a directory subtree (for example `Sources/`). Keep
+                // glob matching exact for all other patterns.
+                if pattern.hasSuffix("/") {
+                    let directory = String(pattern.dropLast())
+                    return candidate == directory || candidate.hasPrefix(pattern)
+                }
+                return ConfiguredDependencyPolicy.matches(
+                    pattern: pattern,
+                    candidate: candidate
+                )
+            }
+
+            return matchesCandidate(relativePath) ||
+                (pattern.hasPrefix("/") && matchesCandidate(absolutePath))
+        }
+
         // Apply include patterns
         if !configuration.include.isEmpty {
-            let included = configuration.include.contains { pattern in
-                path.matchesGlob(pattern)
-            }
+            let included = configuration.include.contains(where: matches)
             if !included {
                 return false
             }
@@ -254,30 +565,11 @@ public final class AnalysisContext: @unchecked Sendable {
 
         // Apply exclude patterns
         for pattern in configuration.exclude {
-            if path.matchesGlob(pattern) {
+            if matches(pattern) {
                 return false
             }
         }
 
         return true
-    }
-}
-
-/// Helper for glob matching
-private extension String {
-    func matchesGlob(_ pattern: String) -> Bool {
-        // Simple glob matching - in a real implementation, we'd use a more sophisticated library
-        // For now, support * and ** wildcards
-        let regexPattern = pattern
-            .replacingOccurrences(of: ".", with: "\\.")
-            .replacingOccurrences(of: "*", with: ".*")
-            .replacingOccurrences(of: "?", with: ".")
-
-        guard let regex = try? NSRegularExpression(pattern: regexPattern) else {
-            return false
-        }
-
-        let range = NSRange(location: 0, length: self.utf16.count)
-        return regex.firstMatch(in: self, options: [], range: range) != nil
     }
 }

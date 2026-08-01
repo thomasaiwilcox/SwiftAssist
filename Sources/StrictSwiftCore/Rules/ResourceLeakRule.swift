@@ -3,7 +3,7 @@ import SwiftSyntax
 /// Rule that enforces safe resource management using defer blocks
 /// SAFETY: @unchecked Sendable is safe because the rule is stateless.
 public final class ResourceLeakRule: Rule, @unchecked Sendable {
-    public var id: String { "resource_leak" }
+    public var id: String { "resource-leak" }
     public var name: String { "Resource Leak Prevention" }
     public var description: String { "Enforces the use of defer blocks for resource cleanup to prevent leaks" }
     public var category: RuleCategory { .safety }
@@ -77,12 +77,12 @@ private final class ResourceLeakVisitor: SyntaxVisitor {
             
             // 2. Check if it's a tracked resource and get its cleanup method
             let resourceInfo = getTrackedResourceInfo(initExpr, typeAnnotation: binding.typeAnnotation)
-            guard let (resourceType, cleanupMethod) = resourceInfo else { continue }
+            guard let (_, cleanupMethod) = resourceInfo else { continue }
             
             // 3. Check if there is a defer block *after* this declaration that closes it
             if !hasCleanupInDefer(varName: varName, statements: statements, startIndex: index + 1) {
                 var builder = ViolationBuilder(
-                    ruleId: "resource_leak",
+                    ruleId: "resource-leak",
                     category: .safety,
                     location: sourceFile.location(of: varDecl)
                 )

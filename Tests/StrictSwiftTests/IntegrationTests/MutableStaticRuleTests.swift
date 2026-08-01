@@ -26,7 +26,7 @@ final class MutableStaticRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "mutable_static")
+        XCTAssertEqual(firstViolation.ruleId, "mutable-static")
         XCTAssertEqual(firstViolation.category, .safety)
         XCTAssertEqual(firstViolation.severity, .warning)
         XCTAssertTrue(firstViolation.message.contains("Mutable static"))
@@ -97,7 +97,7 @@ final class MutableStaticRuleTests: XCTestCase {
 
         // All violations should be mutable static violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "mutable_static")
+            XCTAssertEqual(violation.ruleId, "mutable-static")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .warning)
             XCTAssertTrue(violation.message.contains("Mutable static"))
@@ -196,7 +196,7 @@ final class MutableStaticRuleTests: XCTestCase {
 
         // All violations should have correct properties
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "mutable_static")
+            XCTAssertEqual(violation.ruleId, "mutable-static")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .warning)
         }

@@ -10,7 +10,8 @@ final class SARIFReporterTests: XCTestCase {
         line: Int = 1,
         column: Int = 1,
         severity: DiagnosticSeverity = .warning,
-        message: String = "Test violation"
+        message: String = "Test violation",
+        evidence: EvidenceTier = .advisory
     ) -> Violation {
         return Violation(
             ruleId: ruleId,
@@ -21,14 +22,15 @@ final class SARIFReporterTests: XCTestCase {
                 file: URL(fileURLWithPath: "/test/file.swift"),
                 line: line,
                 column: column
-            )
+            ),
+            evidence: evidence
         )
     }
     
     // MARK: - Basic Output Tests
     
     func testSARIFReporterOutputsValidJSON() throws {
-        let violations = [createTestViolation(ruleId: "force_unwrap", line: 10)]
+        let violations = [createTestViolation(ruleId: "force-unwrap", line: 10)]
         let reporter = SARIFReporter()
         
         let output = try reporter.generateReport(violations)
@@ -70,8 +72,13 @@ final class SARIFReporterTests: XCTestCase {
     
     func testSARIFReporterMapsViolationsToResults() throws {
         let violations = [
-            createTestViolation(ruleId: "force_unwrap", line: 10, severity: .error),
-            createTestViolation(ruleId: "data_race", line: 20, severity: .warning)
+            createTestViolation(
+                ruleId: "force-unwrap",
+                line: 10,
+                severity: .error,
+                evidence: .deterministic
+            ),
+            createTestViolation(ruleId: "data-race", line: 20, severity: .warning)
         ]
         let reporter = SARIFReporter()
         
@@ -86,7 +93,7 @@ final class SARIFReporterTests: XCTestCase {
         
         // Check first result
         let firstResult = results?.first
-        XCTAssertEqual(firstResult?["ruleId"] as? String, "force_unwrap")
+        XCTAssertEqual(firstResult?["ruleId"] as? String, "force-unwrap")
         XCTAssertEqual(firstResult?["level"] as? String, "error")
     }
     
@@ -110,7 +117,8 @@ final class SARIFReporterTests: XCTestCase {
     
     func testSARIFReporterMapsSeverities() throws {
         let violations = [
-            createTestViolation(ruleId: "e", severity: .error),
+            createTestViolation(ruleId: "e", severity: .error, evidence: .deterministic),
+            createTestViolation(ruleId: "advisory-e", severity: .error),
             createTestViolation(ruleId: "w", severity: .warning),
             createTestViolation(ruleId: "i", severity: .info),
             createTestViolation(ruleId: "h", severity: .hint)
@@ -124,8 +132,17 @@ final class SARIFReporterTests: XCTestCase {
         let runs = json?["runs"] as? [[String: Any]]
         let results = runs?.first?["results"] as? [[String: Any]]
         
-        let levels = results?.compactMap { $0["level"] as? String }
-        XCTAssertEqual(levels, ["error", "warning", "note", "note"])
+        let levelPairs: [(String, String)] = (results ?? []).compactMap { result in
+            guard let rule = result["ruleId"] as? String,
+                  let level = result["level"] as? String else { return nil }
+            return (rule, level)
+        }
+        let levelsByRule = Dictionary(uniqueKeysWithValues: levelPairs)
+        XCTAssertEqual(levelsByRule["e"], "error")
+        XCTAssertEqual(levelsByRule["advisory-e"], "warning")
+        XCTAssertEqual(levelsByRule["w"], "warning")
+        XCTAssertEqual(levelsByRule["i"], "note")
+        XCTAssertEqual(levelsByRule["h"], "note")
     }
     
     func testSARIFReporterIncludesFingerprints() throws {
@@ -146,8 +163,8 @@ final class SARIFReporterTests: XCTestCase {
     
     func testSARIFReporterIncludesRules() throws {
         let violations = [
-            createTestViolation(ruleId: "force_unwrap"),
-            createTestViolation(ruleId: "data_race")
+            createTestViolation(ruleId: "force-unwrap"),
+            createTestViolation(ruleId: "data-race")
         ]
         let reporter = SARIFReporter(includeRules: true)
         
@@ -163,7 +180,7 @@ final class SARIFReporterTests: XCTestCase {
         XCTAssertEqual(rules?.count, 2)
         
         let ruleIds = rules?.compactMap { $0["id"] as? String }.sorted()
-        XCTAssertEqual(ruleIds, ["data_race", "force_unwrap"])
+        XCTAssertEqual(ruleIds, ["data-race", "force-unwrap"])
     }
     
     func testSARIFReporterEmptyViolations() throws {
@@ -177,5 +194,9 @@ final class SARIFReporterTests: XCTestCase {
         let results = runs?.first?["results"] as? [[String: Any]]
         
         XCTAssertEqual(results?.count, 0)
+
+        let invocations = runs?.first?["invocations"] as? [[String: Any]]
+        let properties = invocations?.first?["properties"] as? [String: Any]
+        XCTAssertEqual(properties?["strictSwiftSchemaVersion"] as? Int, 2)
     }
 }

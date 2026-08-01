@@ -1,4 +1,5 @@
 import Foundation
+import SwiftSyntax
 
 // MARK: - Conditional Conformance Types
 
@@ -58,6 +59,12 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     /// File-based index for incremental updates: file URL → [SymbolID]
     private var symbolsByFile: [URL: Set<SymbolID>] = [:]
+
+    /// Direct containment index: parent symbol → child symbols.
+    ///
+    /// Whole-project rules frequently need a type's direct members. Keeping
+    /// this index avoids rescanning every symbol for every visited type.
+    private var childrenByParent: [SymbolID: Set<SymbolID>] = [:]
     
     // MARK: - Reference Edges
     
@@ -69,6 +76,15 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     /// File-based reference tracking for incremental updates
     private var referencesByFile: [URL: [SymbolReference]] = [:]
+
+    /// Resolved reference occurrences, independent of whether their enclosing
+    /// syntax scope could be represented as a graph source node. This global
+    /// set intentionally keeps only positive evidence: an incremental removal
+    /// can retain a stale "referenced" bit until the next full graph rebuild,
+    /// which may hide advice but cannot manufacture a false unused candidate.
+    /// Avoiding per-file target sets is important because conservative name
+    /// resolution can otherwise duplicate millions of SymbolIDs.
+    private var staticallyReferencedSymbols: Set<SymbolID> = []
     
     // MARK: - Protocol Conformance
     
@@ -127,6 +143,18 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         defer { lock.unlock() }
         return Array(symbolsByID.values)
     }
+
+    /// Whether any analyzed syntax occurrence resolved to this symbol.
+    ///
+    /// This is deliberately separate from incoming graph edges. An occurrence
+    /// inside a local function or closure may not have a registered source
+    /// symbol, but it still disproves the narrow claim that a declaration has
+    /// no static references.
+    public func hasStaticReference(to symbolID: SymbolID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return staticallyReferencedSymbols.contains(symbolID)
+    }
     
     public init() {}
     
@@ -148,6 +176,11 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         
         // File index
         symbolsByFile[symbol.location.file, default: []].insert(symbol.id)
+
+        // Direct containment index
+        if let parentID = symbol.parentID {
+            childrenByParent[parentID, default: []].insert(symbol.id)
+        }
     }
     
     /// Look up a symbol by its ID
@@ -182,6 +215,14 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         return symbolsByID.values.filter { symbol in
             scope.isEmpty || symbol.qualifiedName.hasPrefix(prefix) || symbol.qualifiedName == scope
         }
+    }
+
+    /// Get the direct children of a symbol in O(number-of-children).
+    public func directChildren(of parentID: SymbolID) -> [Symbol] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let childIDs = childrenByParent[parentID] else { return [] }
+        return childIDs.compactMap { symbolsByID[$0] }
     }
     
     /// Get all symbols from a specific file
@@ -268,9 +309,8 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     public func getProtocolRequirements(_ protocolID: SymbolID) -> [Symbol] {
         lock.lock()
         defer { lock.unlock() }
-        
-        // Find all symbols whose parent is this protocol
-        return symbolsByID.values.filter { $0.parentID == protocolID }
+        guard let childIDs = childrenByParent[protocolID] else { return [] }
+        return childIDs.compactMap { symbolsByID[$0] }
     }
     
     /// Check if a type conforms to Sendable (directly or via inheritance)
@@ -479,20 +519,20 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     /// Check if symbol's scope is compatible with reference scope
     private func isScopeCompatible(referenceScope: String, symbolQualifiedName: String) -> Bool {
-        // Symbol is in same scope if its qualified name starts with the scope
-        // Or if it's at a parent scope level
-        let scopeParts = referenceScope.split(separator: ".")
-        
-        // Check if symbol could be accessed from reference scope
-        // (same scope, parent scope, or sibling type's scope)
-        for i in 0...scopeParts.count {
-            let checkScope = scopeParts.prefix(i).joined(separator: ".")
-            if symbolQualifiedName.hasPrefix(checkScope) {
-                return true
-            }
+        // A top-level declaration is visible from every lexical scope.
+        guard let separator = symbolQualifiedName.lastIndex(of: ".") else {
+            return true
         }
-        
-        return false
+
+        // An unqualified reference can resolve to a declaration in the same
+        // lexical scope or any containing scope. The former implementation
+        // started its prefix loop at the empty string, so every candidate
+        // matched while repeatedly splitting/joining Unicode strings.
+        let declarationScope = symbolQualifiedName[..<separator]
+        guard !declarationScope.isEmpty else { return true }
+        let scopePrefix = String(declarationScope)
+        return referenceScope == scopePrefix ||
+            referenceScope.hasPrefix(scopePrefix + ".")
     }
     
     /// Filter candidates by module imports
@@ -515,9 +555,25 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
                 registerSymbol(symbol)
             }
         }
-        
+
+        // Collect syntax references once. Protocol conformance discovery and
+        // edge resolution consume the same data; walking every large syntax
+        // tree twice materially slows project-graph advisory rules.
+        var collectedReferences: [URL: [SymbolReference]] = [:]
+        collectedReferences.reserveCapacity(files.count)
+        for file in files {
+            let collector = ReferenceCollector(
+                fileURL: file.url,
+                tree: file.tree,
+                moduleName: file.moduleName,
+                converter: file.cachedLocationConverter
+            )
+            collector.walk(file.tree)
+            collectedReferences[file.url] = collector.references
+        }
+
         // Pass 2: Build protocol conformance mappings
-        buildProtocolConformances(from: files)
+        buildProtocolConformances(from: files, referencesByFile: collectedReferences)
         
         // Pass 3: Build associated type bindings
         buildAssociatedTypeBindings(from: files)
@@ -527,21 +583,23 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         
         // Pass 5: Collect references and resolve edges
         for file in files {
-            collectAndResolveReferences(from: file)
+            collectAndResolveReferences(
+                from: file,
+                references: collectedReferences[file.url] ?? []
+            )
         }
     }
     
     /// Build protocol conformance mappings from conformance references
-    private func buildProtocolConformances(from files: [SourceFile]) {
+    private func buildProtocolConformances(
+        from files: [SourceFile],
+        referencesByFile: [URL: [SymbolReference]]
+    ) {
         lock.lock()
         defer { lock.unlock() }
         
         for file in files {
-            // Run reference collector to find conformance references
-            let collector = ReferenceCollector(fileURL: file.url, tree: file.tree, moduleName: file.moduleName)
-            collector.walk(file.tree)
-            
-            for ref in collector.references where ref.kind == .conformance {
+            for ref in referencesByFile[file.url] ?? [] where ref.kind == .conformance {
                 // Find the conforming type (scope context)
                 let conformingTypes = symbolsByQualifiedName[ref.scopeContext] ?? 
                                      symbolsByName[ref.scopeContext.split(separator: ".").last.map(String.init) ?? ref.scopeContext] ?? []
@@ -560,12 +618,12 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
                         implementsProtocol[typeID, default: []].insert(protocolID)
                         
                         // Link protocol requirements to implementing methods
-                        let requirements = symbolsByID.values.filter { $0.parentID == protocolID }
+                        let requirements = (childrenByParent[protocolID] ?? []).compactMap { symbolsByID[$0] }
                         for requirement in requirements {
                             // Find matching method in conforming type
-                            let implementingMethods = symbolsByID.values.filter { symbol in
-                                symbol.parentID == typeID && symbol.name == requirement.name
-                            }
+                            let implementingMethods = (childrenByParent[typeID] ?? [])
+                                .compactMap { symbolsByID[$0] }
+                                .filter { $0.name == requirement.name }
                             for impl in implementingMethods {
                                 protocolImplementations[requirement.id, default: []].insert(impl.id)
                             }
@@ -591,9 +649,9 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
                 
                 // Check if any conformed protocol has an associated type with this name
                 for protocolID in conformedProtocols {
-                    let protocolRequirements = symbolsByID.values.filter { 
-                        $0.parentID == protocolID && $0.kind == .associatedType 
-                    }
+                    let protocolRequirements = (childrenByParent[protocolID] ?? [])
+                        .compactMap { symbolsByID[$0] }
+                        .filter { $0.kind == .associatedType }
                     
                     for req in protocolRequirements where req.name == symbol.name {
                         // This typealias binds the associated type
@@ -608,26 +666,70 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     /// Build conditional conformance mappings from extension where clauses
     private func buildConditionalConformances(from files: [SourceFile]) {
-        // This requires parsing GenericWhereClauseSyntax from extensions
-        // We'll need to enhance SymbolCollector or create a separate visitor
-        // For now, this is a placeholder for the structure
-        
-        // TODO: Implement where clause parsing in SymbolCollector
-        // and pass the information through Symbol or a separate structure
+        var parsedConformances: [ParsedConditionalConformance] = []
+        for file in files {
+            let collector = ConditionalConformanceCollector(sourceFile: file)
+            collector.walk(file.tree)
+            parsedConformances.append(contentsOf: collector.conformances)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        for parsed in parsedConformances {
+            let qualifiedMatches = symbolsByQualifiedName[parsed.extendedTypeName] ?? []
+            let simpleMatches = symbolsByName[parsed.simpleExtendedTypeName] ?? []
+            let nominalMatches = (qualifiedMatches.isEmpty ? simpleMatches : qualifiedMatches)
+                .filter { identifier in
+                    guard let symbol = symbolsByID[identifier] else { return false }
+                    return [.actor, .class, .enum, .struct].contains(symbol.kind)
+                }
+            let sameModuleMatches = nominalMatches.filter {
+                $0.moduleName == parsed.moduleName
+            }
+            let resolvedMatches = sameModuleMatches.isEmpty ? nominalMatches : sameModuleMatches
+
+            // A syntax-only graph must not attach conformance facts to every same-named type.
+            guard resolvedMatches.count == 1, let typeID = resolvedMatches.first else { continue }
+            conditionalConformances[typeID, default: []].append(
+                ConditionalConformance(
+                    conformingTypeID: typeID,
+                    protocolName: parsed.protocolName,
+                    requirements: parsed.requirements,
+                    location: parsed.location
+                )
+            )
+        }
     }
     
     /// Collect references from a file and resolve them to edges
-    private func collectAndResolveReferences(from file: SourceFile) {
-        let collector = ReferenceCollector(fileURL: file.url, tree: file.tree, moduleName: file.moduleName)
-        collector.walk(file.tree)
-        
+    private func collectAndResolveReferences(
+        from file: SourceFile,
+        references precollectedReferences: [SymbolReference]? = nil
+    ) {
+        let references: [SymbolReference]
+        if let precollectedReferences {
+            references = precollectedReferences
+        } else {
+            let collector = ReferenceCollector(
+                fileURL: file.url,
+                tree: file.tree,
+                moduleName: file.moduleName,
+                converter: file.cachedLocationConverter
+            )
+            collector.walk(file.tree)
+            references = collector.references
+        }
+
         lock.lock()
         // Store references for incremental updates
-        referencesByFile[file.url] = collector.references
+        referencesByFile[file.url] = references
         lock.unlock()
         
+        var resolvedTargets = Set<SymbolID>()
+
         // Find the scope context symbol for each reference
-        for ref in collector.references {
+        for ref in references {
             let resolved = resolveReference(ref, fromFile: file)
             
             if resolved.isEmpty {
@@ -635,6 +737,8 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
                 _unresolvedReferences.append(ref)
                 lock.unlock()
             } else {
+                resolvedTargets.formUnion(resolved)
+
                 // Find the source symbol (the one containing this reference)
                 let sourceSymbols = findContainingSymbol(for: ref, in: file)
                 
@@ -645,6 +749,10 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
                 }
             }
         }
+
+        lock.lock()
+        staticallyReferencedSymbols.formUnion(resolvedTargets)
+        lock.unlock()
     }
     
     /// Find the symbol that contains a reference (based on scope context)
@@ -678,13 +786,23 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     public func removeFile(_ url: URL) {
         lock.lock()
         defer { lock.unlock() }
-        
+
         // Get symbols in this file
         guard let symbolIDs = symbolsByFile[url] else { return }
         
         // Remove symbols from all indexes
         for symbolID in symbolIDs {
             if let symbol = symbolsByID[symbolID] {
+                if let parentID = symbol.parentID {
+                    childrenByParent[parentID]?.remove(symbolID)
+                    if childrenByParent[parentID]?.isEmpty == true {
+                        childrenByParent.removeValue(forKey: parentID)
+                    }
+                }
+
+                // A removed parent cannot retain a stale containment bucket.
+                childrenByParent.removeValue(forKey: symbolID)
+
                 // Remove from name index
                 symbolsByName[symbol.name]?.removeAll { $0 == symbolID }
                 if symbolsByName[symbol.name]?.isEmpty == true {
@@ -743,9 +861,11 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         symbolsByName.removeAll()
         symbolsByQualifiedName.removeAll()
         symbolsByFile.removeAll()
+        childrenByParent.removeAll()
         references.removeAll()
         referencedBy.removeAll()
         referencesByFile.removeAll()
+        staticallyReferencedSymbols.removeAll()
         protocolImplementations.removeAll()
         implementsProtocol.removeAll()
         associatedTypeBindings.removeAll()
@@ -958,5 +1078,84 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         case .unknown:
             return true // Accept any
         }
+    }
+}
+
+private struct ParsedConditionalConformance {
+    let extendedTypeName: String
+    let simpleExtendedTypeName: String
+    let moduleName: String
+    let protocolName: String
+    let requirements: [WhereRequirement]
+    let location: Location
+}
+
+private final class ConditionalConformanceCollector: SyntaxVisitor {
+    private let sourceFile: SourceFile
+    private(set) var conformances: [ParsedConditionalConformance] = []
+
+    init(sourceFile: SourceFile) {
+        self.sourceFile = sourceFile
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard let inheritanceClause = node.inheritanceClause,
+              let whereClause = node.genericWhereClause,
+              let requirements = parseRequirements(whereClause) else {
+            return .visitChildren
+        }
+
+        let extendedTypeName = node.extendedType.trimmedDescription
+        let simpleExtendedTypeName = simpleTypeName(node.extendedType)
+        let location = sourceFile.location(of: node)
+        for inheritedType in inheritanceClause.inheritedTypes {
+            conformances.append(
+                ParsedConditionalConformance(
+                    extendedTypeName: extendedTypeName,
+                    simpleExtendedTypeName: simpleExtendedTypeName,
+                    moduleName: sourceFile.moduleName,
+                    protocolName: simpleTypeName(inheritedType.type),
+                    requirements: requirements,
+                    location: location
+                )
+            )
+        }
+        return .visitChildren
+    }
+
+    private func parseRequirements(_ clause: GenericWhereClauseSyntax) -> [WhereRequirement]? {
+        var requirements: [WhereRequirement] = []
+        for requirement in clause.requirements {
+            switch requirement.requirement {
+            case .conformanceRequirement(let conformance):
+                requirements.append(
+                    .conformance(
+                        typeParam: conformance.leftType.trimmedDescription,
+                        protocolName: conformance.rightType.trimmedDescription
+                    )
+                )
+            case .sameTypeRequirement(let sameType):
+                requirements.append(
+                    .sameType(
+                        typeParam: sameType.leftType.trimmedDescription,
+                        concreteType: sameType.rightType.trimmedDescription
+                    )
+                )
+            case .layoutRequirement:
+                return nil
+            }
+        }
+        return requirements.isEmpty ? nil : requirements
+    }
+
+    private func simpleTypeName(_ type: TypeSyntax) -> String {
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            return identifier.name.text
+        }
+        if let member = type.as(MemberTypeSyntax.self) {
+            return member.name.text
+        }
+        return type.trimmedDescription
     }
 }

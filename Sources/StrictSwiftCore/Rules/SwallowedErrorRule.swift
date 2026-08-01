@@ -3,7 +3,7 @@ import SwiftSyntax
 /// Rule that detects swallowed errors (empty catch blocks or catch blocks that only log)
 /// SAFETY: @unchecked Sendable is safe because the rule is stateless.
 public final class SwallowedErrorRule: Rule, @unchecked Sendable {
-    public var id: String { "swallowed_error" }
+    public var id: String { "swallowed-error" }
     public var name: String { "Swallowed Error" }
     public var description: String { "Detects empty catch blocks or catch blocks that only log errors without handling them" }
     public var category: RuleCategory { .safety }
@@ -33,8 +33,15 @@ private final class SwallowedErrorVisitor: SyntaxVisitor {
         
         // Check for empty catch block
         if statements.isEmpty {
+            // A typed/pattern catch explicitly acknowledges an expected error,
+            // and a comment can document a deliberate best-effort boundary.
+            // Neither is an unexplained silent swallow.
+            if !node.catchItems.isEmpty || hasExplanatoryComment(node) {
+                return .visitChildren
+            }
+
             var builder = ViolationBuilder(
-                ruleId: "swallowed_error",
+                ruleId: "swallowed-error",
                 category: .safety,
                 location: sourceFile.location(of: node)
             )
@@ -63,7 +70,7 @@ private final class SwallowedErrorVisitor: SyntaxVisitor {
         if areAllStatementsLogging(statements) {
              violations.append(
                 ViolationBuilder(
-                    ruleId: "swallowed_error",
+                    ruleId: "swallowed-error",
                     category: .safety,
                     location: sourceFile.location(of: node)
                 )
@@ -75,6 +82,11 @@ private final class SwallowedErrorVisitor: SyntaxVisitor {
         }
 
         return .visitChildren
+    }
+
+    private func hasExplanatoryComment(_ node: CatchClauseSyntax) -> Bool {
+        let body = node.body.description
+        return body.contains("//") || body.contains("/*")
     }
     
     private func areAllStatementsLogging(_ statements: CodeBlockItemListSyntax) -> Bool {

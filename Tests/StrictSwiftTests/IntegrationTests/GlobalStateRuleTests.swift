@@ -39,7 +39,7 @@ final class GlobalStateRuleTests: XCTestCase {
         XCTAssertGreaterThan(globalVarViolations.count, 0)
 
         for violation in globalVarViolations {
-            XCTAssertEqual(violation.ruleId, "global_state")
+            XCTAssertEqual(violation.ruleId, "global-state")
             XCTAssertEqual(violation.category, .architecture)
             XCTAssertEqual(violation.severity, .warning)
         }
@@ -82,7 +82,7 @@ final class GlobalStateRuleTests: XCTestCase {
 
         // All violations should be global state violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "global_state")
+            XCTAssertEqual(violation.ruleId, "global-state")
             XCTAssertEqual(violation.category, .architecture)
             XCTAssertEqual(violation.severity, .warning)
         }
@@ -282,7 +282,7 @@ final class GlobalStateRuleTests: XCTestCase {
 
         // All violations should be global state violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "global_state")
+            XCTAssertEqual(violation.ruleId, "global-state")
             XCTAssertEqual(violation.category, .architecture)
             XCTAssertEqual(violation.severity, .warning)
         }

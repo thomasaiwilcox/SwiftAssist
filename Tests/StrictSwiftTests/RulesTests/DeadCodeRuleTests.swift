@@ -44,6 +44,121 @@ final class DeadCodeRuleTests: XCTestCase {
         XCTAssertEqual(violations.first?.ruleId, "dead-code")
         XCTAssertEqual(violations.first?.category, .architecture)
     }
+
+    func testDoesNotFlagPrivateHelperCalledFromSwiftTestingMethod() async {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/SwiftTestingFixture.swift"),
+            source: """
+            import Testing
+
+            @Suite
+            struct FeatureTests {
+                @Test
+                func behavior() throws {
+                    _ = try source(named: "Feature.swift")
+                }
+
+                private func source(named fileName: String) throws -> String {
+                    fileName
+                }
+            }
+            """
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: Configuration()
+        )
+
+        let violations = await DeadCodeRule().analyze(sourceFile, in: context)
+
+        XCTAssertFalse(violations.contains { $0.message.contains("'source'") })
+    }
+
+    func testDoesNotFlagPrivateHelperReferencedInsideLocalFunction() async {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/LocalFunctionFixture.swift"),
+            source: """
+            struct Renderer {
+                func render() {
+                    func draw() {
+                        helper()
+                    }
+                    draw()
+                }
+
+                private func helper() {}
+            }
+            """
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: Configuration()
+        )
+
+        let violations = await DeadCodeRule().analyze(sourceFile, in: context)
+
+        XCTAssertFalse(violations.contains { $0.message.contains("'helper'") })
+    }
+
+    func testPropertyWrapperProjectionCountsAsStaticReference() async {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/ProjectedValueFixture.swift"),
+            source: """
+            @propertyWrapper
+            struct Wrapped<Value> {
+                var wrappedValue: Value
+                var projectedValue: Value { wrappedValue }
+            }
+
+            struct Screen {
+                @Wrapped private var draft = ""
+
+                func content() {
+                    consume($draft)
+                }
+            }
+
+            func consume(_ value: String) {}
+            """
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: Configuration()
+        )
+
+        let violations = await DeadCodeRule().analyze(sourceFile, in: context)
+
+        XCTAssertFalse(violations.contains { $0.message.contains("'draft'") })
+    }
+
+    func testStaticMethodCallCountsAsReferenceToPrivateType() async {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/StaticHelperFixture.swift"),
+            source: """
+            struct Feature {
+                func value() -> Int {
+                    PrivateBuilder.make()
+                }
+            }
+
+            private enum PrivateBuilder {
+                static func make() -> Int { 1 }
+            }
+            """
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: Configuration()
+        )
+
+        let violations = await DeadCodeRule().analyze(sourceFile, in: context)
+
+        XCTAssertFalse(violations.contains { $0.message.contains("'PrivateBuilder'") })
+    }
     
     // MARK: - Structured Fix Tests
     

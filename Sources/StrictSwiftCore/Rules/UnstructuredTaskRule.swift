@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects unstructured Task creation that should use structured concurrency
 public final class UnstructuredTaskRule: Rule {
-    public var id: String { "unstructured_task" }
+    public var id: String { "unstructured-task" }
     public var name: String { "Unstructured Task" }
     public var description: String { "Detects unstructured Task creation that should use structured concurrency" }
     public var category: RuleCategory { .concurrency }
@@ -80,7 +80,7 @@ private final class UnstructuredTaskVisitor: SyntaxAnyVisitor {
         let location = sourceFile.location(of: Syntax(node))
 
         let violation = ViolationBuilder(
-            ruleId: "unstructured_task",
+            ruleId: "unstructured-task",
             category: .concurrency,
             location: location
         )

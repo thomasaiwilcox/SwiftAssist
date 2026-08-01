@@ -6,6 +6,7 @@
 # Swift Package Manager
 .build/
 .build-fresh/
+.audit-build/
 .swiftpm/
 Package.resolved
 

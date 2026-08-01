@@ -6,7 +6,7 @@ final class AgentReporterTests: XCTestCase {
     // MARK: - Basic Output Tests
     
     func testAgentReporterOutputFormat() throws {
-        let violations = [createTestViolation(ruleId: "force_unwrap", line: 10)]
+        let violations = [createTestViolation(ruleId: "force-unwrap", line: 10)]
         let reporter = AgentReporter()
         
         let output = try reporter.generateReport(violations)
@@ -17,14 +17,14 @@ final class AgentReporterTests: XCTestCase {
         XCTAssertNotNil(json)
         
         // Should have required structure
-        XCTAssertEqual(json?["version"] as? Int, 1)
+        XCTAssertEqual(json?["schemaVersion"] as? Int, 5)
         XCTAssertEqual(json?["format"] as? String, "agent")
         XCTAssertNotNil(json?["summary"])
         XCTAssertNotNil(json?["violations"])
     }
     
     func testAgentReporterIncludesStableId() throws {
-        let violation = createTestViolation(ruleId: "force_unwrap", line: 42)
+        let violation = createTestViolation(ruleId: "force-unwrap", line: 42)
         let reporter = AgentReporter()
         
         let output = try reporter.generateReport([violation])
@@ -44,8 +44,8 @@ final class AgentReporterTests: XCTestCase {
     
     func testAgentReporterSummary() throws {
         let violations = [
-            createTestViolation(ruleId: "force_unwrap", line: 1, severity: .error),
-            createTestViolation(ruleId: "data_race", line: 2, severity: .warning),
+            createTestViolation(ruleId: "force-unwrap", line: 1, severity: .error),
+            createTestViolation(ruleId: "data-race", line: 2, severity: .warning),
             createTestViolation(ruleId: "unused_var", line: 3, severity: .warning),
             createTestViolation(ruleId: "style", line: 4, severity: .info)
         ]
@@ -126,7 +126,7 @@ final class AgentReporterTests: XCTestCase {
     // MARK: - Context Lines Tests
     
     func testAgentReporterNoContextByDefault() throws {
-        let violation = createTestViolation(ruleId: "force_unwrap", line: 5)
+        let violation = createTestViolation(ruleId: "force-unwrap", line: 5)
         let reporter = AgentReporter() // contextLines = 0 by default
         
         let output = try reporter.generateReport([violation])
@@ -159,7 +159,7 @@ final class AgentReporterTests: XCTestCase {
         try fileContent.write(to: testFile, atomically: true, encoding: .utf8)
         
         let violation = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap",
@@ -202,7 +202,7 @@ final class AgentReporterTests: XCTestCase {
         let firstFix = fixes?.first
         XCTAssertEqual(firstFix?["title"] as? String, "Replace with if-let")
         XCTAssertEqual(firstFix?["kind"] as? String, "insert_if_let")
-        XCTAssertEqual(firstFix?["confidence"] as? String, "suggested")
+        XCTAssertEqual(firstFix?["safety"] as? String, "review-required")
         XCTAssertEqual(firstFix?["isPreferred"] as? Bool, true)
         
         let edits = firstFix?["edits"] as? [[String: Any]]
@@ -230,7 +230,7 @@ final class AgentReporterTests: XCTestCase {
     
     func testAgentReporterViolationFields() throws {
         let violation = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .error,
             message: "Force unwrap detected",
@@ -249,7 +249,7 @@ final class AgentReporterTests: XCTestCase {
         let violations = json?["violations"] as? [[String: Any]]
         let v = violations?.first
         
-        XCTAssertEqual(v?["rule"] as? String, "force_unwrap")
+        XCTAssertEqual(v?["rule"] as? String, "force-unwrap")
         XCTAssertEqual(v?["category"] as? String, "safety")
         XCTAssertEqual(v?["severity"] as? String, "error")
         XCTAssertEqual(v?["message"] as? String, "Force unwrap detected")
@@ -284,7 +284,7 @@ final class AgentReporterTests: XCTestCase {
         let data = output.data(using: .utf8)!
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         
-        XCTAssertEqual(json?["version"] as? Int, 1)
+        XCTAssertEqual(json?["schemaVersion"] as? Int, 2)
         XCTAssertEqual(json?["format"] as? String, "agent-fix")
         XCTAssertNotNil(json?["summary"])
         XCTAssertNotNil(json?["applied"])
@@ -327,12 +327,12 @@ final class AgentReporterTests: XCTestCase {
                 )
             ],
             isPreferred: true,
-            confidence: .suggested,
-            ruleId: "force_unwrap"
+            safety: .reviewRequired,
+            ruleId: "force-unwrap"
         )
         
         return Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",

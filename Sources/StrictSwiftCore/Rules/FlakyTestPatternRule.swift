@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects patterns that commonly cause flaky tests
 public final class FlakyTestPatternRule: Rule {
-    public var id: String { "flaky_test_pattern" }
+    public var id: String { "flaky-test-pattern" }
     public var name: String { "Flaky Test Pattern" }
     public var description: String { "Detects patterns that commonly cause flaky or non-deterministic tests" }
     public var category: RuleCategory { .testing }
@@ -24,9 +24,7 @@ public final class FlakyTestPatternRule: Rule {
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        let path = sourceFile.url.path.lowercased()
-        return sourceFile.url.pathExtension == "swift" &&
-               (path.contains("test") || path.contains("spec"))
+        sourceFile.url.pathExtension == "swift" && sourceFile.isTestSource
     }
 }
 
@@ -42,7 +40,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let functionName = extractFunctionName(from: node.calledExpression)
-        let fullExpr = node.calledExpression.description.trimmingCharacters(in: .whitespaces)
+        let fullExpr = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
         
         // Check for Date() comparisons (timing-dependent)
         if functionName == "Date" || fullExpr == "Date()" {
@@ -51,7 +49,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 let location = sourceFile.location(of: node)
                 violations.append(
                     ViolationBuilder(
-                        ruleId: "flaky_test_pattern",
+                        ruleId: "flaky-test-pattern",
                         category: .testing,
                         location: location
                     )
@@ -63,28 +61,12 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
             }
         }
         
-        // Check for unseeded random (non-deterministic)
-        if isRandomCall(functionName, fullExpr: fullExpr) {
-            let location = sourceFile.location(of: node)
-            violations.append(
-                ViolationBuilder(
-                    ruleId: "flaky_test_pattern",
-                    category: .testing,
-                    location: location
-                )
-                .message("Unseeded random values in tests cause non-deterministic behavior")
-                .suggestFix("Use a seeded random generator or fixed values for reproducible tests")
-                .severity(.warning)
-                .build()
-            )
-        }
-        
         // Check for network calls without mocking indicators
-        if isNetworkCall(functionName, fullExpr: fullExpr) {
+        if isNetworkCall(functionName, calledExpression: node.calledExpression.trimmedDescription) {
             let location = sourceFile.location(of: node)
             violations.append(
                 ViolationBuilder(
-                    ruleId: "flaky_test_pattern",
+                    ruleId: "flaky-test-pattern",
                     category: .testing,
                     location: location
                 )
@@ -100,11 +82,11 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
             let location = sourceFile.location(of: node)
             violations.append(
                 ViolationBuilder(
-                    ruleId: "flaky_test_pattern",
+                    ruleId: "flaky-test-pattern",
                     category: .testing,
                     location: location
                 )
-                .message("Task.yield() in tests can cause race conditions")
+                .message("Task.yield() makes test progress depend on scheduler timing and may be flaky")
                 .suggestFix("Use proper synchronization or expectations instead of yielding")
                 .severity(.warning)
                 .build()
@@ -126,7 +108,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 let location = sourceFile.location(of: node)
                 violations.append(
                     ViolationBuilder(
-                        ruleId: "flaky_test_pattern",
+                        ruleId: "flaky-test-pattern",
                         category: .testing,
                         location: location
                     )
@@ -154,7 +136,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 let location = sourceFile.location(of: node)
                 violations.append(
                     ViolationBuilder(
-                        ruleId: "flaky_test_pattern",
+                        ruleId: "flaky-test-pattern",
                         category: .testing,
                         location: location
                     )
@@ -214,42 +196,21 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
         return false
     }
     
-    private func isRandomCall(_ functionName: String, fullExpr: String) -> Bool {
-        let randomFunctions = ["random", "randomElement", "shuffled"]
-        
-        // Int.random, Double.random, etc.
-        if randomFunctions.contains(functionName) {
-            // Check if it has a generator parameter (seeded)
-            if fullExpr.contains("using:") {
-                return false // Seeded random is fine
-            }
-            return true
-        }
-        
-        // UUID() is also non-deterministic
-        if functionName == "UUID" && !fullExpr.contains("uuidString:") {
-            return true
-        }
-        
-        return false
-    }
-    
-    private func isNetworkCall(_ functionName: String, fullExpr: String) -> Bool {
+    private func isNetworkCall(_ functionName: String, calledExpression: String) -> Bool {
         // URLSession data tasks
-        if fullExpr.contains("URLSession") {
+        if calledExpression.contains("URLSession") {
             let networkMethods = ["data", "dataTask", "download", "uploadTask"]
             return networkMethods.contains(functionName)
         }
-        
-        // Alamofire, etc.
-        let networkIndicators = ["request", "fetch", "get", "post", "put", "delete", "patch"]
-        if networkIndicators.contains(functionName.lowercased()) {
-            // Try to determine if this is actually network-related
-            if fullExpr.contains("URL") || fullExpr.contains("http") {
-                return true
-            }
+
+        // Restrict library heuristics to an explicit, recognizable callee.
+        // Arguments containing a URL do not prove that a user-defined
+        // `request(...)` helper performs network I/O.
+        let networkLibraryBases = ["AF.", "Alamofire."]
+        if networkLibraryBases.contains(where: calledExpression.hasPrefix) {
+            return ["request", "download", "upload"].contains(functionName.lowercased())
         }
-        
+
         return false
     }
     

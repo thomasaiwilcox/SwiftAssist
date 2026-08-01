@@ -262,8 +262,9 @@ final class PerformanceProfilerTests: XCTestCase {
         XCTAssertGreaterThan(metrics?.memoryUsage.systemMemory ?? 0, 0)
         XCTAssertGreaterThanOrEqual(metrics?.memoryUsage.peakMemoryMB ?? 0, metrics?.memoryUsage.usedMemoryMB ?? 0)
 
-        // Memory usage should be reasonable (less than 100MB for this test)
-        XCTAssertLessThan(metrics?.memoryUsage.usedMemoryMB ?? 0, 100)
+        // This is process RSS, including XCTest and SwiftSyntax. Keep the
+        // assertion aligned with the v2 whole-analyzer memory release gate.
+        XCTAssertLessThan(metrics?.memoryUsage.usedMemoryMB ?? 0, 750)
         _ = dataArray // Prevent compiler optimization
     }
 

@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Performs static analysis of ownership patterns and memory safety
 public final class OwnershipAnalyzer: Sendable {
@@ -91,12 +90,13 @@ public final class OwnershipAnalyzer: Sendable {
         var allReferences: [OwnershipGraph.Reference] = []
 
         for file in files {
-            let source = file.source()
-            let tree = Parser.parse(source: source)
-
             var context = OwnershipAnalysisContext(file: file.url, graph: analysisGraph)
-            let analyzer = OwnershipAnalyzerVisitor(context: &context, tree: tree)
-            analyzer.walk(tree)
+            let analyzer = OwnershipAnalyzerVisitor(
+                context: &context,
+                tree: file.tree,
+                converter: file.cachedLocationConverter
+            )
+            analyzer.walk(file.tree)
 
             // Collect nodes and references from this file
             allNodes.append(contentsOf: analyzer.collectedNodes)
@@ -208,9 +208,13 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
     var collectedNodes: [OwnershipGraph.Node] = []
     var collectedReferences: [OwnershipGraph.Reference] = []
 
-    init(context: inout OwnershipAnalysisContext, tree: SourceFileSyntax) {
+    init(
+        context: inout OwnershipAnalysisContext,
+        tree: SourceFileSyntax,
+        converter: SourceLocationConverter
+    ) {
         self.context = context
-        self.converter = SourceLocationConverter(fileName: context.currentFile.path, tree: tree)
+        self.converter = converter
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -327,11 +331,9 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
         collectedNodes.append(closureNode)
         context.pushScope(component: component)
 
-        // Analyze capture list - API changed in SwiftSyntax 600.0.0
-        // TODO: Update capture list analysis for new SwiftSyntax API
-        // if let captureList = node.signature?.captures {
-        //     analyzeCaptureList(captureList, closureNode: closureNode)
-        // }
+        if let captureClause = node.signature?.capture {
+            analyzeCaptureList(captureClause, closureNode: closureNode)
+        }
 
         return .visitChildren
     }
@@ -391,33 +393,35 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
         collectedReferences.append(reference)
     }
 
-    private func analyzeCaptureList(_ captureList: any SyntaxCollection, closureNode: OwnershipGraph.Node) {
-        // In SwiftSyntax 600.0.0, capture list structure may have changed
-        for item in captureList {
-            guard let syntax = item as? SyntaxProtocol else { continue }
-            let loc = converter.location(for: syntax.position)
-            let location = Location(
-                file: context.currentFile,
-                line: loc.line,
-                column: loc.column
-            )
+    private func analyzeCaptureList(
+        _ captureClause: ClosureCaptureClauseSyntax,
+        closureNode: OwnershipGraph.Node
+    ) {
+        for item in captureClause.items {
+            let capturedExpression = item.expression.trimmedDescription
+            guard !capturedExpression.isEmpty else { continue }
 
-            // Try to extract the capture variable name from different possible syntax structures
-            if let identifierPattern = item as? IdentifierPatternSyntax {
-                let identifier = identifierPattern.identifier
-                let variableName = identifier.text
-
-                // Create escaping reference from closure to captured variable
-                let reference = OwnershipGraph.Reference(
-                    from: closureNode.id,
-                    to: variableName,
-                    type: .capture,
-                    location: location,
-                    isEscaping: true
-                )
-
-                collectedReferences.append(reference)
+            let specifier = item.specifier?.specifier.text.lowercased()
+            let referenceType: OwnershipGraph.ReferenceType
+            switch specifier {
+            case "weak":
+                referenceType = .weak
+            case "unowned":
+                referenceType = .unowned
+            default:
+                referenceType = .capture
             }
+
+            collectedReferences.append(
+                OwnershipGraph.Reference(
+                    from: closureNode.id,
+                    to: capturedExpression,
+                    type: referenceType,
+                    location: createLocation(from: item.positionAfterSkippingLeadingTrivia),
+                    isEscaping: true,
+                    isWeak: referenceType == .weak
+                )
+            )
         }
     }
 
@@ -529,8 +533,8 @@ public enum MemorySafetyIssueType: String, Codable, CaseIterable, Sendable {
     case useAfterFree = "use_after_free"
     case memoryLeak = "memory_leak"
     case retainCycle = "retain_cycle"
-    case escapingReference = "escaping_reference"
-    case exclusiveAccessViolation = "exclusive_access_violation"
+    case escapingReference = "escaping-reference"
+    case exclusiveAccessViolation = "exclusive-access_violation"
 }
 
 /// Represents a memory safety issue found during analysis

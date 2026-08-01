@@ -1,7 +1,7 @@
 import Foundation
 import SwiftSyntax
 
-// strictswift:ignore-file circular_dependency_graph -- SemanticTypeResolver↔ResolutionStats is intentional helper pattern
+// strictswift:ignore-file circular-dependency -- SemanticTypeResolver↔ResolutionStats is intentional helper pattern
 
 // MARK: - Semantic Type Resolver
 
@@ -26,6 +26,15 @@ public actor SemanticTypeResolver {
         
         /// The module where the type is defined
         public let moduleName: String?
+
+        /// SourceKit identity for the declaration at the queried reference.
+        public let declarationUSR: String?
+
+        /// SourceKit's declaration name, when present.
+        public let declarationName: String?
+
+        /// SourceKit's annotated declaration, when present.
+        public let declarationText: String?
         
         /// Whether this type is defined in the project (not external)
         public let isInternal: Bool
@@ -64,6 +73,9 @@ public actor SemanticTypeResolver {
             fullyQualifiedName: String,
             simpleName: String? = nil,
             moduleName: String? = nil,
+            declarationUSR: String? = nil,
+            declarationName: String? = nil,
+            declarationText: String? = nil,
             isInternal: Bool = false,
             kind: TypeKind = .unknown,
             confidence: Double = 1.0,
@@ -72,6 +84,9 @@ public actor SemanticTypeResolver {
             self.fullyQualifiedName = fullyQualifiedName
             self.simpleName = simpleName ?? Self.extractSimpleName(from: fullyQualifiedName)
             self.moduleName = moduleName ?? Self.extractModuleName(from: fullyQualifiedName)
+            self.declarationUSR = declarationUSR
+            self.declarationName = declarationName
+            self.declarationText = declarationText
             self.isInternal = isInternal
             self.kind = kind
             self.confidence = confidence
@@ -132,6 +147,7 @@ public actor SemanticTypeResolver {
     private let sourceKitClient: SourceKitClient?
     private let ambiguityDetector: AmbiguityDetector
     private let projectRoot: URL
+    private var runtimeDegradationReason: String?
     
     /// Cache of resolved types
     private var typeCache: [ReferenceLocation: ResolvedType] = [:]
@@ -164,11 +180,24 @@ public actor SemanticTypeResolver {
     public static func create(
         config: SemanticModeResolver.ResolvedConfiguration,
         capabilities: SemanticCapabilities,
-        projectRoot: URL
+        projectRoot: URL,
+        sourceFiles: [SourceFile] = [],
+        totalBudget: TimeInterval? = nil
     ) async throws -> SemanticTypeResolver {
         let client: SourceKitClient?
         if config.hasSemantic {
-            client = try SourceKitClient.create(for: projectRoot, capabilities: capabilities)
+            client = try SourceKitClient.create(
+                for: projectRoot,
+                capabilities: capabilities,
+                sourceFiles: sourceFiles,
+                totalBudget: totalBudget
+            )
+            guard let client, await client.hasUsableBuildContext else {
+                throw SourceKitClient.SourceKitError.notAvailable(
+                    "No existing SwiftPM build metadata covers the selected source files"
+                )
+            }
+            try await client.preflight()
         } else {
             client = nil
         }
@@ -178,6 +207,13 @@ public actor SemanticTypeResolver {
             sourceKitClient: client,
             projectRoot: projectRoot
         )
+    }
+
+    public func runtimeStatusReason() async -> String? {
+        if let runtimeDegradationReason {
+            return runtimeDegradationReason
+        }
+        return await sourceKitClient?.runtimeHealth.degradationReason
     }
     
     // MARK: - Type Resolution
@@ -334,6 +370,21 @@ public actor SemanticTypeResolver {
             knownTypes[name] = type
         }
     }
+
+    /// Installs already-authoritative SourceKit results. Internal so callers
+    /// cannot promote lexical guesses into semantic evidence; the test suite
+    /// uses it to exercise exact declaration matching without invoking a
+    /// developer's live index.
+    func registerAuthoritativeResolutions(
+        _ resolutions: [ReferenceLocation: ResolvedType]
+    ) {
+        for (location, resolution) in resolutions
+        where resolution.source == .sourceKit &&
+            resolution.confidence == 1.0 &&
+            resolution.declarationUSR?.isEmpty == false {
+            typeCache[location] = resolution
+        }
+    }
     
     /// Get resolution statistics
     public func getStatistics() -> ResolutionStats {
@@ -355,6 +406,9 @@ public actor SemanticTypeResolver {
                 fullyQualifiedName: known.fullyQualifiedName,
                 simpleName: known.simpleName,
                 moduleName: known.moduleName,
+                declarationUSR: known.declarationUSR,
+                declarationName: known.declarationName,
+                declarationText: known.declarationText,
                 isInternal: known.isInternal,
                 kind: known.kind,
                 confidence: 0.9, // High but not 100% (could be shadowed)
@@ -372,7 +426,7 @@ public actor SemanticTypeResolver {
     }
     
     private func resolveFromSourceKit(at location: ReferenceLocation) async -> ResolvedType? {
-        guard let client = sourceKitClient else { return nil }
+        guard runtimeDegradationReason == nil, let client = sourceKitClient else { return nil }
         
         stats.sourceKitQueries += 1
         
@@ -401,13 +455,20 @@ public actor SemanticTypeResolver {
             return ResolvedType(
                 fullyQualifiedName: cursorInfo.typeName ?? cursorInfo.usr ?? location.identifier,
                 moduleName: cursorInfo.moduleName,
+                declarationUSR: cursorInfo.usr,
+                declarationName: cursorInfo.name,
+                declarationText: cursorInfo.declaration,
                 isInternal: cursorInfo.isInternal,
                 kind: kind,
                 confidence: 1.0,
                 source: .sourceKit
             )
         } catch {
-            StrictSwiftLogger.debug("SourceKit query failed for \(location.identifier): \(error)")
+            if let reason = await client.runtimeHealth.degradationReason {
+                runtimeDegradationReason = reason
+            } else {
+                StrictSwiftLogger.debug("SourceKit query failed for \(location.identifier): \(error)")
+            }
             return nil
         }
     }
@@ -417,6 +478,7 @@ public actor SemanticTypeResolver {
         client: SourceKitClient
     ) async -> [ReferenceLocation: ResolvedType] {
         var results: [ReferenceLocation: ResolvedType] = [:]
+        guard runtimeDegradationReason == nil else { return results }
         
         // Convert to SourceKitClient locations
         let sourceKitLocations = locations.map { loc in
@@ -451,6 +513,9 @@ public actor SemanticTypeResolver {
                     results[location] = ResolvedType(
                         fullyQualifiedName: info.typeName ?? info.usr ?? location.identifier,
                         moduleName: info.moduleName,
+                        declarationUSR: info.usr,
+                        declarationName: info.name,
+                        declarationText: info.declaration,
                         isInternal: info.isInternal,
                         kind: kind,
                         confidence: 1.0,
@@ -464,9 +529,11 @@ public actor SemanticTypeResolver {
             stats.sourceKitQueries += locations.count
             
         } catch {
-            // Only log at debug level - SourceKit failures are expected for multi-file projects
-            // without full build context. Syntactic fallback will be used.
-            StrictSwiftLogger.debug("Batch SourceKit query failed (falling back to syntactic): \(error)")
+            if let reason = await client.runtimeHealth.degradationReason {
+                runtimeDegradationReason = reason
+            } else {
+                StrictSwiftLogger.debug("Batch SourceKit query failed (falling back to syntactic): \(error)")
+            }
         }
         
         return results

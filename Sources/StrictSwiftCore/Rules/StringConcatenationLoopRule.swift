@@ -3,7 +3,7 @@ import SwiftSyntax
 /// Rule that detects string concatenation inside loops
 /// SAFETY: @unchecked Sendable is safe because the rule is stateless and analyze() creates a fresh visitor.
 public final class StringConcatenationLoopRule: Rule, @unchecked Sendable {
-    public var id: String { "string_concatenation_loop" }
+    public var id: String { "string-concatenation-loop" }
     public var name: String { "String Concatenation in Loop" }
     public var description: String { "Detects string concatenation inside loops which has O(n²) complexity" }
     public var category: RuleCategory { .performance }
@@ -166,7 +166,7 @@ private final class StringConcatenationVisitor: SyntaxVisitor {
     
     private func createViolation(at node: SyntaxProtocol, op: String, right: ExprSyntax) -> Violation {
         var builder = ViolationBuilder(
-            ruleId: "string_concatenation_loop",
+            ruleId: "string-concatenation-loop",
             category: .performance,
             location: sourceFile.location(of: node)
         )

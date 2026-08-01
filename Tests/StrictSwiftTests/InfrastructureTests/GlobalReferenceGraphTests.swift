@@ -115,6 +115,31 @@ final class GlobalReferenceGraphTests: XCTestCase {
         XCTAssertTrue(inClassScope.contains { $0.name == "method1" })
         XCTAssertTrue(inClassScope.contains { $0.name == "method2" })
     }
+
+    func testDirectChildrenUsesContainmentRatherThanNamePrefix() {
+        let graph = GlobalReferenceGraph()
+        let parent = createSymbol(name: "Parent", qualifiedName: "Parent", kind: .class, line: 1)
+        let child = createSymbol(
+            name: "work",
+            qualifiedName: "Parent.work",
+            kind: .function,
+            line: 2,
+            parentID: parent.id
+        )
+        let similarlyNamed = createSymbol(
+            name: "other",
+            qualifiedName: "ParentLike.other",
+            kind: .function,
+            line: 3
+        )
+
+        graph.registerSymbol(parent)
+        graph.registerSymbol(child)
+        graph.registerSymbol(similarlyNamed)
+
+        XCTAssertEqual(graph.directChildren(of: parent.id).map(\.id), [child.id])
+        XCTAssertTrue(graph.directChildren(of: similarlyNamed.id).isEmpty)
+    }
     
     func testSymbolsInFile() {
         let graph = GlobalReferenceGraph()
@@ -292,6 +317,58 @@ final class GlobalReferenceGraphTests: XCTestCase {
         XCTAssertEqual(conformances.first?.protocolName, "Equatable")
         XCTAssertEqual(conformances.first?.requirements.count, 1)
     }
+
+    func testBuildParsesConditionalConformanceRequirements() throws {
+        let file = createSourceFile(
+            url: URL(fileURLWithPath: "/conditional-conformance.swift"),
+            source: """
+            protocol Marker {}
+            struct Box<Element> {}
+            extension Box: Marker where Element: Equatable, Element == Int {}
+            """
+        )
+        let graph = GlobalReferenceGraph()
+
+        graph.build(from: [file])
+
+        let box = try XCTUnwrap(graph.symbols(named: "Box").first { $0.kind == .struct })
+        let conformances = graph.getConditionalConformances(box.id)
+        XCTAssertEqual(conformances.count, 1)
+        XCTAssertEqual(conformances[0].protocolName, "Marker")
+        XCTAssertEqual(conformances[0].location.line, 3)
+        XCTAssertEqual(
+            conformances[0].requirements,
+            [
+                .conformance(typeParam: "Element", protocolName: "Equatable"),
+                .sameType(typeParam: "Element", concreteType: "Int")
+            ]
+        )
+    }
+
+    func testConditionalConformanceAbstainsForAmbiguousTypeName() {
+        let first = createSourceFile(
+            url: URL(fileURLWithPath: "/first.swift"),
+            source: "struct Box<Element> {}",
+            moduleName: "Module"
+        )
+        let second = createSourceFile(
+            url: URL(fileURLWithPath: "/second.swift"),
+            source: "struct Box<Element> {}",
+            moduleName: "Module"
+        )
+        let extensionFile = createSourceFile(
+            url: URL(fileURLWithPath: "/extension.swift"),
+            source: "extension Box: Equatable where Element: Equatable {}",
+            moduleName: "Module"
+        )
+        let graph = GlobalReferenceGraph()
+
+        graph.build(from: [first, second, extensionFile])
+
+        let boxes = graph.symbols(named: "Box").filter { $0.kind == .struct }
+        XCTAssertEqual(boxes.count, 2)
+        XCTAssertTrue(boxes.allSatisfy { graph.getConditionalConformances($0.id).isEmpty })
+    }
     
     func testWhereRequirementEquality() {
         let req1 = WhereRequirement.conformance(typeParam: "T", protocolName: "Equatable")
@@ -364,6 +441,53 @@ final class GlobalReferenceGraphTests: XCTestCase {
         XCTAssertEqual(resolved.count, 1)
         XCTAssertEqual(resolved.first, methodA.id)
     }
+
+    func testResolveReferenceUsesSameOrContainingLexicalScope() {
+        let graph = GlobalReferenceGraph()
+        let url = URL(fileURLWithPath: "/test.swift")
+        let sameScope = createSymbol(
+            name: "doWork",
+            qualifiedName: "First.doWork",
+            kind: .function,
+            line: 1
+        )
+        let nestedContainingScope = createSymbol(
+            name: "prepare",
+            qualifiedName: "First.prepare",
+            kind: .function,
+            line: 2
+        )
+        let siblingScope = createSymbol(
+            name: "doWork",
+            qualifiedName: "Second.doWork",
+            kind: .function,
+            line: 3
+        )
+        graph.registerSymbol(sameScope)
+        graph.registerSymbol(nestedContainingScope)
+        graph.registerSymbol(siblingScope)
+        let file = SourceFile(url: url, source: "", moduleName: "TestModule")
+
+        let sameScopeReference = createReference(
+            name: "doWork",
+            kind: .functionCall,
+            scopeContext: "First.caller"
+        )
+        XCTAssertEqual(
+            graph.resolveReference(sameScopeReference, fromFile: file),
+            [sameScope.id]
+        )
+
+        let nestedReference = createReference(
+            name: "prepare",
+            kind: .functionCall,
+            scopeContext: "First.Nested.caller"
+        )
+        XCTAssertEqual(
+            graph.resolveReference(nestedReference, fromFile: file),
+            [nestedContainingScope.id]
+        )
+    }
     
     func testUnresolvedReference() {
         let graph = GlobalReferenceGraph()
@@ -411,6 +535,28 @@ final class GlobalReferenceGraphTests: XCTestCase {
         // Check that method is registered
         let methods = graph.symbols(named: "getValue")
         XCTAssertEqual(methods.count, 1)
+    }
+
+    func testStaticReferenceExistsWithoutRegisteredContainingSymbol() throws {
+        let url = URL(fileURLWithPath: "/local-function.swift")
+        let file = createSourceFile(
+            url: url,
+            source: """
+            struct Renderer {
+                func render() {
+                    func local() { helper() }
+                    local()
+                }
+                private func helper() {}
+            }
+            """
+        )
+        let graph = GlobalReferenceGraph()
+
+        graph.build(from: [file])
+
+        let helper = try XCTUnwrap(graph.symbols(named: "helper").first)
+        XCTAssertTrue(graph.hasStaticReference(to: helper.id))
     }
     
     func testBuildWithProtocolConformance() {

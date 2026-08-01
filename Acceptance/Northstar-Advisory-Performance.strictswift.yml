@@ -1,0 +1,48 @@
+schema: 2
+profile: apple-app
+semanticMode: off
+requiredCapabilities: [syntax, project-graph]
+include: ["Sources/**", "Tests/**"]
+exclude: ["**/*.generated.swift", "**/Generated/**"]
+maxJobs: 2
+advanced:
+  ruleSettings:
+    # Advisory acceptance reports contain only the selected review family.
+    # Deterministic findings are adjudicated by Northstar.strictswift.yml.
+    actor-isolation: { enabled: false, severity: warning }
+    async-test-timeout: { enabled: false, severity: warning }
+    circular-dependency: { enabled: false, severity: warning }
+    critical-section-await: { enabled: false, severity: warning }
+    cyclomatic-complexity: { enabled: false, severity: warning }
+    data-race: { enabled: false, severity: warning }
+    deprecated-api: { enabled: false, severity: warning }
+    exclusive-access: { enabled: false, severity: warning }
+    fatal-error: { enabled: false, severity: warning }
+    force-cast: { enabled: false, severity: warning }
+    force-try: { enabled: false, severity: warning }
+    force-unwrap: { enabled: false, severity: warning }
+    foundation-in-core: { enabled: false, severity: warning }
+    function-length: { enabled: false, severity: warning }
+    global-state: { enabled: false, severity: warning }
+    import-direction: { enabled: false, severity: warning }
+    insecure-crypto: { enabled: false, severity: warning }
+    layered-dependencies: { enabled: false, severity: warning }
+    main-actor-blocking: { enabled: false, severity: warning }
+    main-thread-ui: { enabled: false, severity: warning }
+    module-boundary: { enabled: false, severity: warning }
+    mutable-static: { enabled: false, severity: warning }
+    nesting-depth: { enabled: false, severity: warning }
+    non-sendable-capture: { enabled: false, severity: warning }
+    optional-chaining-depth: { enabled: false, severity: warning }
+    print-in-production: { enabled: false, severity: warning }
+    unimplemented-code: { enabled: false, severity: warning }
+    unsafe-documentation: { enabled: false, severity: warning }
+    arc-churn: { enabled: true, severity: warning }
+    container-in-loop: { enabled: true, severity: warning }
+    copy-on-write: { enabled: true, severity: warning }
+    hot-path-validation: { enabled: true, severity: warning }
+    large-value-type: { enabled: true, severity: warning }
+    protocol-existential: { enabled: true, severity: warning }
+    regex-compilation-in-loop: { enabled: true, severity: warning }
+    repeated-allocation: { enabled: true, severity: warning }
+    string-concatenation-loop: { enabled: true, severity: warning }

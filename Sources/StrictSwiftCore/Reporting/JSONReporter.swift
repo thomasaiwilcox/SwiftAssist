@@ -17,24 +17,37 @@ public struct JSONReporter: Reporter {
     }
     
     public func generateReport(_ violations: [Violation], metadata: AnalysisMetadata?, analysisWarnings: [String]) throws -> String {
+        let violations = ReportingOrder.findings(violations)
         let report = JSONReport(
-            version: 2,
-            timestamp: ISO8601DateFormatter().string(from: Date()),
+            schemaVersion: 3,
+            format: "strictswift-json",
+            analysisScope: metadata?.analysisScope.rawValue ?? AnalysisScope.production.rawValue,
+            sourceCounts: sourceCounts(from: metadata),
             analysisMode: metadata.map { JSONAnalysisMode(from: $0) },
-            analysisWarnings: analysisWarnings.isEmpty ? nil : analysisWarnings,
+            capabilities: metadata?.capabilities.map(\.rawValue).sorted() ?? [],
+            skippedRules: ReportingOrder.skippedRules(metadata?.skippedRules ?? []),
+            classificationWarnings: metadata?.classificationWarnings.sorted() ?? [],
+            analysisWarnings: {
+                let warnings = analysisWarnings + (metadata?.classificationWarnings ?? [])
+                return warnings.isEmpty ? nil : Array(Set(warnings)).sorted()
+            }(),
             summary: Summary(
                 total: violations.count,
                 errors: violations.filter { $0.severity == .error }.count,
+                gateableErrors: violations.filter { $0.gateable && $0.severity == .error }.count,
+                advisory: violations.filter { $0.evidence == .advisory }.count,
                 warnings: violations.filter { $0.severity == .warning }.count,
                 info: violations.filter { $0.severity == .info }.count,
                 hints: violations.filter { $0.severity == .hint }.count
             ),
+            groups: makeGroups(violations: violations, metadata: metadata),
             violations: violations.map { jsonViolation(from: $0) }
         )
 
         let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         if pretty {
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.outputFormatting.insert(.prettyPrinted)
         }
         let data = try encoder.encode(report)
         return String(data: data, encoding: .utf8) ?? "{}"
@@ -60,19 +73,75 @@ public struct JSONReporter: Reporter {
                 )
             },
             suggestedFixes: violation.suggestedFixes,
-            context: violation.context
+            context: violation.context,
+            evidence: violation.evidence.rawValue,
+            provenance: violation.provenance.rawValue,
+            gateable: violation.gateable,
+            matchedConstruct: violation.matchedConstruct,
+            supportingContext: violation.supportingContext,
+            sourceRole: (violation.sourceRole ?? .production).rawValue,
+            targetName: violation.targetName
         )
+    }
+
+    private func makeGroups(
+        violations: [Violation],
+        metadata: AnalysisMetadata?
+    ) -> [String: ResultGroup] {
+        let roles: [SourceRole]
+        switch metadata?.analysisScope ?? .production {
+        case .production: roles = [.production]
+        case .tests: roles = [.test]
+        case .all: roles = [.production, .test]
+        }
+        return Dictionary(uniqueKeysWithValues: roles.map { role in
+            let findings = violations.filter { ($0.sourceRole ?? .production) == role }
+            return (
+                role == .test ? "tests" : "production",
+                ResultGroup(
+                    sourceCount: metadata?.sourceCounts[role] ?? 0,
+                    summary: Summary(
+                        total: findings.count,
+                        errors: findings.filter { $0.severity == .error }.count,
+                        gateableErrors: findings.filter { $0.gateable && $0.severity == .error }.count,
+                        advisory: findings.filter { $0.evidence == .advisory }.count,
+                        warnings: findings.filter { $0.severity == .warning }.count,
+                        info: findings.filter { $0.severity == .info }.count,
+                        hints: findings.filter { $0.severity == .hint }.count
+                    ),
+                    findingIds: findings.map(\.stableId)
+                )
+            )
+        })
+    }
+
+    private func sourceCounts(from metadata: AnalysisMetadata?) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: (metadata?.sourceCounts ?? [:]).map {
+            ($0.key.rawValue, $0.value)
+        })
     }
 
     // MARK: - JSON Structures
 
     private struct JSONReport: Codable {
-        let version: Int
-        let timestamp: String
+        let schemaVersion: Int
+        let format: String
+        let analysisScope: String
+        let sourceCounts: [String: Int]
         let analysisMode: JSONAnalysisMode?
+        let capabilities: [String]
+        let skippedRules: [SkippedRule]
+        let classificationWarnings: [String]
         let analysisWarnings: [String]?
         let summary: Summary
+        let groups: [String: ResultGroup]
         let violations: [JSONViolation]
+    }
+
+    private struct ResultGroup: Codable {
+        let sourceCount: Int
+        let summary: Summary
+        let findingIds: [String]
     }
     
     private struct JSONAnalysisMode: Codable {
@@ -92,6 +161,8 @@ public struct JSONReporter: Reporter {
     private struct Summary: Codable {
         let total: Int
         let errors: Int
+        let gateableErrors: Int
+        let advisory: Int
         let warnings: Int
         let info: Int
         let hints: Int
@@ -107,6 +178,13 @@ public struct JSONReporter: Reporter {
         let relatedLocations: [JSONLocation]
         let suggestedFixes: [String]
         let context: [String: String]
+        let evidence: String
+        let provenance: String
+        let gateable: Bool
+        let matchedConstruct: String?
+        let supportingContext: [String: String]
+        let sourceRole: String
+        let targetName: String?
     }
 
     private struct JSONLocation: Codable {

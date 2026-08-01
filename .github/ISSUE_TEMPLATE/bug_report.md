@@ -15,7 +15,7 @@ assignees: ''
 
 1. Run the following command:
    ```bash
-   swift-strict check <file_path>
+   strictswift check <file_path>
    ```
 
 2. Expected behavior: <!-- What should happen -->

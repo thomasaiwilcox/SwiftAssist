@@ -3,9 +3,11 @@ import SwiftSyntax
 
 /// Detects fatalError(), preconditionFailure(), and assertionFailure() calls which crash the application
 public final class FatalErrorRule: Rule {
-    public var id: String { "fatal_error" }
+    public var id: String { "fatal-error" }
     public var name: String { "Fatal Error" }
-    public var description: String { "Detects fatalError(), preconditionFailure(), and assertionFailure() calls which crash the application" }
+    public var description: String {
+        "Reports unqualified or Swift-qualified fatalError, preconditionFailure, and assertionFailure call spellings"
+    }
     public var category: RuleCategory { .safety }
     public var defaultSeverity: DiagnosticSeverity { .error }
     public var enabledByDefault: Bool { true }
@@ -48,7 +50,9 @@ private final class FatalErrorVisitor: SyntaxVisitor {
         if let identifier = node.calledExpression.as(DeclReferenceExprSyntax.self) {
             funcName = identifier.baseName.text
         } else if let memberAccess = node.calledExpression.as(MemberAccessExprSyntax.self) {
-            // Handle cases like Swift.fatalError()
+            guard memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "Swift" else {
+                return .visitChildren
+            }
             funcName = memberAccess.declName.baseName.text
         } else {
             return .visitChildren
@@ -62,13 +66,15 @@ private final class FatalErrorVisitor: SyntaxVisitor {
         let location = sourceFile.location(of: node)
 
         let violation = ViolationBuilder(
-            ruleId: "fatal_error",
+            ruleId: "fatal-error",
             category: .safety,
             location: location
         )
-        .message("\(funcName)() call crashes the application unconditionally")
+        .message("Call uses prohibited termination function spelling '\(funcName)'")
         .suggestFix("Replace with proper error handling: return error, use optional, or throw an exception")
         .severity(.error)
+        .matchedConstruct(node.trimmedDescription)
+        .addSupportingContext(key: "matchedFunctionSpelling", value: funcName)
         .build()
 
         violations.append(violation)

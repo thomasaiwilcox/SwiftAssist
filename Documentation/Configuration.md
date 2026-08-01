@@ -1,0 +1,370 @@
+# StrictSwift schema-v2 configuration
+
+Every persisted configuration must declare `schema: 2`. Missing and older schemas are rejected; StrictSwift does not silently translate v1 files.
+
+## Minimal configuration
+
+```yaml
+schema: 2
+profile: standard
+```
+
+Profiles are `standard`, `apple-app`, `server`, `library`, and `critical`.
+When a configuration file is present, its `profile` is used unless the caller
+explicitly passes `--profile`; an explicit CLI value overrides the file's
+profile before category defaults are merged.
+
+## Production and test source scopes
+
+StrictSwift classifies sources before parsing or building project graphs, so
+test-only references cannot change production dead-code, dependency, ownership,
+or evidence-coverage results.
+
+- `production` analyzes shipping sources and is the default everywhere.
+- `tests` analyzes explicitly selected test sources.
+- `all` runs isolated production and test passes, then groups both results.
+
+Configure the behavior under `advanced.scopeSettings`, or override it with
+`--scope production|tests|all` and
+`--test-policy relaxed|strict|test-rules-only`. The relaxed policy runs
+test-specific rules plus general memory, concurrency, and safety checks at
+non-gating defaults. Strict applies the selected profile unchanged, while
+test-rules-only runs only rules declared as test-specific.
+
+Target metadata supplied by SwiftPM and Xcode plugins takes precedence over
+configured mappings and conventional `Sources/` or `Tests/` roots. Ambiguous
+standalone files are analyzed as production and emit a classification warning.
+The deprecated `analyzeTests` key remains readable: `false` maps to production
+and `true` maps to all. Supplying `analyzeTests` together with `scope` is an
+error. Overlapping role mappings that classify the same discovered file as
+both production and test are also rejected.
+
+Target-aware callers can provide `--source-role production|test` and
+`--target-name NAME` when every supplied file belongs to one known target.
+This authoritative metadata takes precedence over mappings and path
+conventions.
+
+## Apple application configuration
+
+```yaml
+schema: 2
+profile: apple-app
+
+requiredCapabilities:
+  - syntax
+  - project-graph
+
+include:
+  - Sources/**
+  - Tests/**
+
+exclude:
+  - "**/.build/**"
+  - "**/*.generated.swift"
+  - "**/Generated/**"
+
+maxJobs: 4
+
+rules:
+  safety:
+    enabled: true
+    severity: error
+  concurrency:
+    enabled: true
+    severity: warning
+  architecture:
+    enabled: true
+    severity: warning
+  performance:
+    enabled: true
+    severity: info
+  complexity:
+    enabled: true
+    severity: warning
+  testing:
+    enabled: true
+    severity: warning
+
+advanced:
+  scopeSettings:
+    scope: production
+    testPolicy: relaxed
+    roleMappings:
+      - role: test
+        paths:
+          - "IntegrationTests/**"
+  ruleSettings:
+    function-length:
+      enabled: true
+      severity: warning
+      parameters:
+        maxFunctionLength: 80
+    async-test-timeout:
+      enabled: true
+      severity: warning
+      parameters:
+        maxSleepSeconds: 2.0
+        maxTimeoutSeconds: 15.0
+    import-direction:
+      enabled: true
+      severity: error
+      parameters:
+        forbiddenImports:
+          - InternalServerOnlyModule
+    foundation-in-core:
+      enabled: true
+      severity: error
+      parameters:
+        restrictedPathComponents:
+          - /Domain/
+        forbiddenModules:
+          - Foundation
+    layered-dependencies:
+      enabled: true
+      severity: error
+      parameters:
+        sourceLayerMappings:
+          - "Sources/AppUI/**=ui"
+          - "Sources/AppData/**=data"
+        moduleLayerMappings:
+          - "AppData=data"
+        forbiddenLayerDependencies:
+          - "ui->data"
+    module-boundary:
+      enabled: true
+      severity: error
+      parameters:
+        sourceModuleMappings:
+          - "Sources/AppUI/**=AppUI"
+        forbiddenModuleDependencies:
+          - "AppUI->AppData"
+    circular-dependency:
+      enabled: true
+      severity: error
+      parameters:
+        sourceModuleMappings:
+          - "Sources/AppUI/**=AppUI"
+          - "Sources/AppData/**=AppData"
+```
+
+Mapping values use `pattern=name`; dependency edges use `source->destination`.
+StrictSwift never infers a layer or Xcode module from type names. Malformed
+mappings and edges are rejected while loading the configuration.
+
+Unknown schema keys, rule IDs, option names, and option value types are actionable configuration errors. Misspelled keys never silently fall back to defaults. The options declared by `strictswift rules --format json` are authoritative.
+The legacy `rules.<category>.options` dictionaries are rejected in v2 because they were untyped and unused; typed rule parameters belong under `advanced.ruleSettings`.
+
+## Evidence and severity
+
+Severity controls presentation. It does not change evidence strength.
+
+- A deterministic finding is gateable only when its descriptor’s required capabilities were present.
+- An advisory finding always has `gateable: false`, including when configured with `severity: error`.
+- A rule whose required evidence is unavailable appears in `skippedRules`; StrictSwift does not run a weaker lexical substitute.
+- Learned false-positive feedback may suppress advisory review leads only; it
+  cannot suppress a deterministic gateable finding.
+
+Advisory rules are opt-in in the initial v2 beta. Enable the review families a
+team wants under `advanced.ruleSettings`; this keeps the default and build-tool
+plugin pass bounded to deterministic checks while preventing advice from being
+mistaken for a default quality gate.
+
+`code-duplication` and `file-fragmentation` are deliberate exceptions: both are
+enabled by default, always advisory, and can never affect process exit status.
+Their bounded syntax/project-graph passes work without SourceKit and expose
+separate typed decision packets. Deterministic `file-family-drift` findings
+exist only for top-level recomposition families configured with
+`policy: enforce`.
+
+See [Recomposition.md](Recomposition.md) for the typed top-level
+`recomposition` section and the separate verified multi-file workflow.
+
+### Repeated and similar code
+
+```yaml
+schema: 2
+advanced:
+  ruleSettings:
+    code-duplication:
+      enabled: true
+      severity: warning
+      parameters:
+        minimumTokens: 50
+        minimumStatements: 6
+        minimumStructuralSimilarity: 0.82
+        minimumBehavioralSimilarity: 0.80
+        compareAcrossModules: false
+        analyzeTests: true
+        excludeGenerated: true
+        maxCandidatesPerRegion: 64
+```
+
+Production and test code are compared separately. Source-module mappings from
+`module-boundary` are reused when present; otherwise conventional
+`Sources/<Target>` and `Tests/<Target>` paths define modules. Cross-module
+matching is opt-in because extraction ownership is an architectural decision.
+
+## Capability requirements
+
+Supported capability names are:
+
+- `syntax`
+- `semantic`
+- `compiler`
+- `index`
+- `project-graph`
+- `project-evidence`
+
+Use configuration or the CLI to make missing infrastructure a hard analysis error:
+
+```bash
+strictswift ci Sources \
+  --config .strictswift.yml \
+  --require-capabilities syntax,project-graph
+```
+
+Requesting `semantic` selects at least hybrid semantic mode. Requesting `index` selects full mode. Requesting an unavailable capability fails before rule execution.
+
+The deterministic `insecure-crypto` rule additionally requires an
+authoritative SourceKit declaration USR. Module-level prohibited APIs must
+match the resolved module and declaration spelling; nested APIs must also
+match SourceKit's qualified containing declaration. Unresolved or same-named
+user declarations produce no finding.
+
+### Compiler evidence
+
+Compiler-backed rules require a separate schema-v2 JSON manifest:
+
+```yaml
+schema: 2
+profile: critical
+compilerEvidence: .strictswift/compiler-evidence.json
+requiredCapabilities:
+  - syntax
+  - project-graph
+  - compiler
+```
+
+The CLI may override the path with `--compiler-evidence`. Relative paths are
+resolved from the analysis project root. StrictSwift rejects stale source
+hashes, incomplete invocations, unknown compiler rule IDs, undeclared
+invocations, invalid locations, old schemas, and unknown manifest keys.
+
+Coverage is evaluated per rule and source. A partial manifest may produce
+findings for the exact rules it covers, but it cannot satisfy the run-level
+`compiler` capability. Direct programmatic attempts to add that capability
+without validated full coverage are ignored. See
+[CompilerEvidence.md](CompilerEvidence.md) for the exchange format.
+
+### Apple project evidence
+
+Apple target contracts use a separate schema-v2 project evidence manifest:
+
+```yaml
+schema: 2
+profile: apple-app
+projectEvidence: .strictswift/project-evidence.json
+requiredCapabilities:
+  - project-evidence
+
+advanced:
+  ruleSettings:
+    apple-target-capability:
+      enabled: true
+      severity: error
+    apple-privacy-metadata:
+      enabled: true
+      severity: error
+    apple-bundle-resource:
+      enabled: true
+      severity: error
+    apple-build-configuration:
+      enabled: true
+      severity: error
+    apple-persistence-configuration:
+      enabled: true
+      severity: error
+```
+
+The CLI may override the path with `--project-evidence`. Relative paths resolve
+from the analysis project root. StrictSwift rejects old schemas, unknown keys,
+incomplete target extraction, stale sources or project inputs, unknown targets,
+incorrect fact families, partial shared-source coverage, and invalid
+locations. Direct programmatic attempts to add `project-evidence` without a
+validated store are ignored. See [ProjectEvidence.md](ProjectEvidence.md).
+
+## Rule-specific settings
+
+Rule IDs use lowercase kebab-case. Rule settings belong under `advanced.ruleSettings`:
+
+```yaml
+schema: 2
+advanced:
+  ruleSettings:
+    cyclomatic-complexity:
+      enabled: true
+      severity: error
+      parameters:
+        maxComplexity: 12
+        checkInitializers: true
+        checkAccessors: false
+    nesting-depth:
+      enabled: true
+      severity: warning
+      parameters:
+        maxNestingDepth: 5
+        countSwitchCases: true
+        countClosureNesting: false
+    unsafe-documentation:
+      enabled: true
+      severity: warning
+      parameters:
+        operations:
+          - force-unwrap
+          - force-try
+          - force-cast
+          - unsafely-unwrapped
+          - unsafe-bit-cast
+          - unsafe-pointer
+    print-in-production:
+      enabled: true
+      severity: warning
+      filePatterns:
+        include:
+          - "Sources/**"
+        exclude:
+          - "Sources/MyCLI/**"
+        excludeTestFiles: true
+        excludeGeneratedFiles: true
+```
+
+`filePatterns` scopes only that rule and is applied after the project-wide
+include and exclude filters. `include` and `exclude` use the same anchored,
+directory-aware glob semantics as the top-level path filters. Partial objects
+are valid: omitted arrays default to empty, while `excludeTestFiles` and
+`excludeGeneratedFiles` default to `true`. Conditional rule overrides may also
+provide file patterns; every override is validated against the same registry
+ID and typed option contract.
+
+The deterministic metrics have deliberately narrow definitions:
+
+- `cyclomatic-complexity` starts at one per declared callable and counts syntax-level control-flow paths; nested declared callables are measured separately and closure bodies are excluded from the enclosing metric.
+- `nesting-depth` measures configured control-flow nesting per callable; `guard` and same-level `else if` clauses do not increase depth.
+- `function-length` is the inclusive physical line span from a callable declaration through its closing brace.
+- `optional-chaining-depth` counts only optional-chain nodes in one postfix expression, never `?.` text inside strings or independent argument expressions.
+
+`unsafe-documentation` accepts only the operation names listed above. A covered operation is documented only by a non-empty `// SAFETY:` explanation on the immediately preceding physical line.
+
+## Baselines and caches
+
+Baselines and analysis caches use schema/format v2 and include canonical rule IDs. Older files are rejected.
+
+Cache invalidation includes configuration schema, the complete registry fingerprint, rule options, resolved capabilities/build inputs, baseline schema, analyzer version, source content hashes, and the compiler-evidence manifest SHA-256. Compiler findings are re-evaluated from external evidence on every incremental run rather than persisted as file-local syntax results.
+
+## Automatic fixes
+
+There is no configuration that promotes review-required suggestions into automatic fixes. The initial v2 automatic allowlist is empty and `strictswift fix` does not rewrite source.
+
+## Migration
+
+Use [RuleMigration-v2.md](RuleMigration-v2.md) to replace old IDs. Retired rules have no compatibility alias in configuration files.

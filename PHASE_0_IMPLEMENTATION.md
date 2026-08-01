@@ -1,5 +1,9 @@
 # Phase 0: Foundation & Infrastructure - Detailed Implementation Plan
 
+> **Historical v1 plan.** Target names, profiles, rule counts, and commands in
+> this document are retained for project history. The executable schema-v2
+> contracts are documented under `Documentation/` and `Acceptance/`.
+
 **Duration: 2 Weeks (10 working days)**
 **Team: 2-3 Swift Engineers**
 **Objective**: Establish core infrastructure to enable rapid development of analysis features
@@ -35,7 +39,7 @@ let package = Package(
     name: "StrictSwift",
     platforms: [.macOS(.v13), .iOS(.v16), .linux(.ubuntu(.v22))],
     products: [
-        .executable(name: "swift-strict", targets: ["StrictSwiftCLI"]),
+        .executable(name: "strictswift", targets: ["StrictSwiftCLI"]),
         .library(name: "StrictSwiftCore", targets: ["StrictSwiftCore"]),
     ],
     dependencies: [
@@ -285,7 +289,7 @@ public struct Configuration: Codable, Equatable {
     public let rules: RulesConfiguration
     public let baseline: BaselineConfiguration?
 
-    public static let `default` = Configuration(profile: .criticalCore)
+    public static let `default` = Configuration(profile: .critical)
 
     public static func load(from url: URL) throws -> Configuration {
         let data = try Data(contentsOf: url)
@@ -306,16 +310,16 @@ public struct RulesConfiguration: Codable, Equatable {
 }
 
 public enum Profile: String, Codable, CaseIterable {
-    case criticalCore = "critical-core"
-    case serverDefault = "server-default"
-    case libraryStrict = "library-strict"
-    case appRelaxed = "app-relaxed"
-    case rustInspired = "rust-inspired" // Beta
+    case criticalCore = "critical"
+    case serverDefault = "server"
+    case libraryStrict = "library"
+    case appRelaxed = "apple-app"
+    case rustInspired = "critical" // Beta
 
     public var configuration: Configuration {
         switch self {
-        case .criticalCore: return Configuration.loadCriticalCore()
-        case .serverDefault: return Configuration.loadServerDefault()
+        case .critical: return Configuration.loadCritical()
+        case .server: return Configuration.loadServer()
         // ... other profiles
         }
     }

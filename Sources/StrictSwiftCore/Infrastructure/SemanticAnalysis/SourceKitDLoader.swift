@@ -14,9 +14,10 @@ public typealias sourcekitd_response_t = UnsafeMutableRawPointer
 public typealias sourcekitd_request_t = UnsafeMutableRawPointer
 public typealias sourcekitd_uid_t = UnsafeMutableRawPointer
 public typealias sourcekitd_variant_t = UnsafeMutableRawPointer
+public typealias sourcekitd_request_handle_t = UnsafeRawPointer
 
 /// Callback type for async responses
-public typealias sourcekitd_response_receiver_t = @convention(c) (sourcekitd_response_t?) -> Void
+public typealias sourcekitd_response_receiver_t = @convention(block) (sourcekitd_response_t?) -> Void
 
 /// Error codes from SourceKit
 public struct SourceKitDErrorKind: RawRepresentable, Equatable, Sendable {
@@ -92,12 +93,13 @@ typealias sourcekitd_send_request_sync_func = @convention(c) (sourcekitd_request
 /// Asynchronous request sending
 typealias sourcekitd_send_request_func = @convention(c) (
     sourcekitd_request_t,
-    UnsafeMutableRawPointer?, // out_handle (can be NULL)
+    UnsafeMutablePointer<sourcekitd_request_handle_t?>?,
     @escaping sourcekitd_response_receiver_t
 ) -> Void
 
 /// Cancel async request
-typealias sourcekitd_cancel_request_func = @convention(c) (UnsafeMutableRawPointer) -> Void
+typealias sourcekitd_cancel_request_func = @convention(c) (sourcekitd_request_handle_t) -> Void
+typealias sourcekitd_request_handle_dispose_func = @convention(c) (sourcekitd_request_handle_t) -> Void
 
 /// Response error checking
 typealias sourcekitd_response_is_error_func = @convention(c) (sourcekitd_response_t) -> Bool
@@ -191,6 +193,7 @@ public final class SourceKitDAPI: @unchecked Sendable {
     let send_request_sync: sourcekitd_send_request_sync_func
     let send_request: sourcekitd_send_request_func
     let cancel_request: sourcekitd_cancel_request_func
+    let request_handle_dispose: sourcekitd_request_handle_dispose_func
     
     // Response handling
     let response_is_error: sourcekitd_response_is_error_func
@@ -230,6 +233,7 @@ public final class SourceKitDAPI: @unchecked Sendable {
         send_request_sync: @escaping sourcekitd_send_request_sync_func,
         send_request: @escaping sourcekitd_send_request_func,
         cancel_request: @escaping sourcekitd_cancel_request_func,
+        request_handle_dispose: @escaping sourcekitd_request_handle_dispose_func,
         response_is_error: @escaping sourcekitd_response_is_error_func,
         response_error_get_kind: @escaping sourcekitd_response_error_get_kind_func,
         response_error_get_description: @escaping sourcekitd_response_error_get_description_func,
@@ -264,6 +268,7 @@ public final class SourceKitDAPI: @unchecked Sendable {
         self.send_request_sync = send_request_sync
         self.send_request = send_request
         self.cancel_request = cancel_request
+        self.request_handle_dispose = request_handle_dispose
         self.response_is_error = response_is_error
         self.response_error_get_kind = response_error_get_kind
         self.response_error_get_description = response_error_get_description
@@ -390,18 +395,30 @@ public actor SourceKitDLoader {
         #if os(macOS)
         // Check TOOLCHAINS environment variable first
         if let toolchain = ProcessInfo.processInfo.environment["TOOLCHAINS"] {
-            paths.append("/Library/Developer/Toolchains/\(toolchain).xctoolchain/usr/lib/sourcekitd.framework/sourcekitd")
+            let libraryRoot = "/Library/Developer/Toolchains/\(toolchain).xctoolchain/usr/lib"
+            paths.append("\(libraryRoot)/sourcekitdInProc.framework/sourcekitdInProc")
+            paths.append("\(libraryRoot)/sourcekitd.framework/sourcekitd")
         }
         
-        // Xcode default locations
+        // The C API used here is the in-process API. Modern Xcode also ships
+        // `sourcekitd.framework`, but that is an out-of-process client and can
+        // abort with "Service is invalid" when treated as SourceKitdInProc.
+        // Keep it only as a compatibility fallback for older toolchains.
         paths.append(contentsOf: [
+            "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/sourcekitdInProc.framework/sourcekitdInProc",
+            "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/sourcekitdInProc.framework/sourcekitdInProc",
             "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/sourcekitd.framework/sourcekitd",
             "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/sourcekitd.framework/sourcekitd"
         ])
         
         // Developer directory from xcode-select
         if let developerDir = ProcessInfo.processInfo.environment["DEVELOPER_DIR"] {
-            paths.append("\(developerDir)/Toolchains/XcodeDefault.xctoolchain/usr/lib/sourcekitd.framework/sourcekitd")
+            let libraryRoot = "\(developerDir)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+            paths.insert(
+                "\(libraryRoot)/sourcekitdInProc.framework/sourcekitdInProc",
+                at: 0
+            )
+            paths.append("\(libraryRoot)/sourcekitd.framework/sourcekitd")
         }
         
         #elseif os(Linux)
@@ -441,6 +458,7 @@ public actor SourceKitDLoader {
             guard let sym = dlsym(handle, name) else {
                 throw SourceKitDLoadError.symbolNotFound(name: name)
             }
+            // SAFETY: name selects a SourceKit C symbol whose T is its matching @convention(c) signature.
             return unsafeBitCast(sym, to: T.self)
         }
         
@@ -462,6 +480,7 @@ public actor SourceKitDLoader {
             send_request_sync: loadSymbol("sourcekitd_send_request_sync"),
             send_request: loadSymbol("sourcekitd_send_request"),
             cancel_request: loadSymbol("sourcekitd_cancel_request"),
+            request_handle_dispose: loadSymbol("sourcekitd_request_handle_dispose"),
             response_is_error: loadSymbol("sourcekitd_response_is_error"),
             response_error_get_kind: loadSymbol("sourcekitd_response_error_get_kind"),
             response_error_get_description: loadSymbol("sourcekitd_response_error_get_description"),

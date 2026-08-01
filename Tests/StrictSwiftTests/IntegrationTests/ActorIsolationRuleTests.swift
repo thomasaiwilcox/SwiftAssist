@@ -41,7 +41,7 @@ final class ActorIsolationRuleTests: XCTestCase {
         // Check violation (pattern matching results may vary)
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "actor_isolation")
+            XCTAssertEqual(firstViolation.ruleId, "actor-isolation")
             XCTAssertEqual(firstViolation.category, .concurrency)
             XCTAssertEqual(firstViolation.severity, .warning)
         }
@@ -84,7 +84,7 @@ final class ActorIsolationRuleTests: XCTestCase {
 
         // All violations should be actor isolation violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "actor_isolation")
+            XCTAssertEqual(violation.ruleId, "actor-isolation")
             XCTAssertEqual(violation.category, .concurrency)
             XCTAssertEqual(violation.severity, .warning)
         }
@@ -173,7 +173,7 @@ final class ActorIsolationRuleTests: XCTestCase {
 
         // All violations should be actor isolation violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "actor_isolation")
+            XCTAssertEqual(violation.ruleId, "actor-isolation")
             XCTAssertEqual(violation.category, .concurrency)
             XCTAssertEqual(violation.severity, .warning)
         }

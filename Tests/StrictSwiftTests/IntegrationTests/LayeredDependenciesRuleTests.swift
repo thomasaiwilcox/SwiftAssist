@@ -33,8 +33,29 @@ final class LayeredDependenciesRuleTests: XCTestCase {
         """
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = LayeredDependenciesRule()
+        var configuration = Configuration()
+        configuration.setRuleParameter(
+            "layered-dependencies",
+            "sourceLayerMappings",
+            value: ["**=presentation"]
+        )
+        configuration.setRuleParameter(
+            "layered-dependencies",
+            "moduleLayerMappings",
+            value: ["CoreData=data"]
+        )
+        configuration.setRuleParameter(
+            "layered-dependencies",
+            "forbiddenLayerDependencies",
+            value: ["presentation->data"]
+        )
+        configuration.enableRule("layered-dependencies", enabled: true)
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: FileManager.default.temporaryDirectory,
+            configuration: configuration
+        )
+        let rule = EnhancedLayeredDependenciesRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -46,7 +67,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "layered_dependencies")
+            XCTAssertEqual(firstViolation.ruleId, "layered-dependencies")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .warning)
         }
@@ -74,7 +95,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = LayeredDependenciesRule()
+        let rule = EnhancedLayeredDependenciesRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -85,7 +106,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "layered_dependencies")
+            XCTAssertEqual(firstViolation.ruleId, "layered-dependencies")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .warning)
         }
@@ -109,7 +130,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = LayeredDependenciesRule()
+        let rule = EnhancedLayeredDependenciesRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -120,7 +141,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "layered_dependencies")
+            XCTAssertEqual(firstViolation.ruleId, "layered-dependencies")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .warning)
         }
@@ -165,8 +186,29 @@ final class LayeredDependenciesRuleTests: XCTestCase {
         """
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = LayeredDependenciesRule()
+        var configuration = Configuration()
+        configuration.setRuleParameter(
+            "layered-dependencies",
+            "sourceLayerMappings",
+            value: ["**=presentation"]
+        )
+        configuration.setRuleParameter(
+            "layered-dependencies",
+            "moduleLayerMappings",
+            value: ["CoreData=data"]
+        )
+        configuration.setRuleParameter(
+            "layered-dependencies",
+            "forbiddenLayerDependencies",
+            value: ["presentation->data"]
+        )
+        configuration.enableRule("layered-dependencies", enabled: true)
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: FileManager.default.temporaryDirectory,
+            configuration: configuration
+        )
+        let rule = EnhancedLayeredDependenciesRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -176,7 +218,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
 
         // All violations should be layering violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "layered_dependencies")
+            XCTAssertEqual(violation.ruleId, "layered-dependencies")
             XCTAssertEqual(violation.category, .architecture)
             XCTAssertEqual(violation.severity, .warning)
         }
@@ -238,7 +280,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = LayeredDependenciesRule()
+        let rule = EnhancedLayeredDependenciesRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -264,7 +306,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = LayeredDependenciesRule()
+        let rule = EnhancedLayeredDependenciesRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -290,7 +332,7 @@ final class LayeredDependenciesRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = LayeredDependenciesRule()
+        let rule = EnhancedLayeredDependenciesRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)

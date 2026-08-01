@@ -1,5 +1,10 @@
 # Dead Code Detection Implementation Plan
 
+> **Historical design note.** The v2 `dead-code` rule is advisory,
+> project-graph-backed, non-gating, and has no automatic rewrite. Its live
+> descriptor and options are generated in
+> `Documentation/RuleReference.generated.md`.
+
 ## Overview
 This document outlines the implementation plan for adding **Dead Code Detection** to StrictSwift. The goal is to identify unused functions, types, and properties across the entire codebase by building a **Global Reference Graph**.
 
@@ -239,7 +244,7 @@ We will move from a file-by-file analysis to a whole-module analysis using a gra
 **CLI Usage**:
 ```bash
 # Run dead code analysis
-strictswift check --profile critical-core
+strictswift check --profile critical
 
 # Explain the dead-code rule
 strictswift explain dead-code

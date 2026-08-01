@@ -29,7 +29,7 @@ final class ForceUnwrapRuleTests: XCTestCase {
 
         // Check first violation (basic force unwrap)
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "force_unwrap")
+        XCTAssertEqual(firstViolation.ruleId, "force-unwrap")
         XCTAssertEqual(firstViolation.category, .safety)
         XCTAssertEqual(firstViolation.severity, .error)
         XCTAssertEqual(firstViolation.location.line, 5) // Adjusted to actual line number
@@ -37,7 +37,7 @@ final class ForceUnwrapRuleTests: XCTestCase {
 
         // Check second violation (force unwrap in method chaining)
         let secondViolation = violations[1]
-        XCTAssertEqual(secondViolation.ruleId, "force_unwrap")
+        XCTAssertEqual(secondViolation.ruleId, "force-unwrap")
         XCTAssertEqual(secondViolation.location.line, 7) // Adjusted to actual line number
         XCTAssertTrue(secondViolation.message.contains("Force unwrap"))
     }
@@ -117,10 +117,24 @@ final class ForceUnwrapRuleTests: XCTestCase {
 
         // All violations should be force unwrap violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "force_unwrap")
+            XCTAssertEqual(violation.ruleId, "force-unwrap")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .error)
         }
+    }
+
+    func testReportsEveryNestedForceUnwrap() async throws {
+        let source = """
+        func unwrap(_ value: String??) {
+            let result = value!!
+            print(result)
+        }
+        """
+        let sourceFile = try createSourceFile(content: source, filename: "nested.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+
+        let violations = await ForceUnwrapRule().analyze(sourceFile, in: context)
+        XCTAssertEqual(violations.count, 2)
     }
 
     func testForceUnwrapRuleLocationAccuracy() async throws {

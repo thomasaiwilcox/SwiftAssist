@@ -1,102 +1,30 @@
-# GitHub Copilot Instructions for StrictSwift
+# GitHub Copilot instructions for StrictSwift v2
 
-This file provides instructions for GitHub Copilot when working on Swift code in this repository and any projects using StrictSwift.
+StrictSwift is a two-tier Swift analyzer. Use the executable registry and the evidence carried by each finding; do not substitute general style preferences for proof.
 
----
+## Running analysis
 
-## Swift Code Analysis with StrictSwift
+```bash
+strictswift check <path> --format agent --context-lines 3
+```
 
-When working on Swift code, use StrictSwift for static analysis:
+For each result, inspect `evidence`, `provenance`, `gateable`, `matchedConstruct`, and `supportingContext`.
 
-1. **Before committing changes**, run analysis:
-   ```bash
-   strictswift check <path> --format agent --context-lines 3
-   ```
+- Only deterministic, gateable findings at the configured severity may block work.
+- Advisory findings are hypotheses or measurement leads and never block CI.
+- `skippedRules` means evidence was unavailable, not that the rule passed.
+- Compiler, semantic, index, project-graph, and project-evidence rules must abstain rather than fall back to lexical guesses.
 
-2. **Interpret results**: Parse the JSON output. Focus on:
-   - "E" (error): Must fix before proceeding
-   - "W" (warning): Should fix, may indicate bugs
-   - "S" (suggestion): Consider fixing for code quality
+## Making changes
 
-3. **Apply fixes**: When fixes are available in the `fix.edits` array:
-   - Use the range coordinates (sl=startLine, sc=startCol, el=endLine, ec=endCol)
-   - Apply the replacement text exactly as provided
-   - For multiple edits in one file, apply in reverse order (bottom to top)
+The initial v2 automatic allowlist is empty. Do not invoke or emulate an automatic rewrite. Treat every structured edit as `reviewRequired` unless a future registry explicitly marks an allowlisted behavior-equivalent fix.
 
-4. **For automatic fixes**: Run `strictswift fix <path> --agent` to get 
-   structured diffs. Apply high-confidence fixes automatically, prompt for 
-   medium-confidence fixes.
+In particular, do not introduce weak/unowned captures, restructure tasks, change error flow, delete code, replace cryptography, alter resource lifetime, or redesign value/reference semantics solely from advisory output. Establish the ownership, API resolution, control flow, data flow, or measured performance evidence first.
 
-5. **CRITICAL - Placeholder defaults**: Some fixes use `<#default#>` placeholders
-   that require manual replacement. These are intentional to force context-aware
-   defaults. If you apply fixes with placeholders, you MUST replace them with
-   appropriate values before the code can compile.
+## Repository contracts
 
-6. **Undo capability**: If fixes break the build, run `strictswift fix --undo`
-   to restore files from backup. Backups are created automatically before
-   applying fixes.
-
-7. **Key rules to understand**:
-   - force_unwrap: Use `if let`, `guard let`, or nil coalescing instead
-   - data_race: Protect shared mutable state with actors or locks
-   - retain_cycle: Add `[weak self]` or `[unowned self]` in closures
-   - god_class: Split large classes into smaller, focused components
-   - circular_dependency: Use protocols or dependency injection
-
-8. **Dead code detection caveats**: The `dead-code` rule uses static analysis and
-   may produce false positives, especially for:
-   - Properties accessed via `self.propertyName` in complex expressions
-   - Functions called across module boundaries
-   - Code used via reflection, dynamic dispatch, or string-based APIs
-   - Protocol witnesses and synthesized members
-   
-   **Always manually verify dead code suggestions before deletion.**
-   Use `--min-severity warning` to filter to higher-confidence results.
-
----
-
-## Swift Safety Guidelines
-
-When writing Swift code, follow these Rust-inspired safety patterns:
-
-### Memory Safety
-- NEVER use force unwrap (`!`) except in tests or with compile-time guarantees
-- NEVER use `try!` or `try?` silently - handle errors explicitly
-- ALWAYS use `[weak self]` in escaping closures that capture self
-- AVOID force casting (`as!`) - use conditional casting with `as?`
-
-### Concurrency Safety (Swift 6+)
-- Mark types crossing isolation boundaries as `Sendable` or `@unchecked Sendable`
-- Use `actor` for shared mutable state instead of locks
-- Prefer structured concurrency (`async let`, `TaskGroup`) over `Task { }`
-- Never capture non-Sendable types in `@Sendable` closures
-
-### Architecture
-- Keep types under 500 lines - split god classes into focused components
-- Limit dependencies per type to under 15 - use dependency injection
-- Avoid circular dependencies - use protocols to break cycles
-- Respect layer boundaries: UI → Domain → Data (never upward)
-
-### Code Quality
-- Keep functions under 50 lines - extract helper methods
-- Limit nesting depth to 4 levels - use early returns with `guard`
-- Keep cyclomatic complexity under 10 - simplify conditionals
-- Avoid mutable global state - use dependency injection
-
-### Security
-- NEVER hardcode secrets, API keys, or credentials
-- Use parameterized queries for database operations
-- Prefer CryptoKit over deprecated Security framework APIs
-- Sanitize user input before use in commands or queries
-
-### Testing
-- Add timeouts to async tests: `await fulfillment(timeout: 5.0)`
-- Avoid flaky patterns: random values, timing dependencies, file system state
-- Ensure test isolation - don't share mutable state between tests
-
-### What to Avoid
-- `print()` in production code - use proper logging
-- `fatalError()` except for truly unrecoverable states
-- Repeated allocations in loops - preallocate collections
-- String concatenation in loops - use `joined()` or `StringBuilder`
-- Compiling regex in loops - compile once outside the loop
+- Use `strictswift` for all commands.
+- Use [Documentation/RuleReference.generated.md](../Documentation/RuleReference.generated.md) for current IDs, defaults, options, and capabilities.
+- Use [Documentation/RuleMigration-v2.md](../Documentation/RuleMigration-v2.md) only for pre-v2 migration.
+- Do not copy rule counts or catalogs into agent instructions.
+- Do not analyze `/Users/thomas/Projects/TaskMan`. Northstar acceptance is performed only by the guarded pinned-snapshot harness documented in [Acceptance/Northstar-Adjudication.md](../Acceptance/Northstar-Adjudication.md).

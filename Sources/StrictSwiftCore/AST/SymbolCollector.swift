@@ -17,10 +17,15 @@ public final class SymbolCollector: SyntaxAnyVisitor {
     /// Stack tracking the current scope hierarchy for qualified name generation
     private var scopeStack: [ScopeEntry] = []
 
-    public init(fileURL: URL, tree: SourceFileSyntax, moduleName: String = "Unknown") {
+    public init(
+        fileURL: URL,
+        tree: SourceFileSyntax,
+        moduleName: String = "Unknown",
+        converter: SourceLocationConverter? = nil
+    ) {
         self.fileURL = fileURL
         self.moduleName = moduleName
-        self.converter = SourceLocationConverter(fileName: fileURL.path, tree: tree)
+        self.converter = converter ?? SourceLocationConverter(fileName: fileURL.path, tree: tree)
         super.init(viewMode: .sourceAccurate)
     }
     

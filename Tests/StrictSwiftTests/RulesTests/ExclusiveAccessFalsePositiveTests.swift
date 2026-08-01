@@ -172,7 +172,7 @@ final class ExclusiveAccessFalsePositiveTests: XCTestCase {
         let rule = ExclusiveAccessRule()
         
         var config = Configuration()
-        config.setRuleParameter("exclusive_access", "checkMutableGlobalState", value: true)
+        config.setRuleParameter("exclusive-access", "checkMutableGlobalState", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],

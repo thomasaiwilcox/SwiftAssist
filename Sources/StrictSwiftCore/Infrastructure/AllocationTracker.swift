@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Tracks memory allocations and performance patterns
 public final class AllocationTracker {
@@ -160,8 +159,8 @@ public final class AllocationTracker {
 
     /// Recommendation types
     public enum RecommendationType: String, Codable, CaseIterable, Sendable {
-        case repeatedAllocation = "repeated_allocation"
-        case largeStructCopy = "large_struct_copy"
+        case repeatedAllocation = "repeated-allocation"
+        case largeStructCopy = "large-struct-copy"
         case closureCapture = "closure_capture"
         case stringConcatenation = "string_concatenation"
         case arrayGrowth = "array_growth"
@@ -199,9 +198,6 @@ public final class AllocationTracker {
 
     /// Analyze a single source file
     public func analyze(_ sourceFile: SourceFile) -> AnalysisResult {
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-
         let analyzer = AllocationSyntaxAnalyzer(
             sourceFile: sourceFile,
             onAllocation: { [weak self] allocation in
@@ -210,7 +206,7 @@ public final class AllocationTracker {
                 }
             }
         )
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
 
         let currentAllocations = lock.withLock { allocations }
         let metrics = calculateMetrics(from: currentAllocations)

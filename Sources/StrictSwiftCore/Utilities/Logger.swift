@@ -3,7 +3,7 @@ import Foundation
 import os
 #endif
 
-// strictswift:ignore-file circular_dependency_graph -- LoggerState↔StrictSwiftLogger is intentional encapsulation
+// strictswift:ignore-file circular-dependency -- LoggerState↔StrictSwiftLogger is intentional encapsulation
 
 /// Thread-safe storage for log level using os_unfair_lock (or NSLock on Linux)
 /// SAFETY: @unchecked Sendable is safe because all mutable state (_minLevel) is
@@ -69,7 +69,7 @@ public enum StrictSwiftLogger: Sendable {
     /// 1. setMinLevel() at runtime (highest priority)
     /// 2. STRICTSWIFT_LOG_LEVEL environment variable
     /// 3. Default: .warning
-    // strictswift:ignore global_state -- Intentional: logger level must be globally accessible
+    // strictswift:ignore global-state -- Intentional: logger level must be globally accessible
     public static var minLevel: Level {
         get {
             if let level = LoggerState.shared.minLevel { return level }

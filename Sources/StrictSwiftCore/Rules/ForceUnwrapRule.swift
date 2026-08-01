@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects force unwraps in Swift code
 public final class ForceUnwrapRule: Rule {
-    public var id: String { "force_unwrap" }
+    public var id: String { "force-unwrap" }
     public var name: String { "Force Unwrap" }
     public var description: String { "Detects force unwrapping of optional values" }
     public var category: RuleCategory { .safety }
@@ -55,13 +55,14 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
         
         // Build the violation with structured fixes
         var builder = ViolationBuilder(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             location: location
         )
         .message("Force unwrap (!) of optional value. Consider using optional binding or guard let")
         .suggestFix("Replace with optional binding: if let \(bindingName) = \(expression) { ... }")
         .severity(.error)
+        .matchedConstruct(node.trimmedDescription)
         
         // Add structured fix for nil-coalescing operator (simplest fix)
         let nilCoalescingFix = StructuredFix(
@@ -69,9 +70,9 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
             kind: .replace,
             edits: [TextEdit(range: range, newText: "\(expression) ?? <#default#>")],
             isPreferred: false,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Replace force unwrap with nil-coalescing operator",
-            ruleId: "force_unwrap"
+            ruleId: "force-unwrap"
         )
         builder = builder.addStructuredFix(nilCoalescingFix)
         
@@ -81,9 +82,9 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
             kind: .replace,
             edits: [TextEdit(range: range, newText: "\(expression)?")],
             isPreferred: false,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Replace force unwrap with optional chaining",
-            ruleId: "force_unwrap"
+            ruleId: "force-unwrap"
         )
         builder = builder.addStructuredFix(optionalChainingFix)
         
@@ -93,49 +94,10 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
 
         violations.append(builder.build())
 
-        return .skipChildren
-    }
-
-    public override func visit(_ node: OptionalChainingExprSyntax) -> SyntaxVisitorContinueKind {
-        // Look for force unwrap within optional chaining (e.g., value!.property)
-        if let forcedValue = node.expression.as(ForceUnwrapExprSyntax.self) {
-            let location = sourceFile.location(for: forcedValue.position)
-            
-            // Get the expression being force-unwrapped
-            let expression = forcedValue.expression.description.trimmingCharacters(in: .whitespaces)
-            
-            // Calculate the source range
-            let startLocation = sourceFile.location(for: forcedValue.position)
-            let endLocation = sourceFile.location(for: forcedValue.endPosition)
-            let range = SourceRange(start: startLocation, end: endLocation)
-
-            var builder = ViolationBuilder(
-                ruleId: "force_unwrap",
-                category: .safety,
-                location: location
-            )
-            .message("Force unwrap in optional chaining. Consider safe optional chaining instead")
-            .suggestFix("Replace '?' instead of '!' if nil values are acceptable")
-            .severity(.error)
-            
-            // Add structured fix to replace ! with ?
-            let optionalFix = StructuredFix(
-                title: "Replace ! with ?",
-                kind: .replace,
-                edits: [TextEdit(range: range, newText: "\(expression)?")],
-                isPreferred: true,
-                confidence: .safe,
-                description: "Replace force unwrap with optional chaining",
-                ruleId: "force_unwrap"
-            )
-            builder = builder.addStructuredFix(optionalFix)
-
-            violations.append(builder.build())
-        }
-
+        // Nested force unwraps are distinct policy violations.
         return .visitChildren
     }
-    
+
     /// Generate a reasonable binding name from an expression
     private func generateBindingName(from expression: String) -> String {
         // Remove common prefixes and clean up
