@@ -1,0 +1,483 @@
+import ArgumentParser
+import Foundation
+import SwiftAssistCore
+
+struct ReviewCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "review",
+        abstract: "Review change shape, repository policy, intent evidence and long-term health",
+        subcommands: [
+            ReviewChangeCommand.self, ReviewChallengeCommand.self,
+            ReviewCompareCommand.self, ReviewOperatorsCommand.self,
+        ]
+    )
+}
+
+private struct ReviewChallengeCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "challenge",
+        abstract: "Challenge changed production code with bounded mutations in disposable workspaces"
+    )
+    @Option(name: .long, help: "Complete swiftassist-change-review JSON artifact")
+    var review: String
+    @Option(name: .long) var maximumMutations = 8
+    @Option(name: .long, parsing: .upToNextOption) var `operator`: [String] = []
+    @Flag(name: .long) var failOnSurvivor = false
+    @Flag(name: .long) var allowNetworkPackageResolution = false
+    @Option(name: .long) var timeoutSeconds = 600
+    @Option(name: .long, help: "Test scope (full|selected)") var tests = "full"
+    @Option(name: .long, help: "Feature specification supplying selected-test evidence") var specification: String?
+    @Option(name: .long, help: "Review policy supplying typed test runners") var policy: String?
+    @Option(name: .long, help: "Write challenge.json and SHA-256-addressed logs beneath this directory") var output: String?
+    @Option(name: .long) var format = "agent"
+    @Option(name: .long) var budgetBytes = 16_000
+
+    func validate() throws {
+        guard maximumMutations > 0 else { throw ValidationError("--maximum-mutations must be greater than zero.") }
+        guard timeoutSeconds > 0 else { throw ValidationError("--timeout-seconds must be greater than zero.") }
+        guard budgetBytes >= 256 else { throw ValidationError("--budget-bytes must be at least 256.") }
+        guard ["human", "json", "agent"].contains(format.lowercased()) else {
+            throw ValidationError("--format must be human, json, or agent.")
+        }
+        guard TestChallengeRequest.TestMode(rawValue: tests) != nil else {
+            throw ValidationError("--tests must be full or selected.")
+        }
+    }
+
+    func run() throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        let artifact = try ReviewArtifactLoader.loadChangeReview(from: resolve(review, root: root))
+        let explicitPolicy = try policy.map { try ReviewDocumentLoader.loadPolicy(from: resolve($0, root: root)) }
+            ?? ReviewDocumentLoader.discoverPolicy(in: root)
+        let feature = try specification.map { try ReviewDocumentLoader.loadSpecification(from: resolve($0, root: root)) }
+        let result = try TestChallengeEngine().challenge(TestChallengeRequest(
+            projectRoot: root,
+            review: artifact,
+            maximumMutations: maximumMutations,
+            operatorIDs: Set(`operator`),
+            allowNetworkPackageResolution: allowNetworkPackageResolution,
+            timeoutSeconds: timeoutSeconds,
+            testMode: TestChallengeRequest.TestMode(rawValue: tests)!,
+            policy: explicitPolicy,
+            specification: feature
+        ))
+        if let output {
+            let directory = resolve(output, root: root)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try encode(result).write(to: directory.appendingPathComponent("challenge.json"), options: .atomic)
+            let logs = directory.appendingPathComponent("logs")
+            try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+            for value in result.outputs {
+                guard ReviewArtifactIdentity.sha256(Data(value.content.utf8)) == value.sha256 else {
+                    throw ValidationError("Challenge output hash mismatch for \(value.sha256).")
+                }
+                try Data(value.content.utf8).write(
+                    to: logs.appendingPathComponent("\(value.sha256).log"), options: .atomic
+                )
+            }
+        }
+        switch format.lowercased() {
+        case "json":
+            print(try BoundedReportWriter().render(result, budgetBytes: budgetBytes, projectRoot: root), terminator: "")
+        case "agent":
+            let writer = BoundedReportWriter()
+            let packet = ReviewChallengeAgentPacket(
+                report: result,
+                artifact: try writer.persist(result, projectRoot: root)
+            )
+            print(try writer.render(packet, budgetBytes: budgetBytes, projectRoot: root), terminator: "")
+        case "human":
+            var lines = ["Mutations: \(result.mutations.count); killed: \(result.killed); survived: \(result.survived)"]
+            for mutation in result.mutations where mutation.outcome == .survived {
+                lines.append("Survived: \(mutation.path):\(mutation.line) \(mutation.original) → \(mutation.mutation)")
+            }
+            print(try boundedHuman(
+                lines.joined(separator: "\n"), artifact: result,
+                budgetBytes: budgetBytes, projectRoot: root
+            ), terminator: "")
+        default: throw ValidationError("Unknown format '\(format)'. Expected human, json, or agent.")
+        }
+        if failOnSurvivor && result.survived > 0 { throw ExitCode.failure }
+    }
+}
+
+private struct ReviewChangeCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "change",
+        abstract: "Compare the current repository with an immutable baseline"
+    )
+
+    @Option(name: .long, help: "Git revision used as the immutable baseline")
+    var base: String?
+    @Option(name: .long, help: "Directory used as the baseline instead of a Git revision")
+    var before: String?
+    @Option(name: .long, help: "Explicit swiftassist-feature-specification file")
+    var specification: String?
+    @Option(name: .long, help: "Explicit swiftassist-review-policy file")
+    var policy: String?
+    @Option(name: .long, parsing: .upToNextOption, help: "Explicit matched agent benchmark run artifacts")
+    var benchmarkRun: [String] = []
+    @Option(name: .long, help: "Recorded YYYY-MM-DD date used to evaluate expiring exceptions")
+    var evaluationDate = ReviewEvaluationClock.todayUTC()
+    @Option(name: .long, help: "Write request.json, review.json, and health.json beneath this directory")
+    var output: String?
+    @Option(name: .long, help: "Output format (human|json|agent)")
+    var format = "agent"
+    @Option(name: .long) var budgetBytes = 16_000
+    @Option(name: .long) var maxItems = 50
+
+    func validate() throws {
+        if base != nil && before != nil {
+            throw ValidationError("--base and --before are mutually exclusive.")
+        }
+        guard budgetBytes >= 256 else {
+            throw ValidationError("--budget-bytes must be at least 256.")
+        }
+        guard maxItems > 0 else {
+            throw ValidationError("--max-items must be greater than zero.")
+        }
+        guard ["human", "json", "agent"].contains(format.lowercased()) else {
+            throw ValidationError("--format must be human, json, or agent.")
+        }
+    }
+
+    func run() async throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        let explicitPolicy = try policy.map {
+            try ReviewDocumentLoader.loadPolicy(from: resolve($0, root: root))
+        }
+        let feature = try specification.map {
+            try ReviewDocumentLoader.loadSpecification(from: resolve($0, root: root))
+        }
+        let benchmarks = try benchmarkRun.map { path -> ReviewBenchmarkReference in
+            let url = resolve(path, root: root)
+            let data = try Data(contentsOf: url)
+            return ReviewBenchmarkReference(
+                path: WorkspaceLoader.relativePath(url, from: root),
+                sha256: ReviewArtifactIdentity.sha256(data),
+                run: try AgentBenchmarkRun.load(from: url)
+            )
+        }
+        let report = try await ChangeReviewEngine().review(ChangeReviewRequest(
+            projectRoot: root,
+            baseRevision: before == nil ? (base ?? "HEAD") : nil,
+            beforeDirectory: before.map { resolve($0, root: root) },
+            policy: explicitPolicy,
+            specification: feature,
+            benchmarkRuns: benchmarks,
+            evaluationDate: evaluationDate
+        ))
+        if let output {
+            let directory = resolve(output, root: root)
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                throw ValidationError("--output must name a directory, not an existing file.")
+            }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let request = ReviewRequestArtifact(
+                toolVersion: report.toolVersion,
+                base: report.base,
+                candidate: report.candidate,
+                evaluationDate: report.evaluationDate,
+                reviewPolicySHA256: report.reviewPolicySHA256,
+                featureSpecificationSHA256: report.featureSpecificationSHA256,
+                benchmarkSHA256: report.benchmarkSHA256,
+                proposalReference: report.proposalReference
+            )
+            try encode(request).write(to: directory.appendingPathComponent("request.json"), options: .atomic)
+            try encode(report).write(to: directory.appendingPathComponent("review.json"), options: .atomic)
+            try encode(report.health).write(to: directory.appendingPathComponent("health.json"), options: .atomic)
+        }
+        switch format.lowercased() {
+        case "json":
+            print(try BoundedReportWriter().render(
+                report,
+                budgetBytes: budgetBytes,
+                projectRoot: root
+            ), terminator: "")
+        case "agent":
+            let writer = BoundedReportWriter()
+            let packet = ChangeReviewAgentPacket(
+                report: report,
+                artifact: try writer.persist(report, projectRoot: root)
+            )
+            print(try writer.render(packet, budgetBytes: budgetBytes, projectRoot: root), terminator: "")
+        case "human":
+            print(try boundedHuman(
+                human(report, maximumItems: maxItems), artifact: report,
+                budgetBytes: budgetBytes, projectRoot: root
+            ), terminator: "")
+        default:
+            throw ValidationError("Unknown format '\(format)'. Expected human, json, or agent.")
+        }
+        if !report.passed { throw ExitCode.failure }
+    }
+}
+
+private struct ReviewCompareCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "compare",
+        abstract: "Compare two repository-health or change-review JSON artifacts"
+    )
+    @Argument var baseline: String
+    @Argument var candidate: String
+    @Option(name: .long) var format = "agent"
+    @Option(name: .long) var budgetBytes = 12_000
+    @Option(name: .long, help: "Optional baseline swiftassist-test-challenge artifact") var baselineChallenge: String?
+    @Option(name: .long, help: "Optional candidate swiftassist-test-challenge artifact") var candidateChallenge: String?
+
+    func validate() throws {
+        guard budgetBytes >= 256 else { throw ValidationError("--budget-bytes must be at least 256.") }
+        guard ["human", "json", "agent"].contains(format.lowercased()) else {
+            throw ValidationError("--format must be human, json, or agent.")
+        }
+        guard (baselineChallenge == nil) == (candidateChallenge == nil) else {
+            throw ValidationError("--baseline-challenge and --candidate-challenge must be supplied together.")
+        }
+    }
+
+    func run() throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        let before = try decodeHealth(from: resolve(baseline, root: root))
+        let after = try decodeHealth(from: resolve(candidate, root: root))
+        let beforeChallenge = try baselineChallenge.map {
+            try ReviewArtifactLoader.loadTestChallenge(from: resolve($0, root: root))
+        }
+        let afterChallenge = try candidateChallenge.map {
+            try ReviewArtifactLoader.loadTestChallenge(from: resolve($0, root: root))
+        }
+        let result = try ChangeReviewEngine.compare(
+            baseline: before, candidate: after,
+            baselineChallenge: beforeChallenge, candidateChallenge: afterChallenge
+        )
+        switch format.lowercased() {
+        case "json":
+            print(try BoundedReportWriter().render(result, budgetBytes: budgetBytes, projectRoot: root), terminator: "")
+        case "agent":
+            let writer = BoundedReportWriter()
+            let packet = HealthComparisonAgentPacket(
+                report: result,
+                artifact: try writer.persist(result, projectRoot: root)
+            )
+            print(try writer.render(packet, budgetBytes: budgetBytes, projectRoot: root), terminator: "")
+        case "human":
+            let lines = [
+                String(format: "Production lines: %+.1f%%", result.productionLinePercentChange),
+                String(format: "Source files: %+.1f%%", result.sourceFilePercentChange),
+                String(format: "Declarations: %+.1f%%", result.declarationPercentChange),
+            ] + result.interpretation.map { "Review: \($0)" }
+            print(try boundedHuman(
+                lines.joined(separator: "\n"), artifact: result,
+                budgetBytes: budgetBytes, projectRoot: root
+            ), terminator: "")
+        default: throw ValidationError("Unknown format '\(format)'. Expected human, json, or agent.")
+        }
+    }
+}
+
+private struct ReviewOperatorsCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "operators",
+        abstract: "List the bounded mutation operators supported by review challenge"
+    )
+    @Option(name: .long, help: "Output format (human|json|markdown)") var format = "human"
+    func run() throws {
+        switch format.lowercased() {
+        case "human":
+            for value in TestChallengeEngine.operators {
+                print("\(value.id)@\(value.version)\t\(value.summary)\t\(value.supportedShape)")
+            }
+        case "json":
+            print(String(decoding: try encode(TestChallengeEngine.operators), as: UTF8.self))
+        case "markdown":
+            let sections = TestChallengeEngine.operators.map {
+                "## `\($0.id)` (version \($0.version))\n\n\($0.summary)\n\nSupported syntax shape: `\($0.supportedShape)`"
+            }
+            print("# SwiftAssist mutation operators\n\nGenerated by `swiftassist review operators --format markdown`.\n\n" + sections.joined(separator: "\n\n"))
+        default:
+            throw ValidationError("Unknown format '\(format)'. Expected human, json, or markdown.")
+        }
+    }
+}
+
+private func resolve(_ path: String, root: URL) -> URL {
+    URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
+}
+
+private func encode<T: Encodable>(_ value: T) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(value)
+}
+
+private func boundedHuman<T: Encodable>(
+    _ value: String,
+    artifact: T,
+    budgetBytes: Int,
+    projectRoot: URL
+) throws -> String {
+    let complete = value + "\n"
+    guard complete.utf8.count > budgetBytes else { return complete }
+    return try BoundedReportWriter().render(
+        artifact, budgetBytes: budgetBytes, projectRoot: projectRoot
+    )
+}
+
+private struct AgentRequirementSummary: Encodable {
+    let id: String
+    let outcome: ReviewRequirementResult.Outcome
+}
+
+private struct ChangeReviewAgentPacket: Encodable {
+    let schemaVersion = 1
+    let format = "agent-change-review"
+    let proposalReference: ReviewProposalReference
+    let base: String
+    let candidateSnapshotSHA256: String
+    let passed: Bool
+    let metrics: ReviewMetrics
+    let changedPaths: [String]
+    let changedSymbols: [String]
+    let policyFailures: [String]
+    let requirements: [AgentRequirementSummary]
+    let findingIDs: [String]
+    let advisoryLeadCount: Int
+    let limitationCount: Int
+    let artifact: AgentArtifactReference
+
+    init(report: ChangeReviewReport, artifact: AgentArtifactReference) {
+        proposalReference = report.proposalReference
+        base = report.base
+        candidateSnapshotSHA256 = report.candidateSnapshotSHA256
+        passed = report.passed
+        metrics = report.metrics
+        changedPaths = Array(Set(report.files.flatMap { [$0.previousPath, $0.path].compactMap { $0 } })).sorted()
+        changedSymbols = Array(Set(report.declarations.compactMap { ($0.after ?? $0.before)?.qualifiedName })).sorted()
+        policyFailures = report.policyResults.filter { !$0.passed }.map(\.id).sorted()
+        requirements = report.requirements.map {
+            AgentRequirementSummary(id: $0.id, outcome: $0.outcome)
+        }.sorted { $0.id < $1.id }
+        findingIDs = report.findings.map(\.stableID).sorted()
+        advisoryLeadCount = report.advisoryLeads.count + report.patternComparisons.filter { $0.evidence == .advisory }.count + report.conceptualOverlap.count
+        limitationCount = report.limitations.count
+        self.artifact = artifact
+    }
+}
+
+private struct AgentMutationSummary: Encodable {
+    let id: String
+    let operatorID: String
+    let path: String
+    let line: Int
+    let outcome: ReviewMutationOutcome
+    let commandArgvSHA256: [String]
+    let commandOutputSHA256: [String]
+}
+
+private struct ReviewChallengeAgentPacket: Encodable {
+    let schemaVersion = 1
+    let format = "agent-test-challenge"
+    let proposalReference: ReviewProposalReference
+    let reviewSnapshotSHA256: String
+    let operatorRegistrySHA256: String
+    let testScopeSHA256: String
+    let baselineTestsPassed: Bool
+    let testMode: String
+    let killed: Int
+    let survived: Int
+    let passed: Bool
+    let requirements: [AgentRequirementSummary]
+    let mutations: [AgentMutationSummary]
+    let limitationCount: Int
+    let artifact: AgentArtifactReference
+
+    init(report: TestChallengeReport, artifact: AgentArtifactReference) {
+        proposalReference = report.proposalReference
+        reviewSnapshotSHA256 = report.reviewSnapshotSHA256
+        operatorRegistrySHA256 = report.operatorRegistrySHA256
+        testScopeSHA256 = report.testScopeSHA256
+        baselineTestsPassed = report.baselineTestsPassed
+        testMode = report.testMode
+        killed = report.killed
+        survived = report.survived
+        passed = report.passed
+        requirements = report.requirementEvidence.map {
+            AgentRequirementSummary(id: $0.id, outcome: $0.outcome)
+        }.sorted { $0.id < $1.id }
+        mutations = report.mutations.map {
+            AgentMutationSummary(
+                id: $0.id, operatorID: $0.operatorID, path: $0.path,
+                line: $0.line, outcome: $0.outcome,
+                commandArgvSHA256: $0.commands.map(\.argvSHA256),
+                commandOutputSHA256: $0.commands.map(\.outputSHA256)
+            )
+        }
+        limitationCount = report.limitations.count
+        self.artifact = artifact
+    }
+}
+
+private struct HealthComparisonAgentPacket: Encodable {
+    let schemaVersion = 1
+    let format = "agent-repository-health-comparison"
+    let proposalReference: ReviewProposalReference
+    let baselineSnapshotSHA256: String
+    let candidateSnapshotSHA256: String
+    let dimensions: [RepositoryHealthDimensionChange]
+    let interpretation: [String]
+    let artifact: AgentArtifactReference
+
+    init(report: RepositoryHealthComparison, artifact: AgentArtifactReference) {
+        proposalReference = report.proposalReference
+        baselineSnapshotSHA256 = report.baseline.snapshotSHA256
+        candidateSnapshotSHA256 = report.candidate.snapshotSHA256
+        dimensions = report.dimensions
+        interpretation = report.interpretation
+        self.artifact = artifact
+    }
+}
+
+private func decodeHealth(from url: URL) throws -> RepositoryHealthReport {
+    let data = try Data(contentsOf: url)
+    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let format = object["format"] as? String else {
+        throw ValidationError("Health input must be a JSON object with a format field.")
+    }
+    switch format {
+    case "swiftassist-repository-health":
+        return try ReviewArtifactLoader.loadRepositoryHealth(from: url)
+    case "swiftassist-change-review":
+        return try ReviewArtifactLoader.loadChangeReview(from: url).health
+    default:
+        throw ValidationError("Health input must be a repository-health or change-review artifact.")
+    }
+}
+
+private func human(_ report: ChangeReviewReport, maximumItems: Int) -> String {
+    var lines = [
+        "Change review: \(report.base) → working tree",
+        "Swift files: +\(report.metrics.filesAdded) -\(report.metrics.filesRemoved) ~\(report.metrics.filesModified)",
+        "Declarations: +\(report.metrics.declarationsAdded) -\(report.metrics.declarationsRemoved) ~\(report.metrics.declarationsModified)",
+        "Public API: +\(report.metrics.publicSymbolsAdded) -\(report.metrics.publicSymbolsRemoved) (net \(report.metrics.syntaxPublicAPIGrowth)); protocols: +\(report.metrics.protocolsAdded); dependency edges: +\(report.metrics.dependencyEdgesAdded)",
+        "Policy: \(report.passed ? "passed" : "failed")",
+    ]
+    for value in report.policyResults.filter({ !$0.passed }).prefix(maximumItems) {
+        lines.append("Policy failure [\(value.id)]: \(value.detail)")
+    }
+    for value in report.requirements.prefix(maximumItems) {
+        lines.append("Intent [\(value.id)]: \(value.outcome.rawValue) — \(value.evidence.first ?? value.description)")
+    }
+    for lead in report.advisoryLeads.prefix(maximumItems) {
+        lines.append("Advisory: \(lead)")
+    }
+    for comparison in report.patternComparisons.filter({ $0.evidence == .advisory }).prefix(maximumItems) {
+        lines.append("Pattern [\(comparison.patternID)]: \(comparison.assessment)")
+    }
+    for overlap in report.conceptualOverlap.prefix(maximumItems) {
+        lines.append("Conceptual overlap: \(overlap.subject) and \(overlap.candidate); semantic identity remains unproven.")
+    }
+    if report.findings.count > maximumItems {
+        lines.append("\(report.findings.count - maximumItems) additional findings are available in JSON output.")
+    }
+    return lines.joined(separator: "\n")
+}

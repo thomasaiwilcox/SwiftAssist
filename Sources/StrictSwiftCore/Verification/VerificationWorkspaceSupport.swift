@@ -1,27 +1,28 @@
 import Foundation
 
-struct RecompositionProcessResult {
+struct VerificationProcessResult {
     let exitCode: Int32
     let output: String
     let durationSeconds: Double
     let timedOut: Bool
 }
 
-enum CampaignProcessRunner {
+enum VerificationProcessRunner {
     static func run(
         executable: String,
         arguments: [String],
         workingDirectory: URL,
         environment: [String: String] = [:],
         denyNetwork: Bool = false,
+        denyWritesTo: [URL] = [],
         timeoutSeconds: Int
-    ) -> RecompositionProcessResult {
+    ) -> VerificationProcessResult {
         let start = Date()
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("strictswift-command-\(UUID().uuidString).log")
         FileManager.default.createFile(atPath: outputURL.path, contents: nil)
         guard let handle = try? FileHandle(forWritingTo: outputURL) else {
-            return RecompositionProcessResult(
+            return VerificationProcessResult(
                 exitCode: -1,
                 output: "Unable to create command output file.",
                 durationSeconds: 0,
@@ -44,11 +45,11 @@ enum CampaignProcessRunner {
         }
 
         let process = Process()
-        if denyNetwork {
+        if denyNetwork || !denyWritesTo.isEmpty {
             #if os(macOS)
             let sandboxExecutable = "/usr/bin/sandbox-exec"
             guard FileManager.default.isExecutableFile(atPath: sandboxExecutable) else {
-                return RecompositionProcessResult(
+                return VerificationProcessResult(
                     exitCode: -1,
                     output: "Network-isolated verification is unavailable on this host.",
                     durationSeconds: Date().timeIntervalSince(start),
@@ -56,24 +57,53 @@ enum CampaignProcessRunner {
                 )
             }
             process.executableURL = URL(fileURLWithPath: sandboxExecutable)
-            process.arguments = [
-                "-p", "(version 1) (allow default) (deny network*)",
-                resolvedExecutable,
-            ] + resolvedArguments
-            #elseif os(Linux)
-            let unshareExecutable = "/usr/bin/unshare"
-            guard FileManager.default.isExecutableFile(atPath: unshareExecutable) else {
-                return RecompositionProcessResult(
-                    exitCode: -1,
-                    output: "Network-isolated verification is unavailable on this host.",
-                    durationSeconds: Date().timeIntervalSince(start),
-                    timedOut: false
-                )
+            var rules = ["(version 1)", "(allow default)"]
+            if denyNetwork { rules.append("(deny network*)") }
+            var protectedRoots = denyWritesTo.map { $0.standardizedFileURL.path }
+            protectedRoots += protectedRoots.compactMap {
+                if $0.hasPrefix("/private/") { return String($0.dropFirst("/private".count)) }
+                if $0.hasPrefix("/var/") { return "/private" + $0 }
+                return nil
             }
-            process.executableURL = URL(fileURLWithPath: unshareExecutable)
-            process.arguments = ["--net", "--", resolvedExecutable] + resolvedArguments
+            for protectedPath in Set(protectedRoots).sorted() {
+                rules.append("(deny file-write* (subpath \"\(sandboxQuoted(protectedPath))\"))")
+            }
+            process.arguments = ["-p", rules.joined(separator: " "), resolvedExecutable] + resolvedArguments
+            #elseif os(Linux)
+            if !denyWritesTo.isEmpty {
+                let bubblewrap = ["/usr/bin/bwrap", "/bin/bwrap"].first {
+                    FileManager.default.isExecutableFile(atPath: $0)
+                }
+                guard let bubblewrap else {
+                    return VerificationProcessResult(
+                        exitCode: -1,
+                        output: "Filesystem-confined verification is unavailable on this host.",
+                        durationSeconds: Date().timeIntervalSince(start),
+                        timedOut: false
+                    )
+                }
+                process.executableURL = URL(fileURLWithPath: bubblewrap)
+                var arguments = ["--bind", "/", "/"]
+                for protectedRoot in denyWritesTo.map({ $0.standardizedFileURL }) {
+                    arguments += ["--ro-bind", protectedRoot.path, protectedRoot.path]
+                }
+                arguments += ["--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", workingDirectory.path]
+                process.arguments = arguments + (denyNetwork ? ["--unshare-net"] : []) + [resolvedExecutable] + resolvedArguments
+            } else {
+                let unshareExecutable = "/usr/bin/unshare"
+                guard FileManager.default.isExecutableFile(atPath: unshareExecutable) else {
+                    return VerificationProcessResult(
+                        exitCode: -1,
+                        output: "Network-isolated verification is unavailable on this host.",
+                        durationSeconds: Date().timeIntervalSince(start),
+                        timedOut: false
+                    )
+                }
+                process.executableURL = URL(fileURLWithPath: unshareExecutable)
+                process.arguments = ["--net", "--", resolvedExecutable] + resolvedArguments
+            }
             #else
-            return RecompositionProcessResult(
+            return VerificationProcessResult(
                 exitCode: -1,
                 output: "Network-isolated verification is unsupported on this host.",
                 durationSeconds: Date().timeIntervalSince(start),
@@ -87,7 +117,8 @@ enum CampaignProcessRunner {
         process.currentDirectoryURL = workingDirectory
         process.standardOutput = handle
         process.standardError = handle
-        process.environment = ProcessInfo.processInfo.environment.merging(environment) {
+        process.environment = ProcessInfo.processInfo.environment
+            .merging(environment) {
             _, configured in configured
         }
 
@@ -96,7 +127,7 @@ enum CampaignProcessRunner {
         do {
             try process.run()
         } catch {
-            return RecompositionProcessResult(
+            return VerificationProcessResult(
                 exitCode: -1,
                 output: error.localizedDescription,
                 durationSeconds: Date().timeIntervalSince(start),
@@ -112,16 +143,21 @@ enum CampaignProcessRunner {
         }
         try? handle.synchronize()
         let output = (try? String(contentsOf: outputURL, encoding: .utf8)) ?? ""
-        return RecompositionProcessResult(
+        return VerificationProcessResult(
             exitCode: timedOut ? -2 : process.terminationStatus,
             output: output,
             durationSeconds: Date().timeIntervalSince(start),
             timedOut: timedOut
         )
     }
+
+    private static func sandboxQuoted(_ value: String) -> String {
+        value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
 }
 
-final class CampaignShadowWorkspace {
+final class VerificationWorkspace {
     enum Mode: String {
         case gitWorktree = "git-worktree-with-overlay"
         case contentCopy = "content-copy"
@@ -130,6 +166,7 @@ final class CampaignShadowWorkspace {
     let root: URL
     let mode: Mode
     let container: URL
+    let revisionIdentity: String?
     private let repositoryRoot: URL?
     private let worktreeRoot: URL?
 
@@ -137,17 +174,30 @@ final class CampaignShadowWorkspace {
         root: URL,
         mode: Mode,
         container: URL,
+        revisionIdentity: String? = nil,
         repositoryRoot: URL? = nil,
         worktreeRoot: URL? = nil
     ) {
         self.root = root
         self.mode = mode
         self.container = container
+        self.revisionIdentity = revisionIdentity
         self.repositoryRoot = repositoryRoot
         self.worktreeRoot = worktreeRoot
     }
 
-    static func create(projectRoot: URL) throws -> CampaignShadowWorkspace {
+    static func create(projectRoot: URL) throws -> VerificationWorkspace {
+        try create(projectRoot: projectRoot, revision: "HEAD", overlayCurrentContent: true)
+    }
+
+    /// Materialises an immutable repository revision for read-only comparison.
+    /// The existing verification path overlays current content; review baselines
+    /// deliberately do not, so the two snapshots cannot contaminate each other.
+    static func create(
+        projectRoot: URL,
+        revision: String,
+        overlayCurrentContent: Bool
+    ) throws -> VerificationWorkspace {
         let container = FileManager.default.temporaryDirectory
             .appendingPathComponent("strictswift-recompose-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
@@ -156,14 +206,24 @@ final class CampaignShadowWorkspace {
         )
 
         if let repositoryRoot = gitRepositoryRoot(containing: projectRoot) {
+            let resolution = VerificationProcessRunner.run(
+                executable: "git",
+                arguments: ["-C", repositoryRoot.path, "rev-parse", "--verify", "\(revision)^{commit}"],
+                workingDirectory: repositoryRoot,
+                timeoutSeconds: 30
+            )
+            let resolvedRevision = resolution.exitCode == 0
+                ? resolution.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                : revision
             let worktree = container.appendingPathComponent("worktree")
-            let add = CampaignProcessRunner.run(
+            let add = VerificationProcessRunner.run(
                 executable: "git",
                 arguments: [
                     "-C", repositoryRoot.path, "worktree", "add", "--detach",
-                    worktree.path, "HEAD",
+                    worktree.path, resolvedRevision,
                 ],
                 workingDirectory: repositoryRoot,
+                environment: ["GIT_LFS_SKIP_SMUDGE": "1"],
                 timeoutSeconds: 120
             )
             if add.exitCode == 0 {
@@ -175,20 +235,23 @@ final class CampaignShadowWorkspace {
                     ? worktree
                     : worktree.appendingPathComponent(relativeProjectPath)
                 do {
-                    try synchronizeContent(
-                        from: projectRoot,
-                        to: shadowRoot,
-                        removeExtraneous: true
-                    )
-                    return CampaignShadowWorkspace(
+                    if overlayCurrentContent {
+                        try synchronizeContent(
+                            from: projectRoot,
+                            to: shadowRoot,
+                            removeExtraneous: true
+                        )
+                    }
+                    return VerificationWorkspace(
                         root: shadowRoot,
                         mode: .gitWorktree,
                         container: container,
+                        revisionIdentity: resolvedRevision,
                         repositoryRoot: repositoryRoot,
                         worktreeRoot: worktree
                     )
                 } catch {
-                    _ = CampaignProcessRunner.run(
+                    _ = VerificationProcessRunner.run(
                         executable: "git",
                         arguments: [
                             "-C", repositoryRoot.path, "worktree", "remove",
@@ -203,10 +266,17 @@ final class CampaignShadowWorkspace {
             }
         }
 
+        guard overlayCurrentContent else {
+            try? FileManager.default.removeItem(at: container)
+            throw RecompositionError.transactionFailed(
+                "cannot materialise revision '\(revision)' because the project is not in a usable Git worktree"
+            )
+        }
+
         let copy = container.appendingPathComponent("workspace")
         try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
         try synchronizeContent(from: projectRoot, to: copy, removeExtraneous: false)
-        return CampaignShadowWorkspace(
+        return VerificationWorkspace(
             root: copy,
             mode: .contentCopy,
             container: container
@@ -215,7 +285,7 @@ final class CampaignShadowWorkspace {
 
     func cleanup() {
         if let repositoryRoot, let worktreeRoot {
-            _ = CampaignProcessRunner.run(
+            _ = VerificationProcessRunner.run(
                 executable: "git",
                 arguments: [
                     "-C", repositoryRoot.path, "worktree", "remove",
@@ -326,7 +396,7 @@ final class CampaignShadowWorkspace {
     }
 
     private static func gitRepositoryRoot(containing projectRoot: URL) -> URL? {
-        let result = CampaignProcessRunner.run(
+        let result = VerificationProcessRunner.run(
             executable: "git",
             arguments: ["-C", projectRoot.path, "rev-parse", "--show-toplevel"],
             workingDirectory: projectRoot,

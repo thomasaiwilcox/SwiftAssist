@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ImpactCompleteness: String, Codable, Sendable {
+public enum ImpactCompleteness: String, Codable, Hashable, Sendable {
     case authoritative
     case conservative
     case notProvenComplete = "not-proven-complete"

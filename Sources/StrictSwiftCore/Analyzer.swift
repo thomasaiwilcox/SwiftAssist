@@ -63,6 +63,14 @@ public final class Analyzer: Sendable {
     public func analyzeDetailed(paths: [String]) async throws -> AnalyzerResult {
         try configuration.validate()
         let snapshot = try await loadWorkspace(paths: paths)
+        return try await analyzeDetailed(snapshot: snapshot)
+    }
+
+    /// Runs analysis against an already parsed immutable workspace. Change
+    /// review uses this entry point to guarantee that inventory and findings
+    /// refer to exactly the same candidate bytes.
+    public func analyzeDetailed(snapshot: WorkspaceSnapshot) async throws -> AnalyzerResult {
+        try configuration.validate()
         let scope = configuration.advanced.scopeSettings.scope
         let roles: [SourceRole] = scope == .all
             ? [.production, .test]

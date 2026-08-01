@@ -15,14 +15,116 @@ final class CLIInspectionContractTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(".swiftassist"), withIntermediateDirectories: true
+        )
+        try "schema: 1\nformat: swiftassist-review-policy\n".write(
+            to: root.appendingPathComponent(".swiftassist/review.yml"),
+            atomically: true, encoding: .utf8
+        )
 
         let impact = try inspect("impact", subject: "Item", workingDirectory: root)
         let context = try inspect("context", subject: "Item", workingDirectory: root)
 
         XCTAssertEqual(impact["format"] as? String, "agent-impact")
-        XCTAssertEqual(context["format"] as? String, "agent-context")
+        XCTAssertEqual(context["format"] as? String, "agent-governed-context")
         XCTAssertNil(impact["excerpts"])
-        XCTAssertNotNil(context["excerpts"])
+        XCTAssertNotNil((context["context"] as? [String: Any])?["excerpts"])
+        XCTAssertEqual((context["reviewPolicy"] as? [String: Any])?["format"] as? String, "swiftassist-review-policy")
+    }
+
+    func testReviewRegistryIsAvailableThroughPrimaryAndCompatibilityExecutables() throws {
+        for name in ["swiftassist", "strictswift"] {
+            let process = Process()
+            process.executableURL = try executable(named: name)
+            process.arguments = ["review", "operators", "--format", "json"]
+            let stdout = Pipe()
+            process.standardOutput = stdout
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            let values = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: stdout.fileHandleForReading.readDataToEndOfFile()) as? [[String: Any]]
+            )
+            XCTAssertEqual(values.count, 6)
+            XCTAssertTrue(values.allSatisfy { ($0["version"] as? Int) == 1 })
+        }
+    }
+
+    func testReviewHumanJSONAndAgentFormatsHonorByteBudgetWithCompleteArtifact() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-cli-review-\(UUID().uuidString)")
+        let before = root.appendingPathComponent("before")
+        let candidate = root.appendingPathComponent("candidate")
+        for directory in [before, candidate] {
+            try FileManager.default.createDirectory(
+                at: directory.appendingPathComponent("Sources/App"),
+                withIntermediateDirectories: true
+            )
+        }
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        try "struct Before {}\n".write(
+            to: before.appendingPathComponent("Sources/App/Value.swift"),
+            atomically: true, encoding: .utf8
+        )
+        try (0..<80).map { "public struct Value\($0) {}" }.joined(separator: "\n").write(
+            to: candidate.appendingPathComponent("Sources/App/Value.swift"),
+            atomically: true, encoding: .utf8
+        )
+
+        for format in ["human", "json", "agent"] {
+            let process = Process()
+            process.executableURL = try swiftAssistExecutable()
+            process.arguments = [
+                "review", "change", "--before", before.path,
+                "--format", format, "--budget-bytes", "512",
+            ]
+            process.currentDirectoryURL = candidate
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.standardOutput = stdout
+            process.standardError = stderr
+            try process.run()
+            process.waitUntilExit()
+            let output = stdout.fileHandleForReading.readDataToEndOfFile()
+            let error = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            XCTAssertEqual(process.terminationStatus, 0, error)
+            XCTAssertLessThanOrEqual(output.count, 512)
+            if format == "human", output.first != 123 {
+                XCTAssertTrue(String(decoding: output, as: UTF8.self).contains("Change review:"))
+                continue
+            }
+            let envelope = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: output) as? [String: Any]
+            )
+            XCTAssertEqual(envelope["format"] as? String, "swiftassist-artifact-reference")
+            let artifact = try XCTUnwrap(envelope["artifact"] as? [String: Any])
+            let path = try XCTUnwrap(artifact["path"] as? String)
+            let bytes = try Data(contentsOf: candidate.appendingPathComponent(path))
+            XCTAssertEqual(bytes.count, artifact["byteCount"] as? Int)
+        }
+
+        let agent = Process()
+        agent.executableURL = try swiftAssistExecutable()
+        agent.arguments = [
+            "review", "change", "--before", before.path,
+            "--format", "agent", "--budget-bytes", "20000",
+        ]
+        agent.currentDirectoryURL = candidate
+        let agentOutput = Pipe()
+        agent.standardOutput = agentOutput
+        try agent.run()
+        agent.waitUntilExit()
+        XCTAssertEqual(agent.terminationStatus, 0)
+        let packet = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: agentOutput.fileHandleForReading.readDataToEndOfFile()
+            ) as? [String: Any]
+        )
+        XCTAssertEqual(packet["format"] as? String, "agent-change-review")
+        XCTAssertNotNil(packet["artifact"])
+        XCTAssertNil(packet["files"])
+        XCTAssertNil(packet["outputs"])
     }
 
     private func inspect(
@@ -57,9 +159,13 @@ final class CLIInspectionContractTests: XCTestCase {
     }
 
     private func swiftAssistExecutable() throws -> URL {
+        try executable(named: "swiftassist")
+    }
+
+    private func executable(named name: String) throws -> URL {
         let executable = Bundle(for: Self.self).bundleURL
             .deletingLastPathComponent()
-            .appendingPathComponent("swiftassist")
+            .appendingPathComponent(name)
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw CocoaError(.fileNoSuchFile)
         }

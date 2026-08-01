@@ -19,6 +19,7 @@ struct SwiftAssistCLI: AsyncParsableCommand {
             FeedbackCommand.self,
             BenchmarkCommand.self,
             InspectCommand.self,
+            ReviewCommand.self,
             TransformCommand.self,
             RecomposeCommand.self
         ],

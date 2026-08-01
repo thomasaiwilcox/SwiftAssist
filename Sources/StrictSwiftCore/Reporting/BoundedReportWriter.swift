@@ -44,25 +44,31 @@ public struct BoundedReportWriter: Sendable {
             return String(decoding: full, as: UTF8.self) + "\n"
         }
 
-        let hash = SHA256Digest.hexDigest(full)
-        let relativePath = ".swiftassist/artifacts/reports/\(hash).json"
-        let url = projectRoot.appendingPathComponent(relativePath)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try full.write(to: url, options: .atomic)
-        let reference = BoundedArtifactReport(
-            artifact: AgentArtifactReference(
-                path: relativePath,
-                sha256: hash,
-                byteCount: full.count
-            )
-        )
+        let reference = BoundedArtifactReport(artifact: try persist(full, projectRoot: projectRoot))
         let bounded = try encoder.encode(reference)
         guard bounded.count <= budgetBytes else {
             throw WorkspaceError.invalidReportBudget(budgetBytes)
         }
         return String(decoding: bounded, as: UTF8.self) + "\n"
+    }
+
+    public func persist<T: Encodable>(
+        _ value: T,
+        projectRoot: URL
+    ) throws -> AgentArtifactReference {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try persist(encoder.encode(value), projectRoot: projectRoot)
+    }
+
+    private func persist(_ full: Data, projectRoot: URL) throws -> AgentArtifactReference {
+        let hash = SHA256Digest.hexDigest(full)
+        let relativePath = ".swiftassist/artifacts/reports/\(hash).json"
+        let url = projectRoot.appendingPathComponent(relativePath)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try full.write(to: url, options: .atomic)
+        return AgentArtifactReference(path: relativePath, sha256: hash, byteCount: full.count)
     }
 }

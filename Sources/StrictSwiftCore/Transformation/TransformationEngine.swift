@@ -174,7 +174,7 @@ public struct TransformationEngine: Sendable {
         allowNetwork: Bool,
         swiftAssistExecutable: URL?
     ) async throws -> TransformationProofBundle {
-        let shadow = try CampaignShadowWorkspace.create(projectRoot: preparation.root)
+        let shadow = try VerificationWorkspace.create(projectRoot: preparation.root)
         defer { shadow.cleanup() }
         let descriptor = try descriptor(for: preparation.plan.recipe)
         try validateEmbeddedContract(preparation.plan, descriptor: descriptor)
@@ -193,7 +193,7 @@ public struct TransformationEngine: Sendable {
 
     private func baselineProgress(
         _ preparation: TransformationApplicationPreparation,
-        shadow: CampaignShadowWorkspace,
+        shadow: VerificationWorkspace,
         descriptor: TransformationDescriptor,
         scratch: URL,
         allowNetwork: Bool,
@@ -213,7 +213,7 @@ public struct TransformationEngine: Sendable {
 
     private func renderProgress(
         _ preparation: TransformationApplicationPreparation,
-        shadow: CampaignShadowWorkspace,
+        shadow: VerificationWorkspace,
         descriptor: TransformationDescriptor,
         progress: TransformationCampaignProgress
     ) throws -> TransformationCampaignProgress {
@@ -243,7 +243,7 @@ public struct TransformationEngine: Sendable {
 
     private func semanticProgress(
         _ preparation: TransformationApplicationPreparation,
-        shadow: CampaignShadowWorkspace,
+        shadow: VerificationWorkspace,
         descriptor: TransformationDescriptor,
         progress: TransformationCampaignProgress
     ) async throws -> TransformationCampaignProgress {
@@ -281,7 +281,7 @@ public struct TransformationEngine: Sendable {
 
     private func postProgress(
         _ preparation: TransformationApplicationPreparation,
-        shadow: CampaignShadowWorkspace,
+        shadow: VerificationWorkspace,
         descriptor: TransformationDescriptor,
         scratch: URL,
         allowNetwork: Bool,
@@ -746,7 +746,7 @@ public struct TransformationEngine: Sendable {
         var outputs: [String: String] = [:]
         var failed = false
         for invocation in invocations {
-            let result = CampaignProcessRunner.run(
+            let result = VerificationProcessRunner.run(
                 executable: invocation.executable,
                 arguments: invocation.arguments,
                 workingDirectory: workspace,

@@ -15,6 +15,7 @@ struct InspectCommand: AsyncParsableCommand {
             InspectTestsCommand.self,
             InspectImpactCommand.self,
             InspectContextCommand.self,
+            InspectProvenanceCommand.self,
         ]
     )
 }
@@ -212,27 +213,284 @@ private struct InspectContextCommand: AsyncParsableCommand, WorkspaceInspectionC
     @Option(name: .long) var format = "agent"
     @Option(name: .long) var budgetBytes = 12_000
     @Option(name: .long) var maxItems = 20
+    @Option(name: .long, help: "Include an explicit swiftassist-feature-specification in the context packet")
+    var specification: String?
     func run() async throws {
+        let snapshot = try await snapshot()
         let packet = ContextAnalyzer().inspect(
             subject: subject,
-            in: try await snapshot(),
+            in: snapshot,
             maximumItemsPerGroup: maxItems
         )
-        try render(packet) {
-            var lines = ["Context for \(packet.subject)"]
-            if let declaration = packet.declaration {
-                lines.append("\(declaration.signature) — \(declaration.path):\(declaration.line)")
-            }
-            lines.append(contentsOf: packet.excerpts.map {
-                "\($0.path):\($0.startLine)-\($0.endLine)\n\($0.source)"
-            })
-            if !packet.recipeCandidates.isEmpty {
-                lines.append("Candidate recipes: " + packet.recipeCandidates.map(\.versionedID).joined(separator: ", "))
-            }
-            lines.append(humanImpact(packet.impact))
-            return lines.joined(separator: "\n")
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        let spec = try specification.map {
+            try ReviewDocumentLoader.loadSpecification(
+                from: URL(fileURLWithPath: $0, relativeTo: root).standardizedFileURL
+            )
+        }
+        let policy = try ReviewDocumentLoader.discoverPolicy(in: root)
+        let acceptedReviews = try discoverAcceptedReviews(
+            subject: subject, root: root, maximumItems: maxItems
+        )
+        let governed = GovernedContextPacket(
+            context: packet,
+            specification: spec,
+            reviewPolicy: policy,
+            acceptedReviews: acceptedReviews,
+            proposalReference: ReviewProposalReference(
+                relevantSections: [
+                    "§1 Executive decision", "§9 Feature specification",
+                    "§16.2 Existing integration points",
+                ]
+            )
+        )
+        try render(governed) {
+            humanContext(packet, specification: spec, policy: policy, acceptedReviews: acceptedReviews)
         }
     }
+}
+
+private struct InspectProvenanceCommand: AsyncParsableCommand, WorkspaceInspectionCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "provenance",
+        abstract: "Explain source identity and available change lineage for a symbol"
+    )
+    @Argument var subject: String
+    @Argument var paths: [String] = []
+    @Option(name: .long) var format = "agent"
+    @Option(name: .long) var budgetBytes = 12_000
+    @Option(name: .long) var maxItems = 20
+
+    func run() async throws {
+        let snapshot = try await snapshot()
+        let values = Array(snapshot.index.declarations(matching: subject).prefix(maxItems))
+        let lineage = try discoverLineage(subject: subject, root: snapshot.projectRoot, maximumItems: maxItems)
+        let packet = ProvenanceInspectionPacket(
+            subject: subject,
+            declarations: values,
+            classifications: values.map { declaration in
+                lineage.contains {
+                    $0.kind == "transformation-plan" && $0.affectedPaths.contains(declaration.path)
+                }
+                    ? "validated-transformation-lineage"
+                    : "unclassified"
+            },
+            lineageArtifacts: lineage,
+            proposalReference: ReviewProposalReference(
+                relevantSections: ["§14 Provenance and lineage", "§15 Evidence and gating"]
+            ),
+            limitations: [
+                "Source hashes and locations are deterministic.",
+                "Only schema-valid saved transformation plans and matching proofs are linked.",
+                "Authorship and original product intent are unproven unless a validated artifact records them.",
+            ]
+        )
+        try render(packet) {
+            values.isEmpty
+                ? "No declaration named \(subject) was found."
+                : values.map { "\($0.qualifiedName) — \($0.path):\($0.line) [\($0.sha256)]" }.joined(separator: "\n")
+        }
+    }
+}
+
+private struct GovernedContextPacket: Encodable {
+    let schemaVersion = 1
+    let format = "agent-governed-context"
+    let context: ContextPacket
+    let specification: FeatureSpecification?
+    let reviewPolicy: ReviewPolicy?
+    let acceptedReviews: [ReviewContextArtifact]
+    let proposalReference: ReviewProposalReference
+}
+
+private struct ReviewContextArtifact: Encodable {
+    let path: String
+    let sha256: String
+    let candidateSnapshotSHA256: String
+    let relevantSymbols: [String]
+}
+
+private struct ProvenanceInspectionPacket: Encodable {
+    let schemaVersion = 1
+    let format = "swiftassist-provenance"
+    let subject: String
+    let declarations: [IndexedDeclaration]
+    let classifications: [String]
+    let lineageArtifacts: [ProvenanceLineageArtifact]
+    let proposalReference: ReviewProposalReference
+    let limitations: [String]
+}
+
+private struct ProvenanceLineageArtifact: Encodable {
+    let kind: String
+    let path: String
+    let sha256: String
+    let intentID: String?
+    let recipe: String?
+    let candidateSnapshotSHA256: String?
+    let verificationStatus: String?
+    let affectedPaths: [String]
+}
+
+private func discoverLineage(
+    subject: String,
+    root: URL,
+    maximumItems: Int
+) throws -> [ProvenanceLineageArtifact] {
+    var plansBySHA: [String: ProvenanceLineageArtifact] = [:]
+    var proofData: [(String, Data)] = []
+    for directoryName in [".swiftassist", ".strictswift"] {
+        let directory = root.appendingPathComponent(directoryName)
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+        ) else { continue }
+        for case let url as URL in enumerator where url.pathExtension == "json" {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isSymbolicLink != true, values.isRegularFile == true else { continue }
+            let data = try Data(contentsOf: url)
+            if let plan = try? JSONDecoder().decode(TransformationPlan.self, from: data),
+               (try? plan.validateContract()) != nil {
+                let affectedPaths = plan.operations.compactMap { operation -> String? in
+                    let affectsSubject = operation.affectedSymbols.contains {
+                        $0 == subject || $0.split(separator: ".").last.map(String.init) == subject
+                    }
+                    guard affectsSubject, operation.kind != .delete,
+                          let output = operation.outputSHA256,
+                          let bytes = try? Data(
+                            contentsOf: root.appendingPathComponent(operation.path)
+                          ),
+                          ReviewArtifactIdentity.sha256(bytes) == output else { return nil }
+                    return operation.path
+                }.sorted()
+                guard !affectedPaths.isEmpty else { continue }
+                let hash = ReviewArtifactIdentity.sha256(data)
+                plansBySHA[hash] = ProvenanceLineageArtifact(
+                    kind: "transformation-plan",
+                    path: WorkspaceLoader.relativePath(url, from: root),
+                    sha256: hash,
+                    intentID: plan.intentID,
+                    recipe: plan.recipe,
+                    candidateSnapshotSHA256: plan.sourceSnapshotSHA256,
+                    verificationStatus: nil,
+                    affectedPaths: affectedPaths
+                )
+            } else if (try? JSONDecoder().decode(TransformationProofBundle.self, from: data)) != nil {
+                proofData.append((WorkspaceLoader.relativePath(url, from: root), data))
+            } else if let review = try? ReviewArtifactLoader.loadChangeReview(from: url),
+                      review.declarations.contains(where: {
+                          let identity = $0.after ?? $0.before
+                          return identity?.qualifiedName == subject || identity?.qualifiedName.split(separator: ".").last.map(String.init) == subject
+                      }) {
+                let hash = ReviewArtifactIdentity.sha256(data)
+                plansBySHA["review:\(hash)"] = ProvenanceLineageArtifact(
+                    kind: "change-review", path: WorkspaceLoader.relativePath(url, from: root),
+                    sha256: hash, intentID: nil, recipe: nil,
+                    candidateSnapshotSHA256: review.candidateSnapshotSHA256,
+                    verificationStatus: review.passed ? "passed" : "failed",
+                    affectedPaths: review.declarations.compactMap {
+                        let identity = $0.after ?? $0.before
+                        guard identity?.qualifiedName == subject ||
+                                identity?.qualifiedName.split(separator: ".").last.map(String.init) == subject else {
+                            return nil
+                        }
+                        return identity?.path
+                    }.sorted()
+                )
+            }
+        }
+    }
+    var result = Array(plansBySHA.values)
+    for (path, data) in proofData {
+        guard let proof = try? JSONDecoder().decode(TransformationProofBundle.self, from: data),
+              proof.schemaVersion == 1,
+              proof.format == "swiftassist-transformation-proof",
+              isCanonicalSHA256(proof.planSHA256),
+              isCanonicalSHA256(proof.beforeSourceSnapshotSHA256),
+              isCanonicalSHA256(proof.afterSourceSnapshotSHA256),
+              let plan = plansBySHA[proof.planSHA256],
+              let intentID = plan.intentID, proof.intentID == intentID,
+              let recipe = plan.recipe, proof.recipe == recipe else { continue }
+        result.append(ProvenanceLineageArtifact(
+            kind: "transformation-proof",
+            path: path,
+            sha256: ReviewArtifactIdentity.sha256(data),
+            intentID: plan.intentID,
+            recipe: plan.recipe,
+            candidateSnapshotSHA256: proof.afterSourceSnapshotSHA256,
+            verificationStatus: proof.status.rawValue,
+            affectedPaths: plan.affectedPaths
+        ))
+    }
+    return Array(result.sorted { ($0.kind, $0.path) < ($1.kind, $1.path) }.prefix(maximumItems))
+}
+
+private func isCanonicalSHA256(_ value: String) -> Bool {
+    value.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+}
+
+private func discoverAcceptedReviews(
+    subject: String,
+    root: URL,
+    maximumItems: Int
+) throws -> [ReviewContextArtifact] {
+    var result: [ReviewContextArtifact] = []
+    for directoryName in [".swiftassist/reviews", ".strictswift/reviews"] {
+        let directory = root.appendingPathComponent(directoryName)
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+        ) else { continue }
+        for case let url as URL in enumerator where url.pathExtension == "json" {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  let review = try? ReviewArtifactLoader.loadChangeReview(from: url),
+                  review.passed else { continue }
+            let symbols = Set(review.declarations.compactMap { ($0.after ?? $0.before)?.qualifiedName })
+            guard symbols.contains(where: {
+                $0 == subject || $0.split(separator: ".").last.map(String.init) == subject
+            }) else { continue }
+            let data = try Data(contentsOf: url)
+            result.append(ReviewContextArtifact(
+                path: WorkspaceLoader.relativePath(url, from: root),
+                sha256: ReviewArtifactIdentity.sha256(data),
+                candidateSnapshotSHA256: review.candidateSnapshotSHA256,
+                relevantSymbols: symbols.filter {
+                    $0 == subject || $0.split(separator: ".").last.map(String.init) == subject
+                }.sorted()
+            ))
+        }
+    }
+    return Array(result.sorted { $0.path < $1.path }.prefix(maximumItems))
+}
+
+private func humanContext(
+    _ packet: ContextPacket,
+    specification: FeatureSpecification?,
+    policy: ReviewPolicy?,
+    acceptedReviews: [ReviewContextArtifact]
+) -> String {
+    var lines = ["Context for \(packet.subject)"]
+    if let specification {
+        lines.append("Feature intent: \(specification.feature)")
+        lines.append(contentsOf: specification.requirements.map { "Requirement \($0.id): \($0.description)" })
+    }
+    if let policy {
+        lines.append("Review policy: \(policy.patterns.count) patterns, \(policy.exceptions.count) exceptions")
+        lines.append(contentsOf: policy.patterns.map { "Pattern \($0.id): exemplars \($0.exemplars.map(\.symbol).joined(separator: ", "))" })
+    }
+    lines.append(contentsOf: acceptedReviews.map { "Accepted review: \($0.path) [\($0.sha256)]" })
+    if let declaration = packet.declaration {
+        lines.append("\(declaration.signature) — \(declaration.path):\(declaration.line)")
+    }
+    lines.append(contentsOf: packet.excerpts.map {
+        "\($0.path):\($0.startLine)-\($0.endLine)\n\($0.source)"
+    })
+    if !packet.recipeCandidates.isEmpty {
+        lines.append("Candidate recipes: " + packet.recipeCandidates.map(\.versionedID).joined(separator: ", "))
+    }
+    lines.append(humanImpact(packet.impact))
+    return lines.joined(separator: "\n")
 }
 
 private struct InspectionListReport: Encodable {

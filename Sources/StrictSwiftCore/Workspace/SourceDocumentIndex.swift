@@ -14,6 +14,14 @@ public struct IndexedDeclaration: Codable, Hashable, Sendable {
     public let sourceRole: SourceRole
     public let sha256: String
     public let signature: String
+    public let accessibility: Accessibility
+    public let attributes: [String]
+    public let argumentLabels: [String]
+    public let inheritedTypeSpellings: [String]
+    public let isAsync: Bool
+    public let isThrowing: Bool
+    public let isMutable: Bool
+    public let returnTypeSpelling: String?
 }
 
 public struct IndexedReference: Codable, Hashable, Sendable {
@@ -61,14 +69,15 @@ public struct SourceDocumentIndex: Sendable {
 
         for file in sourceFiles.sorted(by: { $0.path < $1.path }) {
             let relativePath = WorkspaceLoader.relativePath(file.url, from: projectRoot)
-            let sourceLines = file.source().split(
-                separator: "\n",
-                omittingEmptySubsequences: false
+            let headerCollector = SourceAccurateDeclarationHeaderCollector(
+                source: file.source(), converter: file.cachedLocationConverter
             )
+            headerCollector.walk(file.tree)
             declarations.append(contentsOf: file.symbols.map { symbol in
-                let signature = symbol.location.line > 0 && symbol.location.line <= sourceLines.count
-                    ? String(sourceLines[symbol.location.line - 1]).trimmingCharacters(in: .whitespaces)
-                    : symbol.name
+                let shape = headerCollector.shape(
+                    kind: symbol.kind, name: symbol.name, line: symbol.location.line
+                )
+                let signature = shape?.header ?? symbol.name
                 return IndexedDeclaration(
                     id: symbol.id.id,
                     name: symbol.name,
@@ -81,7 +90,15 @@ public struct SourceDocumentIndex: Sendable {
                     target: file.targetName,
                     sourceRole: file.sourceRole,
                     sha256: file.contentSHA256,
-                    signature: signature
+                    signature: signature,
+                    accessibility: symbol.accessibility,
+                    attributes: symbol.attributes.map(\.name).sorted(),
+                    argumentLabels: shape?.argumentLabels ?? [],
+                    inheritedTypeSpellings: shape?.inheritedTypeSpellings ?? [],
+                    isAsync: shape?.isAsync ?? false,
+                    isThrowing: shape?.isThrowing ?? false,
+                    isMutable: shape?.isMutable ?? (symbol.kind == .variable && signature.contains("var ")),
+                    returnTypeSpelling: shape?.returnTypeSpelling
                 )
             })
 
@@ -247,5 +264,169 @@ private final class RelationshipCollector: SyntaxVisitor {
                 )
             )
         }
+    }
+}
+
+/// Captures declaration text through the opening body brace (or the complete
+/// declaration when it has no body). This keeps multiline effects, labels,
+/// inheritance, attributes, and return spellings without indexing body text.
+private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
+    struct Shape {
+        let header: String
+        let argumentLabels: [String]
+        let inheritedTypeSpellings: [String]
+        let isAsync: Bool
+        let isThrowing: Bool
+        let isMutable: Bool
+        let returnTypeSpelling: String?
+    }
+
+    private let bytes: [UInt8]
+    private let converter: SourceLocationConverter
+    private var values: [String: Shape] = [:]
+
+    init(source: String, converter: SourceLocationConverter) {
+        bytes = Array(source.utf8)
+        self.converter = converter
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    func shape(kind: SymbolKind, name: String, line: Int) -> Shape? {
+        values[key(kind, name, line)]
+    }
+
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.class, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+               inherited: inherited(node.inheritanceClause))
+        return .visitChildren
+    }
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.struct, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+               inherited: inherited(node.inheritanceClause))
+        return .visitChildren
+    }
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.enum, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+               inherited: inherited(node.inheritanceClause))
+        return .visitChildren
+    }
+    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.protocol, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+               inherited: inherited(node.inheritanceClause))
+        return .visitChildren
+    }
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.actor, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+               inherited: inherited(node.inheritanceClause))
+        return .visitChildren
+    }
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.extension, node.extendedType.trimmedDescription, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+               inherited: inherited(node.inheritanceClause))
+        return .visitChildren
+    }
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(
+            .function, node.name.text, node, end: node.body?.leftBrace.positionAfterSkippingLeadingTrivia,
+            argumentLabels: labels(node.signature.parameterClause.parameters),
+            isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil,
+            isThrowing: node.signature.effectSpecifiers?.throwsClause != nil,
+            returnType: node.signature.returnClause?.type.trimmedDescription
+        )
+        return .skipChildren
+    }
+    override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(
+            .initializer, "init", node, end: node.body?.leftBrace.positionAfterSkippingLeadingTrivia,
+            argumentLabels: labels(node.signature.parameterClause.parameters),
+            isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil,
+            isThrowing: node.signature.effectSpecifiers?.throwsClause != nil
+        )
+        return .skipChildren
+    }
+    override func visit(_ node: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.deinitializer, "deinit", node, end: node.body?.leftBrace.positionAfterSkippingLeadingTrivia)
+        return .skipChildren
+    }
+    override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(
+            .subscript, "subscript", node, end: node.accessorBlock?.leftBrace.positionAfterSkippingLeadingTrivia,
+            argumentLabels: labels(node.parameterClause.parameters),
+            returnType: node.returnClause.type.trimmedDescription
+        )
+        return .skipChildren
+    }
+    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        for binding in node.bindings {
+            guard let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else { continue }
+            record(.variable, name, node, linePosition: binding.positionAfterSkippingLeadingTrivia,
+                   isMutable: node.bindingSpecifier.text == "var",
+                   returnType: binding.typeAnnotation?.type.trimmedDescription)
+        }
+        return .skipChildren
+    }
+    override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.typeAlias, node.name.text, node); return .skipChildren
+    }
+    override func visit(_ node: AssociatedTypeDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.associatedType, node.name.text, node); return .skipChildren
+    }
+    override func visit(_ node: OperatorDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.operator, node.name.text, node); return .skipChildren
+    }
+    override func visit(_ node: PrecedenceGroupDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.precedenceGroup, node.name.text, node, end: node.groupAttributes.last?.endPositionBeforeTrailingTrivia)
+        return .skipChildren
+    }
+    override func visit(_ node: MacroDeclSyntax) -> SyntaxVisitorContinueKind {
+        record(.macro, node.name.text, node); return .skipChildren
+    }
+    override func visit(_ node: EnumCaseDeclSyntax) -> SyntaxVisitorContinueKind {
+        for element in node.elements {
+            record(.case, element.name.text, node, linePosition: element.positionAfterSkippingLeadingTrivia)
+        }
+        return .skipChildren
+    }
+
+    private func record(
+        _ kind: SymbolKind,
+        _ name: String,
+        _ node: some SyntaxProtocol,
+        end: AbsolutePosition? = nil,
+        linePosition: AbsolutePosition? = nil,
+        argumentLabels: [String] = [],
+        inherited: [String] = [],
+        isAsync: Bool = false,
+        isThrowing: Bool = false,
+        isMutable: Bool = false,
+        returnType: String? = nil
+    ) {
+        let start = node.positionAfterSkippingLeadingTrivia.utf8Offset
+        let finish = (end ?? node.endPositionBeforeTrailingTrivia).utf8Offset
+        guard start >= 0, finish >= start, finish <= bytes.count else { return }
+        let line = converter.location(for: linePosition ?? node.positionAfterSkippingLeadingTrivia).line
+        let source = String(decoding: bytes[start..<finish], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        values[key(kind, name, line)] = Shape(
+            header: source, argumentLabels: argumentLabels,
+            inheritedTypeSpellings: inherited, isAsync: isAsync,
+            isThrowing: isThrowing, isMutable: isMutable,
+            returnTypeSpelling: returnType
+        )
+    }
+
+    private func inherited(_ clause: InheritanceClauseSyntax?) -> [String] {
+        clause?.inheritedTypes.map { $0.type.trimmedDescription } ?? []
+    }
+
+    private func labels(_ parameters: FunctionParameterListSyntax) -> [String] {
+        parameters.map { parameter in
+            if parameter.firstName.text == "_" { return "_" }
+            return parameter.firstName.text
+        }
+    }
+
+    private func key(_ kind: SymbolKind, _ name: String, _ line: Int) -> String {
+        "\(kind.rawValue)|\(name)|\(line)"
     }
 }

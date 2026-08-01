@@ -98,6 +98,10 @@ Syntax-only references, representations, construction sites, tests, and switch
 associations are marked conservative or not-proven-complete. SwiftAssist never
 promotes name similarity into semantic identity.
 
+`inspect context` includes applicable review policy and relevant accepted review
+artifacts. Feature intent can be attached with `--specification feature.yml`; symbol
+lineage is available through `inspect provenance`.
+
 Declare authoritative representation families in
 `.swiftassist/representations.yml` when propagation must cross names that do not
 encode a relationship:
@@ -112,6 +116,26 @@ families:
       - { module: Persistence, symbol: DatabaseRow, policy: lossless }
       - { module: Export, symbol: TaskExport, policy: versioned-export }
 ```
+
+## Review change quality
+
+`review` compares an immutable baseline with the working tree without acquiring
+source-mutation authority:
+
+```bash
+swiftassist review change --base main --specification feature.yml --output .swiftassist/reviews/current
+swiftassist review challenge --review .swiftassist/reviews/current/review.json --specification feature.yml --maximum-mutations 8 --output .swiftassist/reviews/current/challenge
+swiftassist review compare baseline-review.json candidate-review.json
+```
+
+Review artifacts separate deterministic inventory, explicit policy checks, advisory
+architecture leads, and unproven product claims. Optional policy lives in
+`.swiftassist/review.yml`; no budget is inferred when one is not declared.
+Bounded mutations run only in disposable shadow workspaces and are network-isolated
+by default. Survivors become a process failure only with the explicit
+`--fail-on-survivor` flag. See [QualityGovernance.md](Documentation/QualityGovernance.md),
+the [acceptance map](Documentation/QualityGovernanceAcceptance.md), and the
+[versioned proposal](swiftassist-change-quality-governance-proposal-v0.1.md).
 
 `inspect representations` reports declared families as authoritative and keeps
 syntax-name candidates in a separate conservative group. `add-stored-property`

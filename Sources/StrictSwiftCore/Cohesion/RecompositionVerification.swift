@@ -82,9 +82,9 @@ public extension RecompositionEngine {
             )
         }
 
-        let shadow: CampaignShadowWorkspace
+        let shadow: VerificationWorkspace
         do {
-            shadow = try CampaignShadowWorkspace.create(projectRoot: root)
+            shadow = try VerificationWorkspace.create(projectRoot: root)
         } catch {
             checks.append(
                 .init(
@@ -983,7 +983,7 @@ private extension RecompositionEngine {
             var environment = command.environment
             environment["STRICTSWIFT_RECOMPOSITION_WORKSPACE"] = workspace.path
             environment["STRICTSWIFT_RECOMPOSITION_PHASE"] = phase
-            let result = CampaignProcessRunner.run(
+            let result = VerificationProcessRunner.run(
                 executable: executable,
                 arguments: command.arguments,
                 workingDirectory: workingDirectory,
@@ -1107,7 +1107,7 @@ private extension RecompositionEngine {
             "dump-symbol-graph", "--skip-synthesized-members",
             "--omit-extension-block-symbols",
         ]
-        let result = CampaignProcessRunner.run(
+        let result = VerificationProcessRunner.run(
             executable: "swift",
             arguments: arguments,
             workingDirectory: workspace,
@@ -1257,7 +1257,7 @@ private extension RecompositionEngine {
     func shadowDiffMatches(
         originalFileHashes: [String: String],
         operations: [RecompositionOperation],
-        shadow: CampaignShadowWorkspace
+        shadow: VerificationWorkspace
     ) -> Bool {
         var expected = originalFileHashes
         for operation in operations {
@@ -1379,7 +1379,7 @@ private extension RecompositionEngine {
         return value
     }
 
-    func commandFailureDetail(_ result: RecompositionProcessResult) -> String {
+    func commandFailureDetail(_ result: VerificationProcessResult) -> String {
         if result.timedOut {
             return "Command timed out."
         }
