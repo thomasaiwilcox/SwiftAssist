@@ -5,14 +5,21 @@ import StrictSwiftCore
 /// Analyze Swift source files for safety violations
 struct CheckCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
+        commandName: "check",
         abstract: "Analyze Swift source files for safety violations"
     )
 
     @Argument(help: "The directory or files to analyze")
-    var paths: [String] = ["Sources/"]
+    var paths: [String] = ["Sources/", "Tests/"]
+
+    @OptionGroup
+    var analysisScopeOptions: AnalysisScopeCLIOptions
+
+    @Option(name: .long, help: "Target name associated with --source-role")
+    var targetName: String?
 
     @Option(name: .long, help: "Configuration profile to use")
-    var profile: String = "critical-core"
+    var profile: String?
 
     @Option(name: .long, help: "Path to configuration file")
     var config: String?
@@ -22,6 +29,12 @@ struct CheckCommand: AsyncParsableCommand {
 
     @Option(name: .long, help: "Path to baseline file")
     var baseline: String?
+
+    @Option(name: .long, help: "Also write the rendered report to this path")
+    var output: String?
+
+    @Option(name: .long, help: "Write a completion stamp for build-tool plugin incrementality")
+    var stamp: String?
 
     @Option(name: .long, help: "Fail on errors")
     var failOnError: Bool = true
@@ -48,6 +61,15 @@ struct CheckCommand: AsyncParsableCommand {
     
     @Flag(name: .long, help: "Fail if requested semantic mode is unavailable")
     var semanticStrict: Bool = false
+
+    @Option(name: .long, help: "Comma-separated capabilities required for this run (syntax,semantic,compiler,index,project-graph,project-evidence)")
+    var requireCapabilities: String?
+
+    @Option(name: .long, help: "Path to a schema-v2 compiler evidence manifest")
+    var compilerEvidence: String?
+
+    @Option(name: .long, help: "Path to a schema-v2 Apple project evidence manifest")
+    var projectEvidence: String?
     
     // Learning options
     @Flag(name: .long, help: "Enable learning system to improve accuracy based on feedback")
@@ -68,21 +90,87 @@ struct CheckCommand: AsyncParsableCommand {
     var base: String = "origin/main"
 
     func run() async throws {
-        // Enable verbose logging if requested
+        let resolvedScopeOptions = try analysisScopeOptions.resolve()
+        try validateCLIOptions()
         if verbose {
             StrictSwiftLogger.enableVerbose()
         }
-        // Load configuration
-        let profileEnum = Profile(rawValue: profile) ?? .criticalCore
+
+        let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let effectiveConfiguration = try loadEffectiveConfiguration(
+            projectRoot: projectRoot,
+            scopeOptions: resolvedScopeOptions
+        )
+        let analysisCache = try await makeAnalysisCache(
+            projectRoot: projectRoot,
+            configuration: effectiveConfiguration
+        )
+        guard let pathSelection = try selectPaths() else { return }
+
+        let analysis = try await analyze(
+            paths: pathSelection.paths,
+            projectRoot: projectRoot,
+            configuration: effectiveConfiguration,
+            cache: analysisCache,
+            scopeOptions: resolvedScopeOptions
+        )
+        let severityFilter = parsedMinimumSeverity()
+        let violationsToReport = filteredViolations(
+            analysis.violations,
+            minimumSeverity: severityFilter
+        )
+        let metadata = AnalysisMetadata(
+            semanticStatus: analysis.semanticStatus,
+            semanticStatuses: analysis.semanticStatuses,
+            capabilities: analysis.capabilities,
+            skippedRules: analysis.skippedRules,
+            analysisScope: analysis.analysisScope,
+            sourceCounts: analysis.sourceCounts,
+            classificationWarnings: analysis.classificationWarnings
+        )
+        let report = try generateReport(
+            violations: violationsToReport,
+            metadata: metadata,
+            warnings: pathSelection.warnings,
+            minimumSeverity: severityFilter
+        )
+        try emit(report: report)
+        printOptionalStatistics(analysis)
+        try enforceExitPolicy(for: violationsToReport)
+        printHumanSummary(for: violationsToReport)
+        try writeCompletionStamp()
+    }
+
+    private func validateCLIOptions() throws {
+        guard ["human", "json", "agent", "sarif", "xcode"].contains(format.lowercased()) else {
+            throw ValidationError("Unknown format '\(format)'. Expected human, json, agent, sarif, or xcode.")
+        }
+        if let minSeverity,
+           !["error", "warning", "info", "hint"].contains(minSeverity.lowercased()) {
+            throw ValidationError("Unknown minimum severity '\(minSeverity)'. Expected error, warning, info, or hint.")
+        }
+    }
+
+    private func loadEffectiveConfiguration(
+        projectRoot: URL,
+        scopeOptions: ResolvedAnalysisScopeCLIOptions
+    ) throws -> Configuration {
+        let profileEnum: Profile
+        if let profile {
+            guard let parsed = Profile(rawValue: profile) else {
+                throw ValidationError("Unknown profile '\(profile)'. Expected: \(Profile.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
+            profileEnum = parsed
+        } else {
+            profileEnum = .standard
+        }
         
         // Use explicit config path if provided, otherwise auto-discover from workspace
         let configURL: URL?
         if let configPath = config {
             configURL = URL(fileURLWithPath: configPath)
         } else {
-            // Auto-discover config from current directory (project root)
-            let currentDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            configURL = Configuration.discover(in: currentDir)
+            configURL = Configuration.discover(in: projectRoot)
             if let url = configURL {
                 StrictSwiftLogger.info("Using configuration from \(url.path)")
             }
@@ -90,7 +178,11 @@ struct CheckCommand: AsyncParsableCommand {
         let baselineURL = baseline.map { URL(fileURLWithPath: $0) }
 
         // Apply any config file overrides and include baseline
-        let finalConfiguration = Configuration.load(from: configURL, profile: profileEnum)
+        let finalConfiguration = try Configuration.load(
+            from: configURL,
+            profile: profileEnum,
+            overrideProfile: profile != nil
+        )
 
         // Load baseline from CLI flag if provided, otherwise use baseline from config file
         var baselineConfig: BaselineConfiguration?
@@ -104,10 +196,24 @@ struct CheckCommand: AsyncParsableCommand {
         }
 
         // Parse semantic mode from CLI
-        let cliSemanticMode: SemanticMode? = semantic.flatMap { SemanticMode(rawValue: $0.lowercased()) }
+        let cliSemanticMode: SemanticMode?
+        if let semantic {
+            guard let parsed = SemanticMode(rawValue: semantic.lowercased()) else {
+                throw ValidationError("Unknown semantic mode '\(semantic)'. Expected off, hybrid, full, or auto.")
+            }
+            cliSemanticMode = parsed
+        } else {
+            cliSemanticMode = nil
+        }
         
-        // Create final configuration with proper baseline handling
-        let configurationWithBaseline = Configuration(
+        let cliRequiredCapabilities = try parseRequiredCapabilities(requireCapabilities)
+        let requiredCapabilities = finalConfiguration.requiredCapabilities.union(cliRequiredCapabilities)
+        let requiredSemanticMode: SemanticMode? = requiredCapabilities.contains(.index)
+            ? .full
+            : (requiredCapabilities.contains(.semantic) ? .hybrid : nil)
+
+        return Configuration(
+            schema: finalConfiguration.schema,
             profile: finalConfiguration.profile,
             rules: finalConfiguration.rules,
             baseline: baselineConfig,
@@ -116,135 +222,181 @@ struct CheckCommand: AsyncParsableCommand {
             maxJobs: finalConfiguration.maxJobs,
             advanced: finalConfiguration.advanced,
             useEnhancedRules: finalConfiguration.useEnhancedRules,
-            semanticMode: cliSemanticMode ?? finalConfiguration.semanticMode,
-            semanticStrict: semanticStrict ? true : finalConfiguration.semanticStrict,
+            semanticMode: cliSemanticMode ?? requiredSemanticMode ?? finalConfiguration.semanticMode,
+            semanticStrict: semanticStrict || requiredSemanticMode != nil ? true : finalConfiguration.semanticStrict,
             perRuleSemanticModes: finalConfiguration.perRuleSemanticModes,
-            perRuleSemanticStrict: finalConfiguration.perRuleSemanticStrict
+            perRuleSemanticStrict: finalConfiguration.perRuleSemanticStrict,
+            requiredCapabilities: requiredCapabilities,
+            compilerEvidence: compilerEvidence ?? finalConfiguration.compilerEvidence,
+            projectEvidence: projectEvidence ?? finalConfiguration.projectEvidence,
+            recomposition: finalConfiguration.recomposition
+        ).withAnalysisScope(
+            scopeOptions.scope,
+            testPolicy: scopeOptions.testPolicy
         )
+    }
 
-        // Set up caching (enabled by default, disable with --no-cache)
-        let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        var analysisCache: AnalysisCache?
-        
-        if !noCache {
-            analysisCache = AnalysisCache(
-                projectRoot: projectRoot,
-                configuration: configurationWithBaseline,
-                enabled: true
-            )
-            
-            if clearCache {
-                try await analysisCache?.clear()
-                print("🗑️  Cache cleared")
-            }
+    private func makeAnalysisCache(
+        projectRoot: URL,
+        configuration: Configuration
+    ) async throws -> AnalysisCache? {
+        guard !noCache else { return nil }
+        let cache = AnalysisCache(
+            projectRoot: projectRoot,
+            configuration: configuration,
+            enabled: true
+        )
+        if clearCache {
+            try await cache.clear()
+            print("🗑️  Cache cleared")
         }
-        
-        // Filter to only changed files if requested
-        // Track any analysis warnings for structured output
-        var analysisWarnings: [String] = []
-        var effectivePaths = paths
-        if onlyChanged {
-            switch try getChangedSwiftFiles(base: base) {
-            case .success(let changedFiles):
-                if changedFiles.isEmpty {
-                    // No changed files - output valid empty result in requested format
-                    let emptyViolations: [Violation] = []
-                    let emptyReport: String
-                    switch format.lowercased() {
-                    case "json":
-                        emptyReport = try JSONReporter().generateReport(emptyViolations)
-                    case "agent":
-                        let options = AgentReporterOptions(contextLines: contextLines, includeFixes: true, minSeverity: nil)
-                        emptyReport = try AgentReporter(options: options).generateReport(emptyViolations)
-                    case "sarif":
-                        emptyReport = try SARIFReporter().generateReport(emptyViolations)
-                    case "xcode":
-                        // Xcode format: output a newline so the build system knows the tool completed
-                        // Empty stdout can cause "Broken pipe" errors
-                        emptyReport = "\n"
-                    default:
-                        print("✅ No Swift files changed since \(base)")
-                        return
-                    }
-                    print(emptyReport, terminator: "")
-                    return
-                }
-                effectivePaths = changedFiles
-                if format.lowercased() == "human" {
-                    print("📝 Analyzing \(changedFiles.count) changed file(s) since \(base)")
-                }
-            case .failure(let error):
-                // Git diff failed - fall back to analyzing all requested paths
-                let warningMessage = "--only-changed ignored: \(error). Analyzing all paths."
-                // Always print warning to stderr so it's visible in CI logs regardless of output format
-                FileHandle.standardError.write("warning: \(warningMessage)\n".data(using: .utf8)!)
-                // Track warning for structured output (JSON/SARIF/agent formats)
-                analysisWarnings.append(warningMessage)
-                // effectivePaths remains unchanged (all requested paths)
-            }
-        }
+        return cache
+    }
 
-        // Analyze files using either AnalysisRunner (learning mode) or Analyzer (standard)
-        let violations: [Violation]
-        var cacheHitRate: Double = 0.0
-        var cachedFileCount: Int = 0
-        var analyzedFileCount: Int = 0
-        var learningStats: LearningStatisticsSummary?
-        var suppressedCount: Int = 0
-        
+    private func selectPaths() throws -> PathSelection? {
+        guard onlyChanged else { return PathSelection(paths: paths, warnings: []) }
+        switch try getChangedSwiftFiles(base: base) {
+        case .success(let changedFiles) where changedFiles.isEmpty:
+            try emitEmptyChangedFilesReport()
+            return nil
+        case .success(let changedFiles):
+            if format.lowercased() == "human" {
+                print("📝 Analyzing \(changedFiles.count) changed file(s) since \(base)")
+            }
+            return PathSelection(paths: changedFiles, warnings: [])
+        case .failure(let error):
+            let warning = "--only-changed ignored: \(error). Analyzing all paths."
+            if let data = "warning: \(warning)\n".data(using: .utf8) {
+                FileHandle.standardError.write(data)
+            }
+            return PathSelection(paths: paths, warnings: [warning])
+        }
+    }
+
+    private func emitEmptyChangedFilesReport() throws {
+        let emptyViolations: [Violation] = []
+        let report: String
+        switch format.lowercased() {
+        case "json":
+            report = try JSONReporter().generateReport(emptyViolations)
+        case "agent":
+            let options = AgentReporterOptions(contextLines: contextLines, includeFixes: true, minSeverity: nil)
+            report = try AgentReporter(options: options).generateReport(emptyViolations)
+        case "sarif":
+            report = try SARIFReporter().generateReport(emptyViolations)
+        case "xcode":
+            report = "\n"
+        default:
+            print("✅ No Swift files changed since \(base)")
+            return
+        }
+        print(report, terminator: "")
+    }
+
+    private func analyze(
+        paths: [String],
+        projectRoot: URL,
+        configuration: Configuration,
+        cache: AnalysisCache?,
+        scopeOptions: ResolvedAnalysisScopeCLIOptions
+    ) async throws -> CommandAnalysisResult {
         if learning {
-            // Use AnalysisRunner for learning integration
             let runner = AnalysisRunner(
-                configuration: configurationWithBaseline,
-                cache: analysisCache,
-                learning: LearningSystem(projectRoot: projectRoot)
+                configuration: configuration,
+                cache: cache,
+                learning: LearningSystem(projectRoot: projectRoot),
+                projectRoot: projectRoot,
+                sourceRole: scopeOptions.sourceRole,
+                targetName: targetName
             )
-            let result = try await runner.analyze(paths: effectivePaths)
-            violations = result.violations
-            learningStats = result.learningStats
-            suppressedCount = result.suppressedCount
-            if let cacheResult = result.cacheStats {
-                cacheHitRate = cacheResult.hitRate
-                cachedFileCount = cacheResult.cachedFiles
-                analyzedFileCount = cacheResult.analyzedFiles
-            }
-            // Note: AnalysisRunner stores to ViolationCache internally; clear if disabled
+            let result = try await runner.analyze(paths: paths)
             if noViolationCache {
                 await ViolationCache.shared.clear()
             }
-        } else {
-            // Standard analysis without learning
-            let analyzer = Analyzer(configuration: configurationWithBaseline, cache: analysisCache)
-            
-            if !noCache {
-                let result = try await analyzer.analyzeIncremental(paths: effectivePaths)
-                violations = result.violations
-                cacheHitRate = result.cacheHitRate
-                cachedFileCount = result.cachedFileCount
-                analyzedFileCount = result.analyzedFileCount
-            } else {
-                violations = try await analyzer.analyze(paths: effectivePaths)
-            }
-            
-            // Cache violations for feedback lookup even without learning mode
-            if !noViolationCache {
-                await ViolationCache.shared.storeViolations(violations)
-            }
+            return CommandAnalysisResult(
+                violations: result.violations,
+                capabilities: result.capabilities,
+                skippedRules: result.skippedRules,
+                cacheHitRate: result.cacheStats?.hitRate ?? 0,
+                cachedFileCount: result.cacheStats?.cachedFiles ?? 0,
+                analyzedFileCount: result.cacheStats?.analyzedFiles ?? 0,
+                learningStats: result.learningStats,
+                suppressedCount: result.suppressedCount,
+                analysisScope: result.analysisScope,
+                sourceCounts: result.groups.mapValues(\.sourceCount),
+                classificationWarnings: result.classificationWarnings,
+                semanticStatus: result.semanticStatus,
+                semanticStatuses: result.semanticStatuses
+            )
         }
 
-        // Parse minimum severity filter
-        let severityFilter: DiagnosticSeverity? = {
-            guard let sev = minSeverity?.lowercased() else { return nil }
-            switch sev {
-            case "error": return .error
-            case "warning": return .warning
-            case "info": return .info
-            case "hint": return .hint
-            default: return nil
-            }
-        }()
+        let analyzer = Analyzer(
+            configuration: configuration,
+            cache: cache,
+            projectRoot: projectRoot,
+            sourceRole: scopeOptions.sourceRole,
+            targetName: targetName
+        )
+        let result: CommandAnalysisResult
+        if noCache {
+            let detailed = try await analyzer.analyzeDetailed(paths: paths)
+            result = CommandAnalysisResult(
+                violations: detailed.violations,
+                capabilities: detailed.capabilities,
+                skippedRules: detailed.skippedRules,
+                analysisScope: detailed.analysisScope,
+                sourceCounts: detailed.groups.mapValues(\.sourceCount),
+                classificationWarnings: detailed.classificationWarnings,
+                semanticStatus: detailed.semanticStatus,
+                semanticStatuses: detailed.semanticStatuses
+            )
+        } else {
+            let incremental = try await analyzer.analyzeIncremental(paths: paths)
+            result = CommandAnalysisResult(
+                violations: incremental.violations,
+                capabilities: incremental.capabilities,
+                skippedRules: incremental.skippedRules,
+                cacheHitRate: incremental.cacheHitRate,
+                cachedFileCount: incremental.cachedFileCount,
+                analyzedFileCount: incremental.analyzedFileCount
+                ,
+                analysisScope: incremental.analysisScope,
+                sourceCounts: incremental.groups.mapValues(\.sourceCount),
+                classificationWarnings: incremental.classificationWarnings,
+                semanticStatus: incremental.semanticStatus,
+                semanticStatuses: incremental.semanticStatuses
+            )
+        }
+        if !noViolationCache {
+            await ViolationCache.shared.storeViolations(result.violations)
+        }
+        return result
+    }
 
-        // Output results based on format
+    private func parsedMinimumSeverity() -> DiagnosticSeverity? {
+        switch minSeverity?.lowercased() {
+        case "error": return .error
+        case "warning": return .warning
+        case "info": return .info
+        case "hint": return .hint
+        default: return nil
+        }
+    }
+
+    private func filteredViolations(
+        _ violations: [Violation],
+        minimumSeverity: DiagnosticSeverity?
+    ) -> [Violation] {
+        guard format.lowercased() != "agent", let minimumSeverity else { return violations }
+        return violations.filter { severityRank($0.severity) >= severityRank(minimumSeverity) }
+    }
+
+    private func generateReport(
+        violations: [Violation],
+        metadata: AnalysisMetadata,
+        warnings: [String],
+        minimumSeverity: DiagnosticSeverity?
+    ) throws -> String {
         let reporter: Reporter
         switch format.lowercased() {
         case "json":
@@ -253,7 +405,7 @@ struct CheckCommand: AsyncParsableCommand {
             let options = AgentReporterOptions(
                 contextLines: contextLines,
                 includeFixes: true,
-                minSeverity: severityFilter
+                minSeverity: minimumSeverity
             )
             reporter = AgentReporter(options: options)
         case "sarif":
@@ -263,66 +415,111 @@ struct CheckCommand: AsyncParsableCommand {
         default:
             reporter = HumanReporter()
         }
-
-        // Filter baseline violations for display (unless show-baseline flag is set)
-        var violationsToReport = violations
-        
-        // Apply severity filter for non-agent formats (agent format handles internally)
-        if format.lowercased() != "agent", let minSev = severityFilter {
-            violationsToReport = violations.filter { severityRank($0.severity) >= severityRank(minSev) }
-        }
-
-        // Generate report - pass analysis warnings to formats that support it
-        let report: String
         switch format.lowercased() {
         case "json":
-            report = try JSONReporter().generateReport(violationsToReport, metadata: nil, analysisWarnings: analysisWarnings)
+            return try JSONReporter().generateReport(violations, metadata: metadata, analysisWarnings: warnings)
         case "sarif":
-            report = try SARIFReporter().generateReport(violationsToReport, metadata: nil, analysisWarnings: analysisWarnings)
+            return try SARIFReporter().generateReport(violations, metadata: metadata, analysisWarnings: warnings)
         default:
-            report = try reporter.generateReport(violationsToReport)
+            return try reporter.generateReport(violations, metadata: metadata)
         }
+    }
+
+    private func emit(report: String) throws {
         print(report, terminator: "")
-        
-        // Show cache statistics if requested (skip for agent format)
+        if let output {
+            let outputURL = URL(fileURLWithPath: output)
+            try FileManager.default.createDirectory(
+                at: outputURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try report.write(to: outputURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func printOptionalStatistics(_ analysis: CommandAnalysisResult) {
         if !noCache && cacheStats && format.lowercased() != "agent" {
             print("\n📊 Cache Statistics:")
-            print("   Cache hit rate: \(String(format: "%.1f", cacheHitRate * 100))%")
-            print("   Cached files: \(cachedFileCount)")
-            print("   Analyzed files: \(analyzedFileCount)")
+            print("   Cache hit rate: \(String(format: "%.1f", analysis.cacheHitRate * 100))%")
+            print("   Cached files: \(analysis.cachedFileCount)")
+            print("   Analyzed files: \(analysis.analyzedFileCount)")
         }
-        
-        // Show learning statistics if in learning mode (skip for agent format)
         if learning && format.lowercased() != "agent" {
             print("\n📚 Learning Statistics:")
-            if suppressedCount > 0 {
-                print("   Suppressed based on feedback: \(suppressedCount)")
+            if analysis.suppressedCount > 0 {
+                print("   Suppressed based on feedback: \(analysis.suppressedCount)")
             }
-            if let stats = learningStats {
+            if let stats = analysis.learningStats {
                 print("   Rules with feedback: \(stats.rulesWithFeedback)")
                 print("   Overall accuracy: \(String(format: "%.1f%%", stats.overallAccuracy * 100))")
             }
         }
+    }
 
-        // Exit with error code if configured to do so
-        let errors = violationsToReport.filter { $0.severity == .error }
+    private func enforceExitPolicy(for violations: [Violation]) throws {
+        let errors = gateableErrors(in: violations)
         if failOnError && !errors.isEmpty {
-            // Agent format: exit silently, JSON already contains the info
-            if format.lowercased() != "agent" {
+            if format.lowercased() == "human" {
                 print("\n❌ Analysis failed with \(errors.count) error(s)")
+            } else if let message = "StrictSwift found \(errors.count) gateable error(s).\n".data(using: .utf8) {
+                // Keep JSON, SARIF, agent, and Xcode stdout machine-readable.
+                FileHandle.standardError.write(message)
             }
             throw ExitCode.failure
         }
+    }
 
-        // Human-friendly summary (skip for agent/json formats)
-        if format.lowercased() == "human" {
-            if violationsToReport.isEmpty {
-                print("\n✅ No violations found!")
-            } else {
-                let warnings = violationsToReport.filter { $0.severity == .warning }
-                print("\n⚠️ Found \(violationsToReport.count) violation(s) (\(errors.count) error(s), \(warnings.count) warning(s))")
-            }
+    private func printHumanSummary(for violations: [Violation]) {
+        guard format.lowercased() == "human" else { return }
+        guard !violations.isEmpty else {
+            print("\n✅ No violations found!")
+            return
         }
+        let advisoryCount = violations.filter { $0.evidence == .advisory }.count
+        let displayedWarnings = violations.filter {
+            $0.severity == .warning || (!$0.gateable && $0.severity == .error)
+        }
+        print("\n⚠️ Found \(violations.count) finding(s) (\(gateableErrors(in: violations).count) gateable error(s), \(displayedWarnings.count) warning(s), \(advisoryCount) advisory)")
+    }
+
+    private func gateableErrors(in violations: [Violation]) -> [Violation] {
+        violations.filter { $0.gateable && $0.severity == .error }
+    }
+
+    private func writeCompletionStamp() throws {
+        if let stamp {
+            let stampURL = URL(fileURLWithPath: stamp)
+            try FileManager.default.createDirectory(
+                at: stampURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try "strictswift-schema-v2\n".write(to: stampURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private struct PathSelection {
+        let paths: [String]
+        let warnings: [String]
+    }
+
+    private struct CommandAnalysisResult {
+        let violations: [Violation]
+        let capabilities: Set<AnalysisCapability>
+        let skippedRules: [SkippedRule]
+        var cacheHitRate: Double = 0
+        var cachedFileCount: Int = 0
+        var analyzedFileCount: Int = 0
+        var learningStats: LearningStatisticsSummary?
+        var suppressedCount: Int = 0
+        var analysisScope: AnalysisScope = .production
+        var sourceCounts: [SourceRole: Int] = [:]
+        var classificationWarnings: [String] = []
+        var semanticStatus = SemanticExecutionStatus(
+            requestedMode: .off,
+            effectiveMode: .off,
+            configurationSource: "Default"
+        )
+        var semanticStatuses: [SourceRole: SemanticExecutionStatus] = [:]
     }
     
     /// Severity ranking for filtering
@@ -333,6 +530,19 @@ struct CheckCommand: AsyncParsableCommand {
         case .info: return 2
         case .hint: return 1
         }
+    }
+
+    private func parseRequiredCapabilities(_ value: String?) throws -> Set<AnalysisCapability> {
+        guard let value, !value.isEmpty else { return [] }
+        var result = Set<AnalysisCapability>()
+        for component in value.split(separator: ",") {
+            let name = component.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let capability = AnalysisCapability(rawValue: name) else {
+                throw ValidationError("Unknown capability '\(name)'.")
+            }
+            result.insert(capability)
+        }
+        return result
     }
     
     /// Error type for git operations

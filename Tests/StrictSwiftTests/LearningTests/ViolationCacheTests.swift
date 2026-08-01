@@ -9,7 +9,7 @@ final class ViolationCacheTests: XCTestCase {
     func testStableIdConsistency() async throws {
         // Create a violation
         let violation = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -28,7 +28,7 @@ final class ViolationCacheTests: XCTestCase {
     
     func testStableIdFormat() async throws {
         let violation = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -51,7 +51,7 @@ final class ViolationCacheTests: XCTestCase {
     
     func testStableIdDifferentForDifferentViolations() async throws {
         let violation1 = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -64,7 +64,7 @@ final class ViolationCacheTests: XCTestCase {
         
         // Different message should give different ID
         let violation2 = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Another force unwrap",
@@ -77,7 +77,7 @@ final class ViolationCacheTests: XCTestCase {
         
         // Different line should give different ID
         let violation3 = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -90,7 +90,7 @@ final class ViolationCacheTests: XCTestCase {
         
         // Different rule should give different ID
         let violation4 = Violation(
-            ruleId: "force_try",
+            ruleId: "force-try",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -111,7 +111,7 @@ final class ViolationCacheTests: XCTestCase {
         // (only uses filename, not directory)
         
         let violation1 = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -123,7 +123,7 @@ final class ViolationCacheTests: XCTestCase {
         )
         
         let violation2 = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -137,6 +137,45 @@ final class ViolationCacheTests: XCTestCase {
         XCTAssertEqual(violation1.stableId, violation2.stableId,
                        "Stable ID should be portable across different directory paths")
     }
+
+    func testStableIdDistinguishesModulesAndColumns() async throws {
+        let firstModule = Violation(
+            ruleId: "force-unwrap",
+            category: .safety,
+            severity: .warning,
+            message: "Force unwrap detected",
+            location: Location(
+                file: URL(fileURLWithPath: "/checkout-a/Sources/FeatureA/Model.swift"),
+                line: 42,
+                column: 10
+            )
+        )
+        let secondModule = Violation(
+            ruleId: "force-unwrap",
+            category: .safety,
+            severity: .warning,
+            message: "Force unwrap detected",
+            location: Location(
+                file: URL(fileURLWithPath: "/checkout-b/Sources/FeatureB/Model.swift"),
+                line: 42,
+                column: 10
+            )
+        )
+        let secondColumn = Violation(
+            ruleId: firstModule.ruleId,
+            category: firstModule.category,
+            severity: firstModule.severity,
+            message: firstModule.message,
+            location: Location(
+                file: URL(fileURLWithPath: "/checkout-c/Sources/FeatureA/Model.swift"),
+                line: 42,
+                column: 20
+            )
+        )
+
+        XCTAssertNotEqual(firstModule.stableId, secondModule.stableId)
+        XCTAssertNotEqual(firstModule.stableId, secondColumn.stableId)
+    }
     
     // MARK: - Cache Tests
     
@@ -145,7 +184,7 @@ final class ViolationCacheTests: XCTestCase {
         await cache.clear()
         
         let violation = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .warning,
             message: "Force unwrap detected",
@@ -160,7 +199,7 @@ final class ViolationCacheTests: XCTestCase {
         
         let retrieved = await cache.lookup(violation.stableId)
         XCTAssertNotNil(retrieved)
-        XCTAssertEqual(retrieved?.ruleId, "force_unwrap")
+        XCTAssertEqual(retrieved?.ruleId, "force-unwrap")
         XCTAssertEqual(retrieved?.line, 42)
     }
     
@@ -178,14 +217,14 @@ final class ViolationCacheTests: XCTestCase {
         
         let violations = [
             Violation(
-                ruleId: "force_unwrap",
+                ruleId: "force-unwrap",
                 category: .safety,
                 severity: .warning,
                 message: "Force unwrap 1",
                 location: Location(file: URL(fileURLWithPath: "/test/A.swift"), line: 10, column: 5)
             ),
             Violation(
-                ruleId: "force_try",
+                ruleId: "force-try",
                 category: .safety,
                 severity: .error,
                 message: "Force try",
@@ -239,7 +278,7 @@ final class ViolationCacheTests: XCTestCase {
         await cache.clear()
         
         let violation = Violation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             category: .safety,
             severity: .error,
             message: "Test message",
@@ -255,9 +294,12 @@ final class ViolationCacheTests: XCTestCase {
         let cached = await cache.lookup(violation.stableId)
         XCTAssertNotNil(cached)
         XCTAssertEqual(cached?.stableId, violation.stableId)
-        XCTAssertEqual(cached?.ruleId, "force_unwrap")
+        XCTAssertEqual(cached?.ruleId, "force-unwrap")
         XCTAssertEqual(cached?.category, RuleCategory.safety.rawValue)
         XCTAssertEqual(cached?.severity, DiagnosticSeverity.error.rawValue)
+        XCTAssertEqual(cached?.evidence, EvidenceTier.advisory.rawValue)
+        XCTAssertEqual(cached?.provenance, FindingProvenance.syntax.rawValue)
+        XCTAssertFalse(cached?.gateable ?? true)
         XCTAssertEqual(cached?.message, "Test message")
         XCTAssertTrue(cached?.filePath.hasSuffix("TestFile.swift") ?? false)
         XCTAssertEqual(cached?.line, 99)

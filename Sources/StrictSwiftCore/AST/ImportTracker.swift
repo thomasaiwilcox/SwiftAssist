@@ -7,9 +7,13 @@ public final class ImportTracker: SyntaxAnyVisitor {
     private let fileURL: URL
     private let converter: SourceLocationConverter
 
-    public init(fileURL: URL, tree: SourceFileSyntax) {
+    public init(
+        fileURL: URL,
+        tree: SourceFileSyntax,
+        converter: SourceLocationConverter? = nil
+    ) {
         self.fileURL = fileURL
-        self.converter = SourceLocationConverter(fileName: fileURL.path, tree: tree)
+        self.converter = converter ?? SourceLocationConverter(fileName: fileURL.path, tree: tree)
         super.init(viewMode: .sourceAccurate)
     }
 

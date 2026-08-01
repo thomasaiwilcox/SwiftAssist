@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects shared mutable state between tests that can cause test isolation issues
 public final class TestIsolationRule: Rule {
-    public var id: String { "test_isolation" }
+    public var id: String { "test-isolation" }
     public var name: String { "Test Isolation" }
     public var description: String { "Detects shared mutable state between tests that can cause flaky or order-dependent tests" }
     public var category: RuleCategory { .testing }
@@ -24,9 +24,7 @@ public final class TestIsolationRule: Rule {
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        let path = sourceFile.url.path.lowercased()
-        return sourceFile.url.pathExtension == "swift" &&
-               (path.contains("test") || path.contains("spec"))
+        sourceFile.url.pathExtension == "swift" && sourceFile.isTestSource
     }
 }
 
@@ -70,7 +68,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 
                 violations.append(
                     ViolationBuilder(
-                        ruleId: "test_isolation",
+                        ruleId: "test-isolation",
                         category: .testing,
                         location: location
                     )
@@ -97,7 +95,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 let location = sourceFile.location(of: node)
                 violations.append(
                     ViolationBuilder(
-                        ruleId: "test_isolation",
+                        ruleId: "test-isolation",
                         category: .testing,
                         location: location
                     )
@@ -123,12 +121,12 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                     let location = sourceFile.location(of: node)
                     violations.append(
                         ViolationBuilder(
-                            ruleId: "test_isolation",
+                            ruleId: "test-isolation",
                             category: .testing,
                             location: location
                         )
-                        .message("File system operations in tests should use temporary directories")
-                        .suggestFix("Use FileManager.default.temporaryDirectory or NSTemporaryDirectory()")
+                        .message("File mutation has no inline temporary-directory marker; verify the test uses an isolated location")
+                        .suggestFix("Trace the URL to a unique temporary directory or use an isolated file-system dependency")
                         .severity(.info)
                         .build()
                     )
@@ -144,7 +142,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                     let location = sourceFile.location(of: node)
                     violations.append(
                         ViolationBuilder(
-                            ruleId: "test_isolation",
+                            ruleId: "test-isolation",
                             category: .testing,
                             location: location
                         )

@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects await calls inside critical sections that can cause deadlocks
 public final class CriticalSectionAwaitRule: Rule, @unchecked Sendable {
@@ -14,15 +13,12 @@ public final class CriticalSectionAwaitRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = CriticalSectionAwaitAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -83,7 +79,7 @@ private class CriticalSectionAwaitAnalyzer: SyntaxAnyVisitor {
             .message("Await call inside \(sectionType) can cause deadlocks or performance issues; consider restructuring to avoid blocking")
             .severity(.error)
             .addContext(key: "critical_section_type", value: sectionType)
-            .addContext(key: "nesting_depth", value: String(criticalSectionDepth))
+            .addContext(key: "nesting-depth", value: String(criticalSectionDepth))
             .build()
             
             violations.append(violation)

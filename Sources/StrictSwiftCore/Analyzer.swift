@@ -1,17 +1,17 @@
 import Foundation
 import SystemPackage
 
-// strictswift:ignore-file circular_dependency_graph -- Configuration↔Profile is intentional
+// strictswift:ignore-file circular-dependency -- Configuration↔Profile is intentional
 
 /// Thread-safe holder for cached RuleEngine
 private actor RuleEngineCache {
     private var engine: RuleEngine?
     
-    func getOrCreate() async -> RuleEngine {
+    func getOrCreate() throws -> RuleEngine {
         if let engine = engine {
             return engine
         }
-        let newEngine = await RuleEngine()
+        let newEngine = try RuleEngine()
         engine = newEngine
         return newEngine
     }
@@ -21,29 +21,98 @@ private actor RuleEngineCache {
 public final class Analyzer: Sendable {
     private let configuration: Configuration
     private let cache: AnalysisCache?
+    private let projectRoot: URL
+    private let authoritativeSourceRole: SourceRole?
+    private let targetName: String?
     private let ruleEngineCache = RuleEngineCache()
 
-    public init(configuration: Configuration) {
+    public init(
+        configuration: Configuration,
+        projectRoot: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
+        sourceRole: SourceRole? = nil,
+        targetName: String? = nil
+    ) {
         self.configuration = configuration
         self.cache = nil
+        self.projectRoot = projectRoot.standardizedFileURL
+        self.authoritativeSourceRole = sourceRole
+        self.targetName = targetName
     }
     
     /// Initialize with optional caching for incremental analysis
-    public init(configuration: Configuration, cache: AnalysisCache?) {
+    public init(
+        configuration: Configuration,
+        cache: AnalysisCache?,
+        projectRoot: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
+        sourceRole: SourceRole? = nil,
+        targetName: String? = nil
+    ) {
         self.configuration = configuration
         self.cache = cache
+        self.projectRoot = projectRoot.standardizedFileURL
+        self.authoritativeSourceRole = sourceRole
+        self.targetName = targetName
     }
 
     /// Analyze the given paths for violations
     public func analyze(paths: [String]) async throws -> [Violation] {
+        try await analyzeDetailed(paths: paths).violations
+    }
+
+    /// Analyze paths and return findings plus capability and abstention metadata.
+    public func analyzeDetailed(paths: [String]) async throws -> AnalyzerResult {
+        let scope = configuration.advanced.scopeSettings.scope
+        let roles: [SourceRole] = scope == .all
+            ? [.production, .test]
+            : [scope == .tests ? .test : .production]
+        var groups: [SourceRole: RoleAnalysisResult] = [:]
+        var warnings: Set<String> = []
+        for role in roles {
+            let result = try await analyzeDetailed(paths: paths, role: role)
+            groups[role] = RoleAnalysisResult(
+                role: role,
+                violations: result.violations,
+                capabilities: result.capabilities,
+                skippedRules: result.skippedRules,
+                sourceCount: result.sourceCount,
+                semanticStatus: result.semanticStatus
+            )
+            warnings.formUnion(result.classificationWarnings)
+        }
+        return AnalyzerResult(
+            violations: deduplicatedAndSorted(
+                roles.flatMap { groups[$0]?.violations ?? [] }
+            ),
+            capabilities: groups.values.reduce(into: Set<AnalysisCapability>()) {
+                $0.formUnion($1.capabilities)
+            },
+            skippedRules: Array(Set(groups.values.flatMap(\.skippedRules))).sorted {
+                if $0.ruleId != $1.ruleId { return $0.ruleId < $1.ruleId }
+                return $0.reason < $1.reason
+            },
+            analysisScope: scope,
+            groups: groups,
+            classificationWarnings: warnings.sorted(),
+            sourceCount: groups.values.reduce(0) { $0 + $1.sourceCount },
+            semanticStatus: SemanticExecutionStatus.conservative(
+                roles.compactMap { groups[$0]?.semanticStatus }
+            ),
+            semanticStatuses: groups.mapValues(\.semanticStatus)
+        )
+    }
+
+    private func analyzeDetailed(paths: [String], role: SourceRole) async throws -> AnalyzerResult {
+        // Programmatic callers receive the same schema-v2 contract enforcement
+        // as YAML callers; an invalid configuration never reaches file IO.
+        try configuration.validate()
+
         // Find all Swift files
-        let swiftFiles = try findSwiftFiles(in: paths)
+        let selection = try selectSwiftFiles(in: paths, role: role)
 
         // Parse source files
-        let sourceFiles = try await parseFiles(swiftFiles)
+        let sourceFiles = try await parseFiles(selection.files)
 
         // Analyze with rule engine
-        let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
 
         // Filter files based on include/exclude patterns BEFORE adding to context
@@ -57,32 +126,122 @@ public final class Analyzer: Sendable {
             context.addSourceFile(file)
         }
         
-        // Initialize semantic analysis if configured
+        // Initialize semantic and compiler-backed evidence if configured.
         try await initializeSemanticAnalysis(context: context)
 
         // Run analysis - use cached RuleEngine for performance
-        let ruleEngine = await ruleEngineCache.getOrCreate()
+        let ruleEngine = try await ruleEngineCache.getOrCreate()
+        try await initializeCompilerEvidence(
+            context: context,
+            sourceFiles: filteredFiles,
+            ruleEngine: ruleEngine
+        )
+        try await initializeProjectEvidence(
+            context: context,
+            sourceFiles: filteredFiles,
+            ruleEngine: ruleEngine
+        )
+        try validateRequiredCapabilities(in: context)
+        await ruleEngine.recordCapabilityAbstentions(
+            for: filteredFiles,
+            in: context,
+            configuration: configuration
+        )
         let violations = await ruleEngine.analyze(filteredFiles, in: context, configuration: configuration)
 
         // Apply baseline filtering if configured
+        let finalViolations: [Violation]
         if let baseline = configuration.baseline {
-            return filterWithBaseline(violations, baseline: baseline, projectRoot: projectRoot)
+            finalViolations = filterWithBaseline(violations, baseline: baseline, projectRoot: projectRoot)
+        } else {
+            finalViolations = violations
         }
+        let semanticStatus = try await finalizeSemanticAnalysis(context: context)
 
-        return violations
+        return AnalyzerResult(
+            violations: finalViolations,
+            capabilities: context.capabilities,
+            skippedRules: context.skippedRules,
+            analysisScope: role == .test ? .tests : .production,
+            groups: [:],
+            classificationWarnings: selection.warnings,
+            sourceCount: filteredFiles.count,
+            semanticStatus: semanticStatus,
+            semanticStatuses: [role: semanticStatus]
+        )
     }
     
     /// Analyze with incremental caching support
     /// Returns violations and statistics about cache hits/misses
     public func analyzeIncremental(paths: [String]) async throws -> IncrementalAnalysisResult {
+        let scope = configuration.advanced.scopeSettings.scope
+        let roles: [SourceRole] = scope == .all
+            ? [.production, .test]
+            : [scope == .tests ? .test : .production]
+        var roleResults: [SourceRole: RoleAnalysisResult] = [:]
+        var warnings: Set<String> = []
+        var cachedCount = 0
+        var analyzedCount = 0
+        for role in roles {
+            let result = try await analyzeIncremental(paths: paths, role: role)
+            cachedCount += result.cachedFileCount
+            analyzedCount += result.analyzedFileCount
+            warnings.formUnion(result.classificationWarnings)
+            roleResults[role] = RoleAnalysisResult(
+                role: role,
+                violations: result.violations,
+                capabilities: result.capabilities,
+                skippedRules: result.skippedRules,
+                sourceCount: result.totalFileCount,
+                semanticStatus: result.semanticStatus
+            )
+        }
+        let total = cachedCount + analyzedCount
+        return IncrementalAnalysisResult(
+            violations: deduplicatedAndSorted(
+                roles.flatMap { roleResults[$0]?.violations ?? [] }
+            ),
+            cachedFileCount: cachedCount,
+            analyzedFileCount: analyzedCount,
+            cacheHitRate: total == 0 ? 0 : Double(cachedCount) / Double(total),
+            capabilities: roleResults.values.reduce(into: Set<AnalysisCapability>()) {
+                $0.formUnion($1.capabilities)
+            },
+            skippedRules: Array(Set(roleResults.values.flatMap(\.skippedRules))).sorted {
+                if $0.ruleId != $1.ruleId { return $0.ruleId < $1.ruleId }
+                return $0.reason < $1.reason
+            },
+            analysisScope: scope,
+            groups: roleResults,
+            classificationWarnings: warnings.sorted(),
+            semanticStatus: SemanticExecutionStatus.conservative(
+                roles.compactMap { roleResults[$0]?.semanticStatus }
+            ),
+            semanticStatuses: roleResults.mapValues(\.semanticStatus)
+        )
+    }
+
+    private func analyzeIncremental(
+        paths: [String],
+        role: SourceRole
+    ) async throws -> IncrementalAnalysisResult {
+        try configuration.validate()
+
         guard let cache = cache else {
             // Fall back to regular analysis if no cache
-            let violations = try await analyze(paths: paths)
+            let result = try await analyzeDetailed(paths: paths, role: role)
             return IncrementalAnalysisResult(
-                violations: violations,
+                violations: result.violations,
                 cachedFileCount: 0,
-                analyzedFileCount: violations.isEmpty ? 0 : 1,
-                cacheHitRate: 0.0
+                analyzedFileCount: result.sourceCount,
+                cacheHitRate: 0.0,
+                capabilities: result.capabilities,
+                skippedRules: result.skippedRules,
+                analysisScope: role == .test ? .tests : .production,
+                groups: result.groups,
+                classificationWarnings: result.classificationWarnings,
+                semanticStatus: result.semanticStatus,
+                semanticStatuses: result.semanticStatuses
             )
         }
         
@@ -90,12 +249,11 @@ public final class Analyzer: Sendable {
         try await cache.load()
         
         // Find all Swift files
-        let swiftFiles = try findSwiftFiles(in: paths)
+        let selection = try selectSwiftFiles(in: paths, role: role)
         
         // Parse source files
-        let sourceFiles = try await parseFiles(swiftFiles)
+        let sourceFiles = try await parseFiles(selection.files)
         
-        let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
         
         // Filter files based on include/exclude patterns BEFORE adding to context
@@ -112,6 +270,24 @@ public final class Analyzer: Sendable {
         // Initialize semantic analysis if configured
         // This must happen before rule analysis so context.semanticResolver is available
         try await initializeSemanticAnalysis(context: context)
+
+        let ruleEngine = try await ruleEngineCache.getOrCreate()
+        try await initializeCompilerEvidence(
+            context: context,
+            sourceFiles: filteredFiles,
+            ruleEngine: ruleEngine
+        )
+        try await initializeProjectEvidence(
+            context: context,
+            sourceFiles: filteredFiles,
+            ruleEngine: ruleEngine
+        )
+        try validateRequiredCapabilities(in: context)
+        await ruleEngine.recordCapabilityAbstentions(
+            for: filteredFiles,
+            in: context,
+            configuration: configuration
+        )
         
         // Separate files into cached and uncached
         var cachedViolations: [Violation] = []
@@ -121,7 +297,11 @@ public final class Analyzer: Sendable {
         let includedPaths = Set(filteredFiles.map { $0.url.path })
         
         for file in filteredFiles {
-            if let cached = await cache.getCachedResult(for: file.url) {
+            if let cached = await cache.getCachedResult(
+                for: file.url,
+                sourceRole: file.sourceRole,
+                targetName: file.targetName
+            ) {
                 // Only include cached violations for files that are still included
                 // This handles the case where include/exclude patterns changed
                 let validViolations = cached.violations.filter { violation in
@@ -136,30 +316,40 @@ public final class Analyzer: Sendable {
         // Analyze uncached files
         var newViolations: [Violation] = []
         if !filesToAnalyze.isEmpty {
-            let ruleEngine = await ruleEngineCache.getOrCreate()
-            newViolations = await ruleEngine.analyze(filesToAnalyze, in: context, configuration: configuration)
+            let fileLocalRules = RuleEngine.defaultRules.filter {
+                !crossFileRuleIdentifiers.contains($0.id)
+            }
+            let fileLocalEngine = try RuleEngine(rules: fileLocalRules)
+            newViolations = await fileLocalEngine.analyze(
+                filesToAnalyze,
+                in: context,
+                configuration: configuration
+            )
             
             // Cache the results per file
             for file in filesToAnalyze {
                 let fileViolations = newViolations.filter { $0.location.file.path == file.url.path }
-                await cache.cacheResult(for: file.url, violations: fileViolations)
+                await cache.cacheResult(
+                    for: file.url,
+                    violations: fileViolations,
+                    sourceRole: file.sourceRole,
+                    targetName: file.targetName
+                )
             }
         }
         
-        // Handle cross-file rules that need full project context
-        // These rules need to be re-run if any file changed
-        if !filesToAnalyze.isEmpty {
-            let crossFileViolations = await analyzeCrossFileRules(
-                files: filteredFiles,
-                context: context
-            )
-            // Remove any cached cross-file violations and add fresh ones
-            let crossFileRuleIds = crossFileRuleIdentifiers
-            cachedViolations.removeAll { crossFileRuleIds.contains($0.ruleId) }
-            newViolations.append(contentsOf: crossFileViolations)
-        }
+        // Cross-file rules are not stored in per-file cache entries. Re-run
+        // only that small rule subset against the full project so a fully
+        // cached run cannot silently lose project-graph findings.
+        let crossFileViolations = try await analyzeCrossFileRules(
+            files: filteredFiles,
+            context: context
+        )
+        let crossFileRuleIds = crossFileRuleIdentifiers
+        cachedViolations.removeAll { crossFileRuleIds.contains($0.ruleId) }
+        newViolations.append(contentsOf: crossFileViolations)
         
-        let allViolations = cachedViolations + newViolations
+        let allViolations = deduplicatedAndSorted(cachedViolations + newViolations)
         
         // Apply baseline filtering if configured
         let finalViolations: [Violation]
@@ -174,6 +364,7 @@ public final class Analyzer: Sendable {
         
         // Log semantic resolution statistics
         await logSemanticStats(context: context)
+        let semanticStatus = try await finalizeSemanticAnalysis(context: context)
         
         let totalFiles = filteredFiles.count
         let cachedFiles = totalFiles - filesToAnalyze.count
@@ -183,7 +374,13 @@ public final class Analyzer: Sendable {
             violations: finalViolations,
             cachedFileCount: cachedFiles,
             analyzedFileCount: filesToAnalyze.count,
-            cacheHitRate: hitRate
+            cacheHitRate: hitRate,
+            capabilities: context.capabilities,
+            skippedRules: context.skippedRules,
+            analysisScope: role == .test ? .tests : .production,
+            classificationWarnings: selection.warnings,
+            semanticStatus: semanticStatus,
+            semanticStatuses: [role: semanticStatus]
         )
     }
     
@@ -191,18 +388,32 @@ public final class Analyzer: Sendable {
     /// NOTE: These must match the actual rule IDs (hyphenated format for dead-code)
     private var crossFileRuleIdentifiers: Set<String> {
         return [
-            "circular_dependency",
-            "circular_dependency_graph",
-            "layered_dependencies",
-            "unused_public_declaration",
-            "orphan_protocol",
-            "dependency_inversion",
-            "module_boundary",
+            "circular-dependency",
+            "layered-dependencies",
+            "module-boundary",
             "dead-code",
-            // Graph-enhanced rules
-            "enhanced_god_class",
-            "coupling_metrics",
-            "enhanced_non_sendable_capture"
+            "god-class",
+            "coupling-metrics",
+            "code-duplication",
+            "non-sendable-capture",
+            // Compiler evidence is external run state and is never persisted in
+            // per-file syntax cache entries. Re-evaluate it on every run.
+            "actor-isolation",
+            "data-race",
+            "exclusive-access",
+            "main-thread-ui",
+            "mutable-static",
+            "global-state",
+            "main-actor-blocking",
+            "critical-section-await",
+            "deprecated-api",
+            "api-availability",
+            "app-extension-api",
+            "apple-target-capability",
+            "apple-privacy-metadata",
+            "apple-bundle-resource",
+            "apple-build-configuration",
+            "apple-persistence-configuration"
         ]
     }
     
@@ -210,12 +421,12 @@ public final class Analyzer: Sendable {
     private func analyzeCrossFileRules(
         files: [SourceFile],
         context: AnalysisContext
-    ) async -> [Violation] {
-        let ruleEngine = await ruleEngineCache.getOrCreate()
-        let allViolations = await ruleEngine.analyze(files, in: context, configuration: configuration)
-        
-        // Filter to only cross-file rule violations
-        return allViolations.filter { crossFileRuleIdentifiers.contains($0.ruleId) }
+    ) async throws -> [Violation] {
+        let crossFileRules = RuleEngine.defaultRules.filter {
+            crossFileRuleIdentifiers.contains($0.id)
+        }
+        let crossFileEngine = try RuleEngine(rules: crossFileRules)
+        return await crossFileEngine.analyze(files, in: context, configuration: configuration)
     }
 
     /// Find all Swift files in the given paths
@@ -237,6 +448,44 @@ public final class Analyzer: Sendable {
         }
 
         return allFiles.removingDuplicates()
+    }
+
+    private struct ClassifiedSource: Sendable {
+        let url: URL
+        let classification: SourceClassification
+    }
+
+    private struct SourceSelection: Sendable {
+        let files: [ClassifiedSource]
+        let warnings: [String]
+    }
+
+    private func selectSwiftFiles(in paths: [String], role: SourceRole) throws -> SourceSelection {
+        let urls = try findSwiftFiles(in: paths)
+        let classifier = SourceRoleClassifier(
+            projectRoot: projectRoot,
+            mappings: configuration.advanced.scopeSettings.roleMappings,
+            authoritativeRole: authoritativeSourceRole,
+            targetName: targetName
+        )
+        let pathContext = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
+        var files: [ClassifiedSource] = []
+        var warnings: Set<String> = []
+        for url in urls {
+            guard pathContext.isIncluded(url.path) else { continue }
+            let classification = try classifier.classify(url)
+            if classification.source == .assumedProduction {
+                warnings.insert(
+                    "Assumed production role for unclassified source '\(url.path)'."
+                )
+            }
+            guard classification.role == role else { continue }
+            files.append(ClassifiedSource(url: url, classification: classification))
+        }
+        return SourceSelection(
+            files: files.sorted { $0.url.path < $1.url.path },
+            warnings: warnings.sorted()
+        )
     }
 
     /// Find all Swift files in a directory recursively
@@ -269,21 +518,39 @@ public final class Analyzer: Sendable {
     }
 
     /// Parse Swift files into SourceFile objects
-    private func parseFiles(_ urls: [URL]) async throws -> [SourceFile] {
+    private func parseFiles(_ sources: [ClassifiedSource]) async throws -> [SourceFile] {
         return try await withThrowingTaskGroup(of: SourceFile.self, returning: [SourceFile].self) { group in
+            let orderedSources = sources.sorted { $0.url.path < $1.url.path }
+            let maximumConcurrency = max(1, configuration.maxJobs)
             var files: [SourceFile] = []
+            var nextIndex = 0
 
-            for url in urls {
+            while nextIndex < orderedSources.count && nextIndex < maximumConcurrency {
+                let source = orderedSources[nextIndex]
                 group.addTask {
-                    return try SourceFile(url: url)
+                    return try SourceFile(
+                        url: source.url,
+                        classification: source.classification
+                    )
                 }
+                nextIndex += 1
             }
 
             while let file = try await group.next() {
                 files.append(file)
+                if nextIndex < orderedSources.count {
+                    let source = orderedSources[nextIndex]
+                    group.addTask {
+                        return try SourceFile(
+                            url: source.url,
+                            classification: source.classification
+                        )
+                    }
+                    nextIndex += 1
+                }
             }
 
-            return files
+            return files.sorted { $0.url.path < $1.url.path }
         }
     }
 
@@ -309,8 +576,110 @@ public final class Analyzer: Sendable {
             return !baselineFingerprints.contains(fingerprint)
         }
     }
+
+    private func deduplicatedAndSorted(_ violations: [Violation]) -> [Violation] {
+        var seen = Set<String>()
+        return violations
+            .sorted { lhs, rhs in
+                let left = (lhs.location.file.path, lhs.location.line, lhs.location.column, lhs.ruleId, lhs.message)
+                let right = (rhs.location.file.path, rhs.location.line, rhs.location.column, rhs.ruleId, rhs.message)
+                if left.0 != right.0 { return left.0 < right.0 }
+                if left.1 != right.1 { return left.1 < right.1 }
+                if left.2 != right.2 { return left.2 < right.2 }
+                if left.3 != right.3 { return left.3 < right.3 }
+                return left.4 < right.4
+            }
+            .filter { violation in
+                let key = "\(violation.ruleId)|\(violation.location.file.path)|\(violation.location.line)|\(violation.location.column)|\(violation.message)"
+                return seen.insert(key).inserted
+            }
+    }
     
     // MARK: - Semantic Analysis
+
+    private func validateRequiredCapabilities(in context: AnalysisContext) throws {
+        let missing = configuration.requiredCapabilities.subtracting(context.capabilities)
+        guard missing.isEmpty else {
+            throw AnalysisCapabilityError.requiredCapabilitiesUnavailable(missing)
+        }
+    }
+
+    private func initializeCompilerEvidence(
+        context: AnalysisContext,
+        sourceFiles: [SourceFile],
+        ruleEngine: RuleEngine
+    ) async throws {
+        guard let configuredPath = configuration.compilerEvidence else { return }
+        let evidenceURL = configuredPath.hasPrefix("/")
+            ? URL(fileURLWithPath: configuredPath)
+            : context.projectRoot.appendingPathComponent(configuredPath)
+        let compilerRuleIds = Set(
+            await ruleEngine.descriptors()
+                .filter { $0.provenance == .compiler }
+                .map(\.id)
+        )
+        let store = try CompilerEvidenceStore.load(
+            from: evidenceURL,
+            projectRoot: context.projectRoot,
+            sourceFiles: sourceFiles,
+            compilerRuleIds: compilerRuleIds
+        )
+        context.setCompilerEvidence(store)
+
+        var requiredRuleSources = await ruleEngine.applicableSourcesByRule(
+            withProvenance: .compiler,
+            sourceFiles: sourceFiles,
+            configuration: configuration
+        )
+        if configuration.requiredCapabilities.contains(.compiler), requiredRuleSources.isEmpty {
+            requiredRuleSources = Dictionary(uniqueKeysWithValues: compilerRuleIds.map {
+                ($0, sourceFiles)
+            })
+        }
+        context.promoteCompilerCapabilityIfFullyCovered(
+            ruleSources: requiredRuleSources
+        )
+    }
+
+    private func initializeProjectEvidence(
+        context: AnalysisContext,
+        sourceFiles: [SourceFile],
+        ruleEngine: RuleEngine
+    ) async throws {
+        guard let configuredPath = configuration.projectEvidence else { return }
+        let evidenceURL = configuredPath.hasPrefix("/")
+            ? URL(fileURLWithPath: configuredPath)
+            : context.projectRoot.appendingPathComponent(configuredPath)
+        let projectRuleIds = Set(
+            await ruleEngine.descriptors()
+                .filter { $0.requiredCapabilities.contains(.projectEvidence) }
+                .map(\.id)
+        )
+        let store = try ProjectEvidenceStore.load(
+            from: evidenceURL,
+            projectRoot: context.projectRoot,
+            sourceFiles: sourceFiles,
+            projectEvidenceRuleIds: projectRuleIds
+        )
+        context.setProjectEvidence(store)
+
+        let projectGraphSources = await ruleEngine.applicableSourcesByRule(
+            withProvenance: .projectGraph,
+            sourceFiles: sourceFiles,
+            configuration: configuration
+        )
+        var requiredRuleSources = projectGraphSources.filter {
+            projectRuleIds.contains($0.key)
+        }
+        if configuration.requiredCapabilities.contains(.projectEvidence), requiredRuleSources.isEmpty {
+            requiredRuleSources = Dictionary(uniqueKeysWithValues: projectRuleIds.map {
+                ($0, sourceFiles)
+            })
+        }
+        context.promoteProjectEvidenceCapabilityIfFullyCovered(
+            ruleSources: requiredRuleSources
+        )
+    }
     
     /// Initialize semantic analysis based on configuration
     private func initializeSemanticAnalysis(context: AnalysisContext) async throws {
@@ -355,24 +724,6 @@ public final class Analyzer: Sendable {
             throw SemanticAnalysisError.strictModeUnsatisfied(error)
         }
         
-        // Log degradation warnings - always visible for user awareness
-        if let degradation = resolved.degradation {
-            // Use warning level which always outputs to stderr
-            StrictSwiftLogger.warning(
-                "Semantic mode degraded from '\(degradation.requestedMode.rawValue)' to '\(degradation.actualMode.rawValue)': \(degradation.reason)"
-            )
-            // Provide actionable guidance
-            if degradation.actualMode == .off {
-                StrictSwiftLogger.warning(
-                    "Analysis continues with syntactic-only mode. For full semantic analysis, ensure SourceKit is available (Xcode installed)."
-                )
-            } else if degradation.actualMode == .hybrid && degradation.requestedMode == .full {
-                StrictSwiftLogger.warning(
-                    "Analysis continues in hybrid mode. Build indexes may improve results."
-                )
-            }
-        }
-        
         // Create semantic resolver if ANY mode requires semantic analysis (global or per-rule)
         // The resolver is created with the maximum required mode so it can satisfy all rules
         let needsSemantic = effectiveModeForResolver != .off && effectiveModeForResolver != .auto
@@ -384,21 +735,89 @@ public final class Analyzer: Sendable {
                 isStrict: resolved.isStrict,
                 modeSource: resolved.modeSource,
                 degradation: resolved.degradation,
-                checkedSources: resolved.checkedSources
+                checkedSources: resolved.checkedSources,
+                requestedMode: resolved.requestedMode
             )
-            
-            let semanticResolver = try await SemanticTypeResolver.create(
-                config: resolverConfig,
-                capabilities: capabilities,
-                projectRoot: projectRoot
+
+            let semanticResolver: SemanticTypeResolver
+            do {
+                let isAuto = resolved.requestedMode == .auto ||
+                    resolved.modeSource == .autoDetected
+                semanticResolver = try await SemanticTypeResolver.create(
+                    config: resolverConfig,
+                    capabilities: capabilities,
+                    projectRoot: projectRoot,
+                    sourceFiles: context.allSourceFiles,
+                    totalBudget: isAuto ? 1.0 : nil
+                )
+            } catch {
+                let reason = "SourceKit preflight failed: \(String(describing: error))"
+                let semanticRequired = !configuration.requiredCapabilities
+                    .intersection([.semantic, .index])
+                    .isEmpty
+                let hasStrictRule = yamlConfig?.perRuleStrict.values.contains(true) == true
+                if resolved.isStrict || hasStrictRule || semanticRequired {
+                    throw SemanticAnalysisError.strictModeUnsatisfied(reason)
+                }
+
+                StrictSwiftLogger.warning(
+                    "Semantic mode degraded from '\(resolved.requestedMode.rawValue)' " +
+                    "to 'off': \(reason)"
+                )
+                let degraded = SemanticModeResolver.ResolvedConfiguration(
+                    effectiveMode: .off,
+                    isStrict: false,
+                    modeSource: resolved.modeSource,
+                    degradation: .init(
+                        requestedMode: resolved.requestedMode,
+                        actualMode: .off,
+                        reason: reason
+                    ),
+                    checkedSources: resolved.checkedSources,
+                    requestedMode: resolved.requestedMode
+                )
+                let status = SemanticExecutionStatus(
+                    requestedMode: resolved.requestedMode,
+                    effectiveMode: .off,
+                    configurationSource: resolved.modeSource.rawValue,
+                    degradationReason: reason
+                )
+                context.setSemanticResolver(
+                    SemanticTypeResolver(
+                        mode: .off,
+                        sourceKitClient: nil,
+                        projectRoot: projectRoot
+                    ),
+                    config: degraded,
+                    executionStatus: status
+                )
+                return
+            }
+
+            if let degradation = resolved.degradation {
+                StrictSwiftLogger.warning(
+                    "Semantic mode degraded from '\(degradation.requestedMode.rawValue)' " +
+                    "to '\(degradation.actualMode.rawValue)': \(degradation.reason)"
+                )
+            }
+            let executionStatus = SemanticExecutionStatus(
+                requestedMode: resolved.requestedMode,
+                effectiveMode: effectiveModeForResolver,
+                configurationSource: resolved.modeSource.rawValue,
+                degradationReason: resolved.degradation?.reason
             )
             
             context.setSemanticResolver(
                 semanticResolver,
                 config: resolved,  // Store the original global resolved config for reporting
                 modeResolver: resolver,
-                yamlConfig: yamlConfig
+                yamlConfig: yamlConfig,
+                executionStatus: executionStatus
             )
+            context.addCapabilities([.semantic])
+            if effectiveModeForResolver == .full {
+                context.addCapabilities([.index])
+            }
             
             // Enhance global graph with semantic info if resolver supports full mode
             if effectiveModeForResolver == .full {
@@ -422,14 +841,61 @@ public final class Analyzer: Sendable {
                 )
             }
         } else {
+            if let degradation = resolved.degradation {
+                StrictSwiftLogger.warning(
+                    "Semantic mode degraded from '\(degradation.requestedMode.rawValue)' " +
+                    "to '\(degradation.actualMode.rawValue)': \(degradation.reason)"
+                )
+            }
+            let executionStatus = SemanticExecutionStatus(
+                requestedMode: resolved.requestedMode,
+                effectiveMode: .off,
+                configurationSource: resolved.modeSource.rawValue,
+                degradationReason: resolved.degradation?.reason
+            )
             // Set resolved config even in off mode for consistency
             context.setSemanticResolver(
                 SemanticTypeResolver(mode: .off, sourceKitClient: nil, projectRoot: projectRoot),
                 config: resolved,
                 modeResolver: resolver,
-                yamlConfig: yamlConfig
+                yamlConfig: yamlConfig,
+                executionStatus: executionStatus
             )
         }
+    }
+
+    /// Capture runtime circuit-breaker or budget degradation after rule
+    /// execution. Required semantic runs cannot silently finish syntactically.
+    private func finalizeSemanticAnalysis(
+        context: AnalysisContext
+    ) async throws -> SemanticExecutionStatus {
+        var status = context.semanticExecutionStatus
+        if let resolver = context.semanticResolver,
+           let reason = await resolver.runtimeStatusReason(),
+           status.effectiveMode != .off {
+            let strict = context.semanticModeResolved?.isStrict == true
+            status = SemanticExecutionStatus(
+                requestedMode: status.requestedMode,
+                effectiveMode: .off,
+                configurationSource: status.configurationSource,
+                degradationReason: reason
+            )
+            context.updateSemanticExecutionStatus(status)
+            context.removeCapabilities([.semantic, .index])
+            StrictSwiftLogger.warning(
+                "Semantic analysis degraded to 'off' during execution: \(reason)"
+            )
+            if strict {
+                throw SemanticAnalysisError.strictModeUnsatisfied(reason)
+            }
+        }
+
+        let requiredSemantic = configuration.requiredCapabilities
+            .intersection([.semantic, .index])
+        if !requiredSemantic.isEmpty && status.effectiveMode == .off {
+            throw AnalysisCapabilityError.requiredCapabilitiesUnavailable(requiredSemantic)
+        }
+        return status
     }
     
     /// Compute the maximum semantic mode required across global config and all per-rule overrides.
@@ -623,6 +1089,17 @@ public enum SemanticAnalysisError: Error, LocalizedError {
     }
 }
 
+public enum AnalysisCapabilityError: Error, LocalizedError {
+    case requiredCapabilitiesUnavailable(Set<AnalysisCapability>)
+
+    public var errorDescription: String? {
+        switch self {
+        case .requiredCapabilitiesUnavailable(let capabilities):
+            return "Required analysis capabilities unavailable: \(capabilities.map(\.rawValue).sorted().joined(separator: ", "))."
+        }
+    }
+}
+
 /// Result of incremental analysis with cache statistics
 public struct IncrementalAnalysisResult: Sendable {
     /// All violations found
@@ -633,9 +1110,113 @@ public struct IncrementalAnalysisResult: Sendable {
     public let analyzedFileCount: Int
     /// Cache hit rate (0.0 - 1.0)
     public let cacheHitRate: Double
+    public let capabilities: Set<AnalysisCapability>
+    public let skippedRules: [SkippedRule]
+    public let analysisScope: AnalysisScope
+    public let groups: [SourceRole: RoleAnalysisResult]
+    public let classificationWarnings: [String]
+    public let semanticStatus: SemanticExecutionStatus
+    public let semanticStatuses: [SourceRole: SemanticExecutionStatus]
+
+    public init(
+        violations: [Violation],
+        cachedFileCount: Int,
+        analyzedFileCount: Int,
+        cacheHitRate: Double,
+        capabilities: Set<AnalysisCapability> = [.syntax, .projectGraph],
+        skippedRules: [SkippedRule] = [],
+        analysisScope: AnalysisScope = .production,
+        groups: [SourceRole: RoleAnalysisResult] = [:],
+        classificationWarnings: [String] = [],
+        semanticStatus: SemanticExecutionStatus = .init(
+            requestedMode: .off,
+            effectiveMode: .off,
+            configurationSource: "Default"
+        ),
+        semanticStatuses: [SourceRole: SemanticExecutionStatus] = [:]
+    ) {
+        self.violations = violations
+        self.cachedFileCount = cachedFileCount
+        self.analyzedFileCount = analyzedFileCount
+        self.cacheHitRate = cacheHitRate
+        self.capabilities = capabilities
+        self.skippedRules = skippedRules
+        self.analysisScope = analysisScope
+        self.groups = groups
+        self.classificationWarnings = classificationWarnings
+        self.semanticStatus = semanticStatus
+        self.semanticStatuses = semanticStatuses
+    }
     
     public var totalFileCount: Int {
         cachedFileCount + analyzedFileCount
+    }
+}
+
+public struct RoleAnalysisResult: Sendable {
+    public let role: SourceRole
+    public let violations: [Violation]
+    public let capabilities: Set<AnalysisCapability>
+    public let skippedRules: [SkippedRule]
+    public let sourceCount: Int
+    public let semanticStatus: SemanticExecutionStatus
+
+    public init(
+        role: SourceRole,
+        violations: [Violation],
+        capabilities: Set<AnalysisCapability>,
+        skippedRules: [SkippedRule],
+        sourceCount: Int,
+        semanticStatus: SemanticExecutionStatus = .init(
+            requestedMode: .off,
+            effectiveMode: .off,
+            configurationSource: "Default"
+        )
+    ) {
+        self.role = role
+        self.violations = violations
+        self.capabilities = capabilities
+        self.skippedRules = skippedRules
+        self.sourceCount = sourceCount
+        self.semanticStatus = semanticStatus
+    }
+}
+
+public struct AnalyzerResult: Sendable {
+    public let violations: [Violation]
+    public let capabilities: Set<AnalysisCapability>
+    public let skippedRules: [SkippedRule]
+    public let analysisScope: AnalysisScope
+    public let groups: [SourceRole: RoleAnalysisResult]
+    public let classificationWarnings: [String]
+    public let sourceCount: Int
+    public let semanticStatus: SemanticExecutionStatus
+    public let semanticStatuses: [SourceRole: SemanticExecutionStatus]
+
+    public init(
+        violations: [Violation],
+        capabilities: Set<AnalysisCapability>,
+        skippedRules: [SkippedRule],
+        analysisScope: AnalysisScope = .production,
+        groups: [SourceRole: RoleAnalysisResult] = [:],
+        classificationWarnings: [String] = [],
+        sourceCount: Int = 0,
+        semanticStatus: SemanticExecutionStatus = .init(
+            requestedMode: .off,
+            effectiveMode: .off,
+            configurationSource: "Default"
+        ),
+        semanticStatuses: [SourceRole: SemanticExecutionStatus] = [:]
+    ) {
+        self.violations = violations
+        self.capabilities = capabilities
+        self.skippedRules = skippedRules
+        self.analysisScope = analysisScope
+        self.groups = groups
+        self.classificationWarnings = classificationWarnings
+        self.sourceCount = sourceCount
+        self.semanticStatus = semanticStatus
+        self.semanticStatuses = semanticStatuses
     }
 }
 

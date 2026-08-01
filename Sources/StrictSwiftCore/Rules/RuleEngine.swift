@@ -1,167 +1,345 @@
 import Foundation
 
-/// Engine that executes analysis rules
+/// Engine that executes a validated, immutable set of analysis rules.
 public actor RuleEngine: Sendable {
-    /// All registered rules
-    private var rules: [Rule] = []
-    /// Rules indexed by category
-    private var rulesByCategory: [RuleCategory: [Rule]] = [:]
+    private let registry: RuleRegistry
 
-    /// Initialize with default rules
-    public init() async {
-        await registerDefaultRules()
+    public init(rules: [Rule] = RuleEngine.defaultRules) throws {
+        self.registry = try RuleRegistry(rules: rules)
     }
 
-    /// Register a new rule
-    public func register(_ rule: Rule) {
-        rules.append(rule)
-        rulesByCategory[rule.category, default: []].append(rule)
-    }
-
-    /// Register multiple rules
-    public func register(_ rules: [Rule]) {
-        for rule in rules {
-            register(rule)
-        }
-    }
-
-    /// Get all rules for a category
     public func rules(for category: RuleCategory) -> [Rule] {
-        return rulesByCategory[category] ?? []
+        registry.rules.filter { $0.category == category }
     }
 
-    /// Get rule by ID
     public func rule(with id: String) -> Rule? {
-        return rules.first { $0.id == id }
+        registry.rules.first { $0.id == id }
     }
 
-    /// Get category for a rule ID
+    public func descriptors() -> [RuleDescriptor] {
+        registry.descriptors
+    }
+
+    public func applicableRuleIds(
+        withProvenance provenance: FindingProvenance,
+        sourceFiles: [SourceFile],
+        configuration: Configuration
+    ) -> Set<String> {
+        Set(applicableSourcesByRule(
+            withProvenance: provenance,
+            sourceFiles: sourceFiles,
+            configuration: configuration
+        ).keys)
+    }
+
+    public func applicableSourcesByRule(
+        withProvenance provenance: FindingProvenance,
+        sourceFiles: [SourceFile],
+        configuration: Configuration
+    ) -> [String: [SourceFile]] {
+        var result: [String: [SourceFile]] = [:]
+        for rule in registry.rules where rule.descriptor.provenance == provenance {
+            let applicable = sourceFiles.filter { sourceFile in
+                Self.applicableConfiguration(
+                    for: rule,
+                    sourceFile: sourceFile,
+                    configuration: configuration
+                ) != nil
+            }
+            if !applicable.isEmpty {
+                result[rule.id] = applicable
+            }
+        }
+        return result
+    }
+
+    /// Record enabled rules that cannot run with the capabilities available for this run.
+    /// This is called even when every file result is served from cache.
+    public func recordCapabilityAbstentions(
+        for sourceFiles: [SourceFile],
+        in context: AnalysisContext,
+        configuration: Configuration
+    ) {
+        for rule in registry.rules {
+            guard let applicableFile = sourceFiles.first(where: { sourceFile in
+                Self.applicableConfiguration(
+                    for: rule,
+                    sourceFile: sourceFile,
+                    configuration: configuration
+                ) != nil
+            }) else { continue }
+
+            // Capabilities are admitted for the complete run. In particular,
+            // compiler capability is promoted only after every applicable
+            // source is covered by validated evidence, so one applicable file
+            // is sufficient to record the same run-wide abstention.
+            let missing = context.missingCapabilities(
+                for: rule.descriptor,
+                sourceFile: applicableFile
+            )
+            guard !missing.isEmpty else { continue }
+            context.recordSkippedRule(
+                SkippedRule(
+                    ruleId: rule.id,
+                    missingCapabilities: missing,
+                    reason: "Required capabilities unavailable: \(missing.map(\.rawValue).sorted().joined(separator: ", "))"
+                )
+            )
+        }
+    }
+
+    public static let defaultRegistry: RuleRegistry = {
+        do {
+            return try RuleRegistry(rules: defaultRules)
+        } catch {
+            // strictswift:ignore fatal-error -- Built-in registry invalidity is an internal invariant violation.
+            preconditionFailure("Invalid built-in rule registry: \(error.localizedDescription)")
+        }
+    }()
+
     public static func ruleCategory(for ruleId: String) -> RuleCategory {
-        switch ruleId {
-        case "force_unwrap", "force_try", "fatal_error", "mutable_static", "unsafe-documentation", "dynamic-cast", "try-optional-usage", "force-cast", "unimplemented-code", "deprecated-api", "concealed-error":
-            return .safety
-        case "non_sendable_capture", "unstructured_task", "actor_isolation", "data_race",
-             "unowned_async", "mainactor_blocking", "critical-section-await", "task-detached", "main-thread-ui", "fire-and-forget-task", "actor-reentrancy-issue":
-            return .concurrency
-        case "layered_dependencies", "circular_dependency", "god_class", "global_state", "foundation-in-core":
-            return .architecture
-        case "print_in_production":
-            return .safety
-        case "deterministic-code", "protocol-existential", "container-in-loop", "copy-on-write", "large-value-type":
-            return .performance
-        case "complexity_analysis":
-            return .complexity
-        case "enhanced_layered_dependencies":
-            return .architecture
-        case "enhanced_god_class":
-            return .architecture
-        case "architectural_health":
-            return .architecture
-        case "escaping_reference", "exclusive_access", "memory_leak", "retain_cycle",
-             "combine_retain_cycle", "notification_observer", "weak_delegate", "unowned-capture", "weak-self-capture":
-            return .memory
-        case "cyclomatic_complexity", "nesting_depth", "function_length", "optional-chaining-depth":
-            return .complexity
-        case "module_boundary", "import_direction", "file_length", "type_count", "versioned-type":
-            return .architecture
-        case "repeated_allocation", "large_struct_copy", "arc_churn", "hot_path_validation":
-            return .performance
-        case "hardcoded_secrets", "insecure_crypto", "sensitive_logging", "sql_injection_pattern":
-            return .security
-        case "assertion_coverage", "async_test_timeout", "test_isolation", "flaky_test_pattern":
-            return .testing
-        default:
-            return .architecture
-        }
+        defaultRegistry.descriptor(for: ruleId)?.category ?? .architecture
     }
 
-    /// Analyze a source file with all applicable rules (parallel rule execution)
-    public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext, configuration: Configuration) async -> [Violation] {
-        // Filter applicable rules first
-        let applicableRules = rules.filter { rule in
-            guard configuration.shouldAnalyze(ruleId: rule.id, file: sourceFile.url.path) else { return false }
-            let ruleConfig = configuration.configuration(for: rule.id, file: sourceFile.url.path)
-            guard ruleConfig.enabled else { return false }
-            return rule.shouldAnalyze(sourceFile)
-        }
-        
-        // Run all applicable rules in parallel
-        return await withTaskGroup(of: [Violation].self) { group in
-            for rule in applicableRules {
-                let ruleConfig = configuration.configuration(for: rule.id, file: sourceFile.url.path)
-                
+    /// Built-in v2 registry. Superseded, overlapping, and retired rules are deliberately absent.
+    public static var defaultRules: [Rule] {
+        [
+            // Exact syntax policies.
+            ForceUnwrapRule(),
+            ForceTryRule(),
+            ForceCastRule(),
+            FatalErrorRule(),
+            PrintInProductionRule(),
+            UnimplementedCodeRule(),
+            UnsafeDocumentationRule(),
+
+            // Exact metrics and literal test limits.
+            CyclomaticComplexityRule(),
+            NestingDepthRule(),
+            FunctionLengthRule(),
+            OptionalChainingDepthRule(),
+            AsyncTestTimeoutRule(),
+
+            // Project-wide advisory clone and similarity analysis.
+            CodeDuplicationRule(),
+            FileFragmentationRule(),
+            FileFamilyDriftRule(),
+
+            // Opt-in compiler/project contracts for Apple-platform builds.
+            APIAvailabilityRule(),
+            AppExtensionAPIRule(),
+            AppleTargetCapabilityRule(),
+            ApplePrivacyMetadataRule(),
+            AppleBundleResourceRule(),
+            AppleBuildConfigurationRule(),
+            ApplePersistenceConfigurationRule(),
+
+            // Configured project-graph policy. One implementation per family.
+            CircularDependencyGraphRule(),
+            EnhancedLayeredDependenciesRule(),
+            ModuleBoundaryRule(),
+            ImportDirectionRule(),
+            FoundationInCoreRule(),
+
+            // Concurrency and isolation review leads.
+            NonSendableCaptureRule(),
+            UnstructuredTaskRule(),
+            ActorIsolationRule(),
+            DataRaceRule(),
+            MutableStaticRule(),
+            GlobalStateRule(),
+            MainThreadUIRule(),
+            TaskDetachedRule(),
+            UnownedCaptureRule(),
+            UnownedAsyncRule(),
+            MainActorBlockingRule(),
+            CriticalSectionAwaitRule(),
+            FireAndForgetTaskRule(),
+            ActorReentrancyIssueRule(),
+
+            // Architecture, ownership, and lifecycle review leads.
+            DeadCodeRule(),
+            EnhancedGodClassRule(),
+            CouplingMetricsRule(),
+            EscapingReferenceRule(),
+            ExclusiveAccessRule(),
+            CombineRetainCycleRule(),
+            WeakDelegateRule(),
+            WeakSelfCaptureRule(),
+
+            // Performance review leads.
+            RepeatedAllocationRule(),
+            ARCChurnRule(),
+            HotPathValidationRule(),
+            StringConcatenationLoopRule(),
+            RegexCompilationInLoopRule(),
+            ContainerInLoopRule(),
+            CopyOnWriteRule(),
+            LargeValueTypeRule(),
+            ProtocolExistentialRule(),
+
+            // Security and robustness review leads.
+            HardcodedSecretsRule(),
+            InsecureCryptoRule(),
+            SensitiveLoggingRule(),
+            SQLInjectionPatternRule(),
+            SwallowedErrorRule(),
+            ResourceLeakRule(),
+            DynamicCastRule(),
+            TryOptionalUsageRule(),
+            DeprecatedAPIRule(),
+            ConcealedErrorRule(),
+
+            // Test and SwiftUI review leads.
+            AssertionCoverageRule(),
+            TestIsolationRule(),
+            FlakyTestPatternRule(),
+            DeterministicCodeRule(),
+            ViewBodyComplexityRule()
+        ]
+    }
+
+    /// Analyze one file. Rules abstain instead of falling back when a declared capability is absent.
+    public func analyze(
+        _ sourceFile: SourceFile,
+        in context: AnalysisContext,
+        configuration: Configuration
+    ) async -> [Violation] {
+        let applicableRules: [(rule: Rule, configuration: RuleSpecificConfiguration)] =
+            registry.rules.compactMap { rule in
+                guard let ruleConfiguration = Self.applicableConfiguration(
+                    for: rule,
+                    sourceFile: sourceFile,
+                    configuration: configuration
+                ) else {
+                    return nil
+                }
+
+                let missing = context.missingCapabilities(
+                    for: rule.descriptor,
+                    sourceFile: sourceFile
+                )
+                guard missing.isEmpty else {
+                    context.recordSkippedRule(
+                        SkippedRule(
+                            ruleId: rule.id,
+                            missingCapabilities: missing,
+                            reason: "Required capabilities unavailable: \(missing.map(\.rawValue).sorted().joined(separator: ", "))"
+                        )
+                    )
+                    return nil
+                }
+                return (rule: rule, configuration: ruleConfiguration)
+            }
+
+        let violations = await withTaskGroup(of: [Violation].self) { group in
+            for (rule, ruleConfiguration) in applicableRules {
+                let descriptor = rule.descriptor
                 group.addTask {
-                    let violations = await rule.analyze(sourceFile, in: context)
-                    
-                    // Apply configuration severity
-                    return violations.map { violation in
-                        Violation(
-                            ruleId: violation.ruleId,
-                            category: violation.category,
-                            severity: ruleConfig.severity,
+                    let rawViolations: [Violation]
+                    if descriptor.provenance == .compiler {
+                        rawViolations = context.compilerViolations(
+                            for: descriptor,
+                            sourceFile: sourceFile,
+                            severity: ruleConfiguration.severity
+                        )
+                    } else if descriptor.requiredCapabilities.contains(.projectEvidence) {
+                        rawViolations = context.projectEvidenceViolations(
+                            for: descriptor,
+                            sourceFile: sourceFile,
+                            severity: ruleConfiguration.severity
+                        )
+                    } else {
+                        rawViolations = await rule.analyze(sourceFile, in: context)
+                    }
+                    return rawViolations.map { violation in
+                        var supportingContext = violation.supportingContext
+                        supportingContext["ruleName"] = descriptor.name
+                        supportingContext["requiredCapabilities"] = descriptor.requiredCapabilities
+                            .map(\.rawValue)
+                            .sorted()
+                            .joined(separator: ",")
+                        return Violation(
+                            ruleId: descriptor.id,
+                            category: descriptor.category,
+                            severity: ruleConfiguration.severity,
                             message: violation.message,
                             location: violation.location,
                             relatedLocations: violation.relatedLocations,
                             suggestedFixes: violation.suggestedFixes,
-                            structuredFixes: violation.structuredFixes,
-                            context: violation.context
+                            structuredFixes: descriptor.fixPolicy == .reviewOnly
+                                ? violation.structuredFixes.filter { $0.safety == .reviewRequired }
+                                : [],
+                            context: violation.context,
+                            evidence: descriptor.evidence,
+                            provenance: violation.provenance == .syntax
+                                ? descriptor.provenance
+                                : violation.provenance,
+                            gateable: descriptor.gateable,
+                            matchedConstruct: violation.matchedConstruct ?? Self.sourceLine(
+                                for: violation,
+                                analyzedFile: sourceFile,
+                                context: context
+                            ),
+                            supportingContext: supportingContext,
+                            duplication: violation.duplication,
+                            recomposition: violation.recomposition,
+                            stableIdentityKey: violation.stableIdentityKey,
+                            sourceRole: violation.sourceRole ?? sourceFile.sourceRole,
+                            targetName: violation.targetName ?? sourceFile.targetName
                         )
                     }
                 }
             }
-            
-            var allViolations: [Violation] = []
-            for await violations in group {
-                allViolations.append(contentsOf: violations)
+
+            var collected: [Violation] = []
+            for await findings in group {
+                collected.append(contentsOf: findings)
             }
-            
-            // Filter out suppressed violations
-            // For cross-file rules, violations may be reported for different files than sourceFile
-            // So we need to look up the correct suppression tracker for each violation's file
-            return allViolations.filter { violation in
-                // First try the current file's tracker (most common case)
-                if violation.location.file == sourceFile.url {
-                    return !sourceFile.suppressionTracker.isSuppressed(ruleId: violation.ruleId, line: violation.location.line)
-                }
-                
-                // For cross-file violations, find the correct source file from context
-                if let targetFile = context.allSourceFiles.first(where: { $0.url == violation.location.file }) {
-                    return !targetFile.suppressionTracker.isSuppressed(ruleId: violation.ruleId, line: violation.location.line)
-                }
-                
-                // If we can't find the file, don't suppress (safer)
-                return true
-            }
+            return collected
         }
+
+        let unsuppressed = violations.filter { violation in
+            if violation.location.file == sourceFile.url {
+                return !sourceFile.suppressionTracker.isSuppressed(
+                    ruleId: violation.ruleId,
+                    line: violation.location.line
+                )
+            }
+            if let targetFile = context.sourceFile(at: violation.location.file) {
+                return !targetFile.suppressionTracker.isSuppressed(
+                    ruleId: violation.ruleId,
+                    line: violation.location.line
+                )
+            }
+            return true
+        }
+
+        return Self.deduplicatedAndSorted(unsuppressed)
     }
 
-    /// Analyze multiple files in parallel with bounded concurrency
+    /// Analyze multiple files with bounded concurrency and deterministic output ordering.
     public func analyze(
         _ sourceFiles: [SourceFile],
         in context: AnalysisContext,
         configuration: Configuration
     ) async -> [Violation] {
-        let maxConcurrency = configuration.maxJobs
-        
-        return await withTaskGroup(of: [Violation].self) { group in
-            var allViolations: [Violation] = []
-            var pendingFiles = sourceFiles[...]
+        let maximumConcurrency = max(1, configuration.maxJobs)
+        let violations = await withTaskGroup(of: [Violation].self) { group in
+            var pendingFiles = sourceFiles.sorted { $0.url.path < $1.url.path }[...]
             var runningTasks = 0
-            
-            // Start initial batch of tasks up to maxConcurrency
-            while runningTasks < maxConcurrency, let file = pendingFiles.popFirst() {
+            var collected: [Violation] = []
+
+            while runningTasks < maximumConcurrency, let file = pendingFiles.popFirst() {
                 group.addTask {
                     await self.analyze(file, in: context, configuration: configuration)
                 }
                 runningTasks += 1
             }
-            
-            // As tasks complete, start new ones to maintain concurrency
-            for await violations in group {
-                allViolations.append(contentsOf: violations)
+
+            for await findings in group {
+                collected.append(contentsOf: findings)
                 runningTasks -= 1
-                
-                // Start next task if there are more files
                 if let file = pendingFiles.popFirst() {
                     group.addTask {
                         await self.analyze(file, in: context, configuration: configuration)
@@ -169,140 +347,87 @@ public actor RuleEngine: Sendable {
                     runningTasks += 1
                 }
             }
-            
-            return allViolations
+            return collected
         }
+
+        return Self.deduplicatedAndSorted(violations)
     }
-}
 
-/// Default rule registration
-extension RuleEngine {
-    private func registerDefaultRules() async {
-        // Register the test rule to verify infrastructure
-        register(ForceUnwrapRule())
+    private static func deduplicatedAndSorted(_ violations: [Violation]) -> [Violation] {
+        var seen = Set<String>()
+        return violations
+            .sorted(by: findingOrder)
+            .filter { finding in
+                let key = "\(finding.ruleId)|\(finding.location.file.path)|\(finding.location.line)|\(finding.location.column)|\(finding.message)"
+                return seen.insert(key).inserted
+            }
+    }
 
-        // Phase 1 Safety Rules
-        register(ForceTryRule())
-        register(FatalErrorRule())
-        register(PrintInProductionRule())
-        register(MutableStaticRule())
+    private static func findingOrder(_ lhs: Violation, _ rhs: Violation) -> Bool {
+        let left = (lhs.location.file.path, lhs.location.line, lhs.location.column, lhs.ruleId, lhs.message)
+        let right = (rhs.location.file.path, rhs.location.line, rhs.location.column, rhs.ruleId, rhs.message)
+        if left.0 != right.0 { return left.0 < right.0 }
+        if left.1 != right.1 { return left.1 < right.1 }
+        if left.2 != right.2 { return left.2 < right.2 }
+        if left.3 != right.3 { return left.3 < right.3 }
+        return left.4 < right.4
+    }
 
-        // Phase 1 Concurrency Rules
-        register(NonSendableCaptureRule())
-        register(UnstructuredTaskRule())
-        register(ActorIsolationRule())
-        register(DataRaceRule())
+    private static func sourceLine(
+        for violation: Violation,
+        analyzedFile: SourceFile,
+        context: AnalysisContext
+    ) -> String? {
+        let file = violation.location.file == analyzedFile.url
+            ? analyzedFile
+            : context.sourceFile(at: violation.location.file)
+        guard let file else { return nil }
+        let lines = file.source().split(separator: "\n", omittingEmptySubsequences: false)
+        let index = violation.location.line - 1
+        guard lines.indices.contains(index) else { return nil }
+        let line = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
+    }
 
-        // Phase 1 Architecture Rules
-        // Note: Using Enhanced versions which supersede the basic implementations
-        // register(LayeredDependenciesRule())  // Superseded by EnhancedLayeredDependenciesRule
-        register(CircularDependencyRule())
-        // register(GodClassRule())  // Superseded by EnhancedGodClassRule
-        register(GlobalStateRule())
+    private static func applicableConfiguration(
+        for rule: Rule,
+        sourceFile: SourceFile,
+        configuration: Configuration
+    ) -> RuleSpecificConfiguration? {
+        guard rule.descriptor.applicableSourceRoles.contains(sourceFile.sourceRole),
+              rule.shouldAnalyze(sourceFile) else {
+            return nil
+        }
 
-        // Phase 5 Dead Code Detection
-        register(DeadCodeRule())
+        let path = sourceFile.url.path
+        let hasExplicitSetting = configuration.advanced.ruleSettings[rule.id] != nil ||
+            configuration.advanced.conditionalConfigurations(for: path).contains { conditional in
+                conditional.ruleOverrides[rule.id] != nil
+            }
+        let isTestSpecificDefault = sourceFile.sourceRole == .test &&
+            rule.descriptor.applicableSourceRoles == Set([.test]) &&
+            rule.enabledByDefault
+        guard rule.descriptor.enabledByDefault ||
+                hasExplicitSetting ||
+                isTestSpecificDefault else {
+            return nil
+        }
 
-        // Phase 1 Architecture Rules Complete ✅
-
-        // Phase 2 Enhanced Rules using Infrastructure
-        // These enhanced rules replace their basic counterparts with more sophisticated analysis
-        register(EnhancedLayeredDependenciesRule())  // Replaces LayeredDependenciesRule
-        register(EnhancedGodClassRule())  // Replaces GodClassRule
-        register(ArchitecturalHealthRule())
-        
-        // Graph-enhanced rules (opt-in via useEnhancedRules: true)
-        register(GraphEnhancedGodClassRule())  // Cross-file coupling analysis
-        register(CouplingMetricsRule())  // Afferent/efferent coupling metrics
-        register(CircularDependencyGraphRule())  // Graph-based cycle detection
-        register(GraphEnhancedNonSendableCaptureRule())  // Sendable conformance checking
-
-        // Phase 3 Memory & Ownership Rules
-        register(EscapingReferenceRule())
-        register(ExclusiveAccessRule())
-
-        // Phase 3 Complexity Rules
-        register(CyclomaticComplexityRule())
-        register(NestingDepthRule())
-        register(FunctionLengthRule())
-
-        // Phase 3 Enhanced Architecture Rules
-        register(ModuleBoundaryRule())
-        register(ImportDirectionRule())
-
-        // Phase 3 Performance Rules
-        register(RepeatedAllocationRule())
-        register(LargeStructCopyRule())
-        register(ARCChurnRule())
-        register(HotPathValidationRule())
-        register(StringConcatenationLoopRule())
-        register(RegexCompilationInLoopRule())
-
-        // Security Rules
-        register(HardcodedSecretsRule())
-        register(InsecureCryptoRule())
-        register(SensitiveLoggingRule())
-        register(SQLInjectionPatternRule())
-        register(SwallowedErrorRule())
-        register(ResourceLeakRule())
-
-        // Testing Rules
-        register(AssertionCoverageRule())
-        register(AsyncTestTimeoutRule())
-        register(TestIsolationRule())
-        register(FlakyTestPatternRule())
-        
-        // Phase 6 Memory Rules (Community Feedback)
-        register(CombineRetainCycleRule())
-        register(NotificationObserverRule())
-        register(WeakDelegateRule())
-        
-        // Phase 6 Concurrency Rules (Community Feedback)
-        register(MainThreadUIRule())
-        register(TaskDetachedRule())
-        register(UnownedCaptureRule())
-        
-        // Phase 6 Error Handling Rules
-        register(TryOptionalUsageRule())
-        register(UnownedAsyncRule())
-        register(MainActorBlockingRule())
-        
-        // Phase 7 Universal Swift Rules
-        register(DeterministicCodeRule())
-        register(UnsafeDocumentationRule())
-        register(ProtocolExistentialRule())
-        
-        // Phase 2 Performance Optimization Rules
-        register(ContainerInLoopRule())
-        register(CopyOnWriteRule())
-        register(LargeValueTypeRule())
-        
-        // Phase 3 Architecture & Concurrency Rules
-        register(CriticalSectionAwaitRule())
-        register(VersionedTypeRule())
-        // Note: ModuleBoundaryRule already registered in Phase 3 Architecture Rules
-        
-        // Phase 4 Advanced Rules
-        register(TaskDetachedRule())
-        register(FoundationInCoreRule())
-        register(DynamicCastRule())
-        
-        // Phase 7 Quick Wins
-        register(ForceCastRule())
-        register(UnimplementedCodeRule())
-        
-        // Phase 8 High-Value Safety Rules
-        register(WeakSelfCaptureRule())
-        register(FireAndForgetTaskRule())
-        register(DeprecatedAPIRule())
-        
-        // Phase 9 Advanced Safety & Concurrency Rules
-        register(ConcealedErrorRule())
-        register(ActorReentrancyIssueRule())
-        register(OptionalChainingDepthRule())
-        
-        // Phase 10 SwiftUI Rules
-        register(StateObjectInitRule())
-        register(ViewBodyComplexityRule())
+        let ruleConfiguration = configuration.configuration(
+            for: rule.id,
+            sourceFile: sourceFile
+        )
+        guard ruleConfiguration.enabled,
+              ruleConfiguration.filePatterns.shouldInclude(
+                file: path,
+                role: sourceFile.sourceRole
+              ),
+              configuration.advanced.scopeSettings.shouldAnalyze(
+                file: path,
+                role: sourceFile.sourceRole
+              ) else {
+            return nil
+        }
+        return ruleConfiguration
     }
 }

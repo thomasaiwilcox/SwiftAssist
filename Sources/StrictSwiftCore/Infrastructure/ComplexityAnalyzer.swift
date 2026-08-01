@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Analyzes code complexity metrics including cyclomatic complexity, nesting depth, and size metrics
 public final class ComplexityAnalyzer: Sendable {
@@ -159,11 +158,8 @@ public final class ComplexityAnalyzer: Sendable {
 
     /// Analyze complexity of a single source file
     public func analyze(_ sourceFile: SourceFile) -> ComplexityResult {
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-
         let analyzer = ComplexitySyntaxAnalyzer(options: options, sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         return analyzer.result
     }
 
@@ -208,7 +204,6 @@ private class ComplexitySyntaxAnalyzer: SyntaxAnyVisitor {
     private var typeMetrics: [String: ComplexityAnalyzer.ComplexityMetrics] = [:]
     private var currentFunction: String?
     private var currentType: String?
-    private var currentNestingDepth: Int = 0
     private var currentFunctionCount: Int = 0
     private var currentPropertyCount: Int = 0
     private var currentTypeCount: Int = 0

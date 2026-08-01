@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects excessive timeouts and sleep calls in test code
 public final class AsyncTestTimeoutRule: Rule {
-    public var id: String { "async_test_timeout" }
+    public var id: String { "async-test-timeout" }
     public var name: String { "Async Test Timeout" }
     public var description: String { "Detects excessive timeouts and sleep calls in test code that slow down test suites" }
     public var category: RuleCategory { .testing }
@@ -16,7 +16,12 @@ public final class AsyncTestTimeoutRule: Rule {
         var violations: [Violation] = []
         let tree = sourceFile.tree
 
-        let visitor = AsyncTestTimeoutVisitor(sourceFile: sourceFile)
+        let ruleConfiguration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        let visitor = AsyncTestTimeoutVisitor(
+            sourceFile: sourceFile,
+            maxSleepSeconds: ruleConfiguration.parameter("maxSleepSeconds", defaultValue: 5.0),
+            maxTimeoutSeconds: ruleConfiguration.parameter("maxTimeoutSeconds", defaultValue: 30.0)
+        )
         visitor.walk(tree)
         violations = visitor.violations
 
@@ -24,9 +29,7 @@ public final class AsyncTestTimeoutRule: Rule {
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        let path = sourceFile.url.path.lowercased()
-        return sourceFile.url.pathExtension == "swift" &&
-               (path.contains("test") || path.contains("spec"))
+        sourceFile.url.pathExtension == "swift" && sourceFile.sourceRole == .test
     }
 }
 
@@ -35,88 +38,61 @@ private final class AsyncTestTimeoutVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
     var violations: [Violation] = []
     
-    /// Maximum recommended sleep duration in seconds
-    private static let maxSleepSeconds: Double = 5.0
-    /// Maximum recommended timeout duration in seconds
-    private static let maxTimeoutSeconds: Double = 30.0
+    private let maxSleepSeconds: Double
+    private let maxTimeoutSeconds: Double
 
-    init(sourceFile: SourceFile) {
+    init(sourceFile: SourceFile, maxSleepSeconds: Double, maxTimeoutSeconds: Double) {
         self.sourceFile = sourceFile
+        self.maxSleepSeconds = maxSleepSeconds
+        self.maxTimeoutSeconds = maxTimeoutSeconds
         super.init(viewMode: .sourceAccurate)
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        let functionName = extractFunctionName(from: node.calledExpression)
-        let fullExpr = node.calledExpression.description.trimmingCharacters(in: .whitespaces)
-        
         // Check for sleep calls
-        if isSleepCall(functionName, fullExpr: fullExpr) {
+        if isQualifiedMemberCall(node.calledExpression, baseNames: ["Task", "Thread"], memberName: "sleep") {
             if let duration = extractSleepDuration(from: node) {
-                if duration > Self.maxSleepSeconds {
+                if duration > maxSleepSeconds {
                     let location = sourceFile.location(of: node)
                     violations.append(
                         ViolationBuilder(
-                            ruleId: "async_test_timeout",
+                            ruleId: "async-test-timeout",
                             category: .testing,
                             location: location
                         )
-                        .message("Sleep of \(duration)s in test is excessive (max recommended: \(Self.maxSleepSeconds)s)")
+                        .message("Literal sleep of \(duration)s exceeds configured maximum \(maxSleepSeconds)s")
                         .suggestFix("Use expectations/waiters or reduce sleep duration")
                         .severity(.warning)
+                        .matchedConstruct(node.trimmedDescription)
                         .build()
                     )
                 }
-            } else {
-                // Can't determine duration, still flag it
-                let location = sourceFile.location(of: node)
-                violations.append(
-                    ViolationBuilder(
-                        ruleId: "async_test_timeout",
-                        category: .testing,
-                        location: location
-                    )
-                    .message("Sleep in test code - consider using expectations/waiters instead")
-                    .suggestFix("Replace sleep with XCTestExpectation or proper async/await patterns")
-                    .severity(.info)
-                    .build()
-                )
             }
         }
         
         // Check for XCTestExpectation timeout
-        if functionName == "wait" && fullExpr.contains("wait(for:") {
+        if isQualifiedMemberCall(
+            node.calledExpression,
+            baseNames: ["XCTestCase", "XCTWaiter"],
+            memberName: "wait"
+        ) {
             if let timeout = extractWaitTimeout(from: node) {
-                if timeout > Self.maxTimeoutSeconds {
+                if timeout > maxTimeoutSeconds {
                     let location = sourceFile.location(of: node)
                     violations.append(
                         ViolationBuilder(
-                            ruleId: "async_test_timeout",
+                            ruleId: "async-test-timeout",
                             category: .testing,
                             location: location
                         )
-                        .message("Expectation timeout of \(timeout)s is excessive (max recommended: \(Self.maxTimeoutSeconds)s)")
+                        .message("Literal expectation timeout of \(timeout)s exceeds configured maximum \(maxTimeoutSeconds)s")
                         .suggestFix("Reduce timeout or investigate why test needs such long waits")
                         .severity(.warning)
+                        .matchedConstruct(node.trimmedDescription)
                         .build()
                     )
                 }
             }
-        }
-        
-        // Check for DispatchQueue.asyncAfter
-        if functionName == "asyncAfter" {
-            let location = sourceFile.location(of: node)
-            violations.append(
-                ViolationBuilder(
-                    ruleId: "async_test_timeout",
-                    category: .testing,
-                    location: location
-                )
-                .message("DispatchQueue.asyncAfter in tests can cause flaky behavior")
-                .suggestFix("Use XCTestExpectation.fulfill() or async/await instead")
-                .severity(.warning)
-                .build()
-            )
         }
         
         return .visitChildren
@@ -132,28 +108,27 @@ private final class AsyncTestTimeoutVisitor: SyntaxVisitor {
         return ""
     }
     
-    private func isSleepCall(_ functionName: String, fullExpr: String) -> Bool {
-        // Thread.sleep, sleep(), usleep(), Task.sleep
-        let sleepFunctions = ["sleep", "usleep", "nanosleep"]
-        if sleepFunctions.contains(functionName) {
-            return true
+    private func isQualifiedMemberCall(
+        _ expression: ExprSyntax,
+        baseNames: Set<String>,
+        memberName: String
+    ) -> Bool {
+        guard let memberAccess = expression.as(MemberAccessExprSyntax.self),
+              memberAccess.declName.baseName.text == memberName,
+              let base = memberAccess.base?.as(DeclReferenceExprSyntax.self) else {
+            return false
         }
-        if fullExpr.contains("Thread.sleep") || fullExpr.contains("Task.sleep") {
-            return true
-        }
-        return false
+        return baseNames.contains(base.baseName.text)
     }
     
     private func extractSleepDuration(from node: FunctionCallExprSyntax) -> Double? {
-        let fullExpr = node.calledExpression.description.trimmingCharacters(in: .whitespaces)
-        
         for argument in node.arguments {
             // Look for the duration argument
             let label = argument.label?.text ?? ""
             let expr = argument.expression
             
             // Task.sleep(nanoseconds:)
-            if label == "nanoseconds" || fullExpr.contains("nanoseconds") {
+            if label == "nanoseconds" {
                 if let value = extractNumericValue(from: expr) {
                     return value / 1_000_000_000.0
                 }
@@ -173,16 +148,6 @@ private final class AsyncTestTimeoutVisitor: SyntaxVisitor {
                 }
             }
             
-            // Plain sleep(seconds) or usleep(microseconds)
-            if label.isEmpty {
-                if let value = extractNumericValue(from: expr) {
-                    let functionName = extractFunctionName(from: node.calledExpression)
-                    if functionName == "usleep" {
-                        return value / 1_000_000.0
-                    }
-                    return value
-                }
-            }
         }
         
         return nil

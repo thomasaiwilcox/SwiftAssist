@@ -21,26 +21,19 @@ final class ResourceLeakFixTests: XCTestCase {
         XCTAssertEqual(violations.count, 1, "Expected 1 violation")
         let violation = violations[0]
         
-        XCTAssertTrue(violation.hasAutoFix, "Violation should have auto-fix")
+        XCTAssertTrue(violation.hasStructuredSuggestions, "Violation should have a review-required suggestion")
         
         let fix = violation.structuredFixes[0]
         XCTAssertTrue(fix.title.contains("Add defer"), "Fix title should mention defer")
         
-        // Apply fix
+        // Review-required suggestions cannot bypass the empty v2 allowlist.
         let applier = FixApplier()
-        let fixedSource = try await applier.apply(fix: fix, to: source)
-        
-        // We expect the defer to be inserted after the declaration
-        // Note: Indentation might be tricky, so we check for presence and order
-        XCTAssertTrue(fixedSource.contains("defer { file.close() }"))
-        
-        // Check that it's inserted after the declaration
-        let declIndex = fixedSource.range(of: "let file =")?.upperBound
-        let deferIndex = fixedSource.range(of: "defer {")?.lowerBound
-        
-        XCTAssertNotNil(declIndex)
-        XCTAssertNotNil(deferIndex)
-        XCTAssertTrue(deferIndex! > declIndex!)
+        do {
+            _ = try await applier.apply(fix: fix, to: source)
+            XCTFail("Expected review-required fix to be rejected")
+        } catch FixError.notAllowlisted(let ruleId) {
+            XCTAssertEqual(ruleId, "resource-leak")
+        }
     }
 
     // MARK: - Helpers
@@ -58,7 +51,7 @@ final class ResourceLeakFixTests: XCTestCase {
     
     private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
         let projectRoot = sourceFile.url.deletingLastPathComponent()
-        let configuration = Configuration.loadCriticalCore()
+        let configuration = Configuration.loadCritical()
         return AnalysisContext(configuration: configuration, projectRoot: projectRoot)
     }
 }

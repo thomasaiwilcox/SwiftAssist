@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Detects UI mutations from non-main contexts
 public final class MainThreadUIRule: Rule {
@@ -15,15 +14,12 @@ public final class MainThreadUIRule: Rule {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = MainThreadUIAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }

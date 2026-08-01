@@ -7,13 +7,11 @@ import SwiftSyntax
 /// immediately before the operation explaining why it is safe. Covered operations include:
 /// - Force unwrap (!)  on Optional types
 /// - Force try (try!) on throwing operations
+/// - Force cast (as!) operations
 /// - unsafelyUnwrapped property access
 /// - Unsafe pointer operations (UnsafePointer, UnsafeMutablePointer, etc.)
 /// - unsafeBitCast() function calls
 ///
-/// **Limitation**: Force cast (as!) is not currently detected due to SwiftSyntax limitations.
-/// UnresolvedAsExprSyntax nodes are not reliably visited in the syntax tree visitor pattern.
-/// This will be addressed in a future update.
 public final class UnsafeDocumentationRule: Rule {
     public var id: String { "unsafe-documentation" }
     public var name: String { "Unsafe Documentation" }
@@ -25,14 +23,18 @@ public final class UnsafeDocumentationRule: Rule {
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        var violations: [Violation] = []
-        let tree = sourceFile.tree
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        let operations = Set(
+            configuration.parameter(
+                "operations",
+                defaultValue: UnsafeDocumentationVisitor.supportedOperations.sorted()
+            )
+        )
 
-        let visitor = UnsafeDocumentationVisitor(sourceFile: sourceFile)
-        visitor.walk(tree)
-        violations = visitor.violations
+        let visitor = UnsafeDocumentationVisitor(sourceFile: sourceFile, operations: operations)
+        visitor.walk(sourceFile.tree)
 
-        return violations
+        return visitor.violations
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
@@ -42,50 +44,25 @@ public final class UnsafeDocumentationRule: Rule {
 
 /// Syntax visitor that finds unsafe operations without SAFETY comments
 private final class UnsafeDocumentationVisitor: SyntaxVisitor {
+    static let supportedOperations: Set<String> = [
+        "force-unwrap", "force-try", "force-cast", "unsafely-unwrapped",
+        "unsafe-bit-cast", "unsafe-pointer"
+    ]
+
     let sourceFile: SourceFile
+    let operations: Set<String>
+    let sourceLines: [Substring]
     var violations: [Violation] = []
 
-    init(sourceFile: SourceFile) {
+    init(sourceFile: SourceFile, operations: Set<String>) {
         self.sourceFile = sourceFile
+        self.operations = operations
+        self.sourceLines = sourceFile.source().split(separator: "\n", omittingEmptySubsequences: false)
         super.init(viewMode: .sourceAccurate)
     }
     
-    override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check for force cast (as!) in sequence expressions
-        // In SwiftSyntax, "as!" appears as part of a SequenceExpr
-        let exprText = node.description
-        if exprText.contains("as!") {
-            // Verify it's actually a force cast
-            for element in node.elements {
-                if let unresolvedAs = element.as(UnresolvedAsExprSyntax.self) {
-                    let asText = unresolvedAs.asKeyword.text
-                    if asText.contains("!") || asText == "as!" {
-                        if !hasSafetyComment(node) {
-                            let location = sourceFile.location(of: unresolvedAs)
-                            let operation = exprText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            
-                            let violation = ViolationBuilder(
-                                ruleId: "unsafe-documentation",
-                                category: .safety,
-                                location: location
-                            )
-                            .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
-                            .severity(.warning)
-                            .addContext(key: "operation", value: "force_cast")
-                            .addContext(key: "expression", value: operation)
-                            .build()
-                            
-                            violations.append(violation)
-                        }
-                        break
-                    }
-                }
-            }
-        }
-        return .visitChildren
-    }
-
     override func visit(_ node: ForceUnwrapExprSyntax) -> SyntaxVisitorContinueKind {
+        guard operations.contains("force-unwrap") else { return .visitChildren }
         // Check for force unwrap (!)
         if !hasSafetyComment(node) {
             let location = sourceFile.location(of: node)
@@ -98,7 +75,8 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             )
             .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
             .severity(.warning)
-            .addContext(key: "operation", value: "force_unwrap")
+            .matchedConstruct(operation)
+            .addContext(key: "operation", value: "force-unwrap")
             .addContext(key: "expression", value: operation)
             .build()
             
@@ -109,6 +87,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: TryExprSyntax) -> SyntaxVisitorContinueKind {
+        guard operations.contains("force-try") else { return .visitChildren }
         // Check if this is a force try (try!)
         guard let mark = node.questionOrExclamationMark,
               mark.tokenKind == .exclamationMark else {
@@ -126,7 +105,8 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             )
             .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
             .severity(.warning)
-            .addContext(key: "operation", value: "force_try")
+            .matchedConstruct(operation)
+            .addContext(key: "operation", value: "force-try")
             .addContext(key: "expression", value: operation)
             .build()
             
@@ -137,12 +117,11 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: UnresolvedAsExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check if this is a force cast (as!)
-        let asText = node.asKeyword.text
-        if asText == "as!" {
+        guard operations.contains("force-cast") else { return .visitChildren }
+        if node.questionOrExclamationMark?.tokenKind == .exclamationMark {
             if !hasSafetyComment(node) {
                 let location = sourceFile.location(of: node)
-                let operation = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                let operation = enclosingExpression(for: node)
                 
                 let violation = ViolationBuilder(
                     ruleId: "unsafe-documentation",
@@ -151,6 +130,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
                 )
                 .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
                 .severity(.warning)
+                .matchedConstruct(operation)
                 .addContext(key: "operation", value: "force_cast")
                 .addContext(key: "expression", value: operation)
                 .build()
@@ -162,7 +142,19 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    private func enclosingExpression(for node: UnresolvedAsExprSyntax) -> String {
+        var current = Syntax(node)
+        while let parent = current.parent {
+            if parent.is(SequenceExprSyntax.self) {
+                return parent.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            current = parent
+        }
+        return node.description.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     override func visit(_ node: AsExprSyntax) -> SyntaxVisitorContinueKind {
+        guard operations.contains("force-cast") else { return .visitChildren }
         // Check if this is a force cast (as!)
         guard node.asKeyword.tokenKind == .keyword(.as),
               let mark = node.questionOrExclamationMark,
@@ -181,6 +173,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             )
             .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
             .severity(.warning)
+            .matchedConstruct(operation)
             .addContext(key: "operation", value: "force_cast")
             .addContext(key: "expression", value: operation)
             .build()
@@ -192,17 +185,17 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        let callText = node.calledExpression.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        
-        // Check for various unsafe operations
-        let isUnsafeOperation = callText == "unsafeBitCast" ||
-                                callText.contains("unsafelyUnwrapped") ||
-                                callText.contains("UnsafePointer") ||
-                                callText.contains("UnsafeMutablePointer") ||
-                                callText.contains("UnsafeRawPointer") ||
-                                callText.contains("UnsafeMutableRawPointer") ||
-                                callText.contains("UnsafeBufferPointer") ||
-                                callText.contains("UnsafeMutableBufferPointer")
+        let callText = node.calledExpression.trimmedDescription
+        let unsafePointerSpellings = [
+            "UnsafePointer", "UnsafeMutablePointer", "UnsafeRawPointer",
+            "UnsafeMutableRawPointer", "UnsafeBufferPointer", "UnsafeMutableBufferPointer"
+        ]
+        let isUnsafeBitCast = callText == "unsafeBitCast" || callText == "Swift.unsafeBitCast"
+        let isUnsafePointerSpelling = unsafePointerSpellings.contains { spelling in
+            callText == spelling || callText.hasPrefix("\(spelling)<") || callText.hasPrefix("\(spelling).")
+        }
+        let isUnsafeOperation = (operations.contains("unsafe-bit-cast") && isUnsafeBitCast) ||
+            (operations.contains("unsafe-pointer") && isUnsafePointerSpelling)
         
         if isUnsafeOperation && !hasSafetyComment(node) {
             let location = sourceFile.location(of: node)
@@ -215,6 +208,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             )
             .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
             .severity(.warning)
+            .matchedConstruct(operation)
             .addContext(key: "operation", value: "unsafe_pointer_or_function")
             .addContext(key: "expression", value: operation)
             .build()
@@ -226,6 +220,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+        guard operations.contains("unsafely-unwrapped") else { return .visitChildren }
         // Check for .unsafelyUnwrapped
         if node.declName.baseName.text == "unsafelyUnwrapped" {
             if !hasSafetyComment(node) {
@@ -239,6 +234,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
                 )
                 .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
                 .severity(.warning)
+                .matchedConstruct(operation)
                 .addContext(key: "operation", value: "unsafely_unwrapped")
                 .addContext(key: "expression", value: operation)
                 .build()
@@ -250,70 +246,18 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    /// Checks if a node has a SAFETY comment on the immediately preceding line
-    /// The comment may be on the node itself or on its parent statement node
+    /// Checks for an exact `// SAFETY: explanation` on the immediately
+    /// preceding physical line. Blank lines and same-line comments do not count.
     private func hasSafetyComment<T: SyntaxProtocol>(_ node: T) -> Bool {
-        // Check the node's own trivia first
-        if checkTriviaForSafety(node.leadingTrivia) {
-            return true
-        }
-        
-        // Walk up the parent chain to find statement-level nodes that might have the trivia
-        var current: Syntax? = Syntax(node)
-        var depth = 0
-        while current != nil && depth < 10 {
-            // Check common statement types that hold trivia
-            if let varDecl = current?.as(VariableDeclSyntax.self) {
-                if checkTriviaForSafety(varDecl.leadingTrivia) {
-                    return true
-                }
-            }
-            if let funcCall = current?.as(FunctionCallExprSyntax.self) {
-                if checkTriviaForSafety(funcCall.leadingTrivia) {
-                    return true
-                }
-            }
-            if let codeBlockItem = current?.as(CodeBlockItemSyntax.self) {
-                if checkTriviaForSafety(codeBlockItem.leadingTrivia) {
-                    return true
-                }
-            }
-            if let exprStmt = current?.as(ExpressionStmtSyntax.self) {
-                if checkTriviaForSafety(exprStmt.leadingTrivia) {
-                    return true
-                }
-            }
-            
-            current = current?.parent
-            depth += 1
-        }
-        
-        return false
-    }
-    
-    /// Checks if trivia contains a SAFETY comment
-    private func checkTriviaForSafety(_ trivia: Trivia) -> Bool {
-        let triviaText = trivia.description
-        let uppercasedTrivia = triviaText.uppercased()
-        
-        // Check if there's a SAFETY comment (case-insensitive)
-        // It must be in a comment format (// or /* */)
-        if uppercasedTrivia.contains("SAFETY") {
-            // Verify it's actually in a comment, not just random text
-            let lines = triviaText.split(separator: "\n", omittingEmptySubsequences: false)
-            
-            // Check if any line contains a SAFETY comment
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                let upper = trimmed.uppercased()
-                // Check for line comment
-                if (trimmed.hasPrefix("//") && upper.contains("SAFETY")) ||
-                   (trimmed.hasPrefix("/*") && upper.contains("SAFETY")) {
-                    return true
-                }
-            }
-        }
-        
-        return false
+        let operationLine = sourceFile.location(of: node).line
+        guard operationLine > 1, operationLine - 2 < sourceLines.count else { return false }
+        var comment = sourceLines[operationLine - 2].trimmingCharacters(in: .whitespaces)
+        guard comment.hasPrefix("//") else { return false }
+        comment.removeFirst(2)
+        comment = comment.trimmingCharacters(in: .whitespaces)
+        guard comment.uppercased().hasPrefix("SAFETY:") else { return false }
+        return !comment.dropFirst("SAFETY:".count)
+            .trimmingCharacters(in: .whitespaces)
+            .isEmpty
     }
 }

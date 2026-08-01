@@ -111,23 +111,12 @@ public enum FixKind: String, Codable, Sendable, CaseIterable {
     case refactor = "refactor"
 }
 
-/// Confidence level for automated fixes
-public enum FixConfidence: String, Codable, Sendable, CaseIterable, Comparable {
-    /// Always safe to apply - semantically equivalent
-    case safe = "safe"
-    /// Usually correct but may change behavior slightly
-    case suggested = "suggested"
-    /// May require manual review
-    case experimental = "experimental"
-    
-    public static func < (lhs: FixConfidence, rhs: FixConfidence) -> Bool {
-        let order: [FixConfidence] = [.experimental, .suggested, .safe]
-        guard let lhsIndex = order.firstIndex(of: lhs),
-              let rhsIndex = order.firstIndex(of: rhs) else {
-            return false
-        }
-        return lhsIndex < rhsIndex
-    }
+/// Semantic safety of a proposed edit.
+public enum FixSafety: String, Codable, Sendable, CaseIterable {
+    /// Proven idempotent and behavior-equivalent.
+    case equivalent
+    /// Requires human judgement and focused verification.
+    case reviewRequired = "review-required"
 }
 
 /// A structured fix that can be automatically applied
@@ -140,8 +129,8 @@ public struct StructuredFix: Codable, Hashable, Sendable {
     public let edits: [TextEdit]
     /// Whether this is the preferred/recommended fix
     public let isPreferred: Bool
-    /// Confidence level for this fix
-    public let confidence: FixConfidence
+    /// Semantic safety of this fix.
+    public let safety: FixSafety
     /// Optional description of what the fix does
     public let description: String?
     /// The rule ID this fix is for
@@ -152,7 +141,7 @@ public struct StructuredFix: Codable, Hashable, Sendable {
         kind: FixKind,
         edits: [TextEdit],
         isPreferred: Bool = false,
-        confidence: FixConfidence = .suggested,
+        safety: FixSafety = .reviewRequired,
         description: String? = nil,
         ruleId: String
     ) {
@@ -160,7 +149,7 @@ public struct StructuredFix: Codable, Hashable, Sendable {
         self.kind = kind
         self.edits = edits
         self.isPreferred = isPreferred
-        self.confidence = confidence
+        self.safety = safety
         self.description = description
         self.ruleId = ruleId
     }
@@ -178,13 +167,22 @@ public struct StructuredFix: Codable, Hashable, Sendable {
     }
 }
 
+/// Central automatic-edit gate. The initial v2 release intentionally has no allowlisted rules.
+public enum AutomaticFixPolicy {
+    public static let allowlistedRuleIDs: Set<String> = []
+
+    public static func canApply(_ fix: StructuredFix) -> Bool {
+        fix.safety == .equivalent && allowlistedRuleIDs.contains(fix.ruleId)
+    }
+}
+
 /// Builder for creating structured fixes
 public struct StructuredFixBuilder {
     private var title: String
     private var kind: FixKind
     private var edits: [TextEdit] = []
     private var isPreferred: Bool = false
-    private var confidence: FixConfidence = .suggested
+    private var safety: FixSafety = .reviewRequired
     private var description: String?
     private let ruleId: String
     
@@ -209,9 +207,9 @@ public struct StructuredFixBuilder {
         isPreferred = true
     }
     
-    /// Set the confidence level
-    public mutating func setConfidence(_ level: FixConfidence) {
-        confidence = level
+    /// Set the semantic safety classification.
+    public mutating func setSafety(_ level: FixSafety) {
+        safety = level
     }
     
     /// Set the description
@@ -226,7 +224,7 @@ public struct StructuredFixBuilder {
             kind: kind,
             edits: edits,
             isPreferred: isPreferred,
-            confidence: confidence,
+            safety: safety,
             description: description,
             ruleId: ruleId
         )

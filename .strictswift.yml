@@ -3,15 +3,16 @@
 # The tool intentionally uses patterns that its rules may flag
 # (e.g., FileManager.default for file system access).
 
-# Use app-relaxed profile with relaxed thresholds for complexity rules
-profile: app-relaxed
+schema: 2
+
+# Use apple-app profile with relaxed thresholds for complexity rules
+profile: apple-app
 
 # Enable graph-enhanced rules for cross-file analysis
 useEnhancedRules: true
 
-# Exclude test files from analysis
+# Test files are admitted only when scope is explicitly tests/all.
 exclude:
-  - "Tests/**"
   - "Plugins/**"
 
 # Configure individual rule categories
@@ -19,9 +20,6 @@ rules:
   safety:
     enabled: true
     severity: warning
-    options:
-      # Allow print() in CLI module since it's a command-line tool
-      print_in_production_exclude_paths: "StrictSwiftCLI/**"
   
   complexity:
     enabled: true
@@ -57,6 +55,15 @@ advanced:
 
   # Rule-specific configurations
   ruleSettings:
+    # Console output is the public behavior of the command-line executable.
+    # Keep the policy active for the reusable core and LSP targets.
+    print-in-production:
+      enabled: true
+      severity: warning
+      filePatterns:
+        exclude:
+          - "Sources/StrictSwiftCLI/"
+
     # Dead code: only high-confidence findings
     dead-code:
       enabled: true
@@ -69,48 +76,39 @@ advanced:
           - "isTypeSymbol$"  # Regex pattern to match exactly
     
     # Cyclomatic complexity: relaxed for complex analysis code
-    cyclomatic_complexity:
+    cyclomatic-complexity:
       enabled: true
       severity: warning
       parameters:
         maxComplexity: 15
-        maxCognitiveComplexity: 20
-        maxNestingDepth: 7
-        maxFunctionLength: 100
-        # File-level thresholds - relaxed for analyzer codebase
-        maxFunctionsPerFile: 35
-        maxAverageComplexity: 12.0
-        maxFileComplexity: 40
     
     # Function length: relaxed for analysis code
-    function_length:
+    function-length:
       enabled: true
       severity: warning
       parameters:
         maxFunctionLength: 100
-        maxAccessorLength: 50
     
     # Nesting depth: relaxed for AST traversal code
     # Syntax visitors naturally have deep nesting due to node hierarchies
-    nesting_depth:
+    nesting-depth:
       enabled: true
       severity: warning
       parameters:
         maxNestingDepth: 8
     
     # God class: relaxed thresholds
-    enhanced_god_class:
+    god-class:
       enabled: true
       severity: warning
       parameters:
         maxMethods: 30
         maxProperties: 25
-        maxComplexityScore: 100
     
     # Coupling metrics: relaxed for analyzer codebase
     # Core types (SourceFile, Violation, Location) naturally have high afferent coupling
     # Complex analyzers naturally have high efferent coupling
-    coupling_metrics:
+    coupling-metrics:
       enabled: true
       severity: warning
       parameters:
@@ -118,40 +116,20 @@ advanced:
         maxEfferentCoupling: 100   # Analyzers need to use many types
         instabilityThreshold: 0.95 # Only flag extreme instability
     
-    # Architectural health: only major issues
-    architectural_health:
+    # String concatenation in loops remains advisory.
+    string-concatenation-loop:
       enabled: true
       severity: warning
-      parameters:
-        minHealthScore: 40
-    
-    # String concatenation in loops: more permissive
-    string_concatenation_loop:
-      enabled: true
-      severity: warning
-      parameters:
-        minLoopIterations: 100
     
     # Repeated allocation: only large allocations
-    repeated_allocation:
+    repeated-allocation:
       enabled: true
       severity: warning
-      parameters:
-        minAllocationSize: 1024
     
     # ARC churn: higher threshold
-    arc_churn:
+    arc-churn:
       enabled: true
       severity: warning
-      parameters:
-        minChurnCount: 10
-    
-    # Large struct copy: only very large
-    large_struct_copy:
-      enabled: true
-      severity: warning
-      parameters:
-        minSizeBytes: 128
 
 # Maximum parallel analysis jobs
 maxJobs: 8

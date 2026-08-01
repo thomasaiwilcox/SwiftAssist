@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects large value types passed by value
 public final class LargeValueTypeRule: Rule, @unchecked Sendable {
     public var id: String { "large-value-type" }
     public var name: String { "Large Value Type" }
-    public var description: String { "Detects large value types passed by value that may benefit from inout parameters or reference semantics" }
+    public var description: String { "Estimates stored value-type layout and identifies large values passed or returned by value for measurement" }
     public var category: RuleCategory { .performance }
     public var defaultSeverity: DiagnosticSeverity { .info }
     public var enabledByDefault: Bool { true }
@@ -14,15 +13,13 @@ public final class LargeValueTypeRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        let analyzer = LargeValueTypeAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        let sizeThreshold = ruleConfig.parameter("maxStructSize", defaultValue: 256)
+        let analyzer = LargeValueTypeAnalyzer(sourceFile: sourceFile, sizeThreshold: sizeThreshold)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -37,10 +34,11 @@ private class LargeValueTypeAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
     var violations: [Violation] = []
     private var structSizes: [String: Int] = [:]
-    private let sizeThreshold = 64 // bytes
+    private let sizeThreshold: Int
     
-    init(sourceFile: SourceFile) {
+    init(sourceFile: SourceFile, sizeThreshold: Int) {
         self.sourceFile = sourceFile
+        self.sizeThreshold = sizeThreshold
         super.init(viewMode: .sourceAccurate)
     }
     
@@ -77,9 +75,11 @@ private class LargeValueTypeAnalyzer: SyntaxAnyVisitor {
         // Large collection types
         if typeString.starts(with: "Array") || typeString.starts(with: "[") ||
            typeString.starts(with: "Dictionary") ||
-           typeString.starts(with: "Set") ||
-           typeString == "String" {
-            return 24 // 3-word struct (pointer, count, capacity)
+           typeString.starts(with: "Set") {
+            return 8 // Conservative one-word buffer reference estimate.
+        }
+        if typeString == "String" {
+            return 16 // Current 64-bit ABI-sized estimate; still advisory.
         }
         
         // Check if it's a struct we've seen
@@ -113,7 +113,7 @@ private class LargeValueTypeAnalyzer: SyntaxAnyVisitor {
                     category: .performance,
                     location: location
                 )
-                .message("Large value type '\(typeName)' (estimated \(size) bytes) passed by value; consider using inout parameter or reference semantics for better performance")
+                .message("Value type '\(typeName)' has an estimated stored layout of \(size) bytes and is passed by value; measure copy costs in a hot path before redesigning it")
                 .severity(.info)
                 .addContext(key: "type_name", value: typeName)
                 .addContext(key: "parameter_name", value: paramName)
@@ -144,7 +144,7 @@ private class LargeValueTypeAnalyzer: SyntaxAnyVisitor {
                     category: .performance,
                     location: location
                 )
-                .message("Large value type '\(typeName)' (estimated \(size) bytes) returned by value; consider using inout parameter or reference semantics for better performance")
+                .message("Value type '\(typeName)' has an estimated stored layout of \(size) bytes and is returned by value; measure copy costs in a hot path before redesigning it")
                 .severity(.info)
                 .addContext(key: "type_name", value: typeName)
                 .addContext(key: "function_name", value: funcName)

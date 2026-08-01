@@ -1,28 +1,35 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
-/// Rule that detects Foundation imports in Core/Domain modules
+/// Enforces explicitly configured framework restrictions in selected paths.
 public final class FoundationInCoreRule: Rule, @unchecked Sendable {
     public var id: String { "foundation-in-core" }
     public var name: String { "Foundation in Core" }
-    public var description: String { "Detects Foundation imports in Core/Domain modules; suggests keeping domain logic framework-independent" }
+    public var description: String { "Enforces configured forbidden modules in configured path components" }
     public var category: RuleCategory { .architecture }
-    public var defaultSeverity: DiagnosticSeverity { .info }
-    public var enabledByDefault: Bool { true }
+    public var defaultSeverity: DiagnosticSeverity { .error }
+    public var enabledByDefault: Bool { false }
     
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        let analyzer = FoundationInCoreAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        let forbiddenModules = ruleConfig.parameter("forbiddenModules", defaultValue: [String]())
+        let restrictedPathComponents = ruleConfig.parameter("restrictedPathComponents", defaultValue: [String]())
+        guard !forbiddenModules.isEmpty, !restrictedPathComponents.isEmpty else { return [] }
+
+        let analyzer = FoundationInCoreAnalyzer(
+            sourceFile: sourceFile,
+            forbiddenModules: Set(forbiddenModules),
+            restrictedPathComponents: Set(restrictedPathComponents.map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: "/\\")).lowercased()
+            }),
+            severity: ruleConfig.severity
+        )
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -35,10 +42,21 @@ public final class FoundationInCoreRule: Rule, @unchecked Sendable {
 /// Analyzes Foundation imports in Core/Domain modules
 private class FoundationInCoreAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
+    private let forbiddenModules: Set<String>
+    private let restrictedPathComponents: Set<String>
+    private let severity: DiagnosticSeverity
     var violations: [Violation] = []
     
-    init(sourceFile: SourceFile) {
+    init(
+        sourceFile: SourceFile,
+        forbiddenModules: Set<String>,
+        restrictedPathComponents: Set<String>,
+        severity: DiagnosticSeverity
+    ) {
         self.sourceFile = sourceFile
+        self.forbiddenModules = forbiddenModules
+        self.restrictedPathComponents = restrictedPathComponents
+        self.severity = severity
         super.init(viewMode: .sourceAccurate)
     }
     
@@ -48,27 +66,24 @@ private class FoundationInCoreAnalyzer: SyntaxAnyVisitor {
             return .visitChildren
         }
         
-        // Only flag Foundation (and CoreFoundation)
-        let problematicImports = ["Foundation", "CoreFoundation"]
-        guard problematicImports.contains(moduleName) else {
+        guard forbiddenModules.contains(moduleName) else {
             return .visitChildren
         }
         
-        // Check if we're in a Core/Domain module
         let filePath = sourceFile.url.path
-        if isCoreOrDomainModule(filePath) {
+        if let restrictedComponent = restrictedPathComponent(in: filePath) {
             let location = sourceFile.location(of: node)
-            let currentModule = inferModuleFromPath(filePath)
             
             let violation = ViolationBuilder(
                 ruleId: "foundation-in-core",
                 category: .architecture,
                 location: location
             )
-            .message("Core/Domain module '\(currentModule)' imports \(moduleName); consider keeping domain logic framework-independent using protocols or value types")
-            .severity(.info)
-            .addContext(key: "imported_module", value: moduleName)
-            .addContext(key: "current_module", value: currentModule)
+            .message("Path component '\(restrictedComponent)' imports configured forbidden module '\(moduleName)'")
+            .severity(severity)
+            .matchedConstruct(node.trimmedDescription)
+            .addSupportingContext(key: "importedModule", value: moduleName)
+            .addSupportingContext(key: "restrictedPathComponent", value: restrictedComponent)
             .build()
             
             violations.append(violation)
@@ -76,43 +91,12 @@ private class FoundationInCoreAnalyzer: SyntaxAnyVisitor {
         
         return .visitChildren
     }
+
     
     // MARK: - Helper Methods
     
-    private func isCoreOrDomainModule(_ path: String) -> Bool {
-        let lowercasePath = path.lowercased()
-        
-        // Check for common Core/Domain naming patterns
-        let corePatterns = ["core", "domain", "business", "entity", "entities", "model"]
-        
-        for pattern in corePatterns {
-            if lowercasePath.contains("/\(pattern)/") || 
-               lowercasePath.contains("/\(pattern)logic/") ||
-               lowercasePath.hasSuffix("\(pattern).swift") {
-                return true
-            }
-        }
-        
-        return false
-    }
-    
-    private func inferModuleFromPath(_ path: String) -> String {
-        let components = path.split(separator: "/")
-        
-        if let sourcesIndex = components.firstIndex(of: "Sources"),
-           sourcesIndex + 1 < components.count {
-            return String(components[sourcesIndex + 1])
-        }
-        
-        // Try to extract from file name
-        if let lastComponent = components.last {
-            let fileName = String(lastComponent)
-            if let dotIndex = fileName.firstIndex(of: ".") {
-                return String(fileName[..<dotIndex])
-            }
-            return fileName
-        }
-        
-        return "Unknown"
+    private func restrictedPathComponent(in path: String) -> String? {
+        let components = URL(fileURLWithPath: path).pathComponents.map { $0.lowercased() }
+        return components.first { restrictedPathComponents.contains($0) }
     }
 }

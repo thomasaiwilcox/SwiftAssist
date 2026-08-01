@@ -72,7 +72,7 @@ final class ForceUnwrapSnapshotTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "force_unwrap_test.swift")
+        let sourceFile = try createSourceFile(content: source, filename: "force-unwrap_test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
         let rule = ForceUnwrapRule()
 

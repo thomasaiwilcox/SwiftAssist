@@ -18,7 +18,7 @@ final class ContainerInLoopRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         return await rule.analyze(sourceFile, in: context)
@@ -49,6 +49,54 @@ final class ContainerInLoopRuleTests: XCTestCase {
         """
         
         let violations = try await analyze(source)
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testDoesNotFlagContainerUsedAsLoopSequence() async throws {
+        let source = """
+        func process() {
+            for value in [1, 2, 3] {
+                print(value)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testFlagsInnerLoopSequenceRebuiltByOuterLoop() async throws {
+        let source = """
+        func process(_ groups: [[Int]]) {
+            for _ in groups {
+                for value in [1, 2, 3] {
+                    print(value)
+                }
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations[0].message.contains("Array"))
+    }
+
+    func testDoesNotFlagEmptyDefaultContainersInsideLoop() async throws {
+        let source = """
+        func group(_ values: [Int]) {
+            var grouped: [Int: [Int]] = [:]
+            for value in values {
+                grouped[value, default: []].append(value)
+                _ = grouped[value] ?? []
+                _ = Set<Int>()
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
         XCTAssertEqual(violations.count, 0)
     }
 }

@@ -18,24 +18,17 @@ final class LargeValueTypeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         return await rule.analyze(sourceFile, in: context)
     }
     
     func testDetectsLargeStructParameter() async throws {
+        let properties = (0..<33).map { "    var value\($0): Int" }.joined(separator: "\n")
         let source = """
         struct LargeStruct {
-            var a: Int
-            var b: Int
-            var c: Int
-            var d: Int
-            var e: Int
-            var f: Int
-            var g: Int
-            var h: Int
-            var i: Int
+        \(properties)
         }
         
         func process(_ data: LargeStruct) {

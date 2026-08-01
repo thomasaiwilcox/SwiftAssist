@@ -28,7 +28,7 @@ final class WeakSelfCaptureRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = WeakSelfCaptureRule()
@@ -62,7 +62,7 @@ final class WeakSelfCaptureRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = WeakSelfCaptureRule()
@@ -95,13 +95,39 @@ final class WeakSelfCaptureRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = WeakSelfCaptureRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 0, "Should not flag non-escaping closures like map")
+    }
+
+    func testExemptsSynchronousWithLockClosure() async throws {
+        let source = """
+        class Store {
+            let lock = NSLock()
+            var values: [Int] = []
+
+            func snapshot() -> [Int] {
+                lock.withLock {
+                    self.values
+                }
+            }
+        }
+        """
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("WithLock.swift")
+        try source.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let sourceFile = try SourceFile(url: fileURL)
+        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: tempDir)
+        let violations = await WeakSelfCaptureRule().analyze(sourceFile, in: context)
+
+        XCTAssertTrue(violations.isEmpty)
     }
     
     /// Test that the rule detects self capture in Task {}
@@ -126,7 +152,7 @@ final class WeakSelfCaptureRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = WeakSelfCaptureRule()
@@ -160,7 +186,7 @@ final class WeakSelfCaptureRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = WeakSelfCaptureRule()

@@ -14,11 +14,26 @@ public final class AnalysisRunner: @unchecked Sendable {
     private let analyzer: Analyzer
     
     /// Initialize with configuration and optional subsystems
-    public init(configuration: Configuration, cache: AnalysisCache? = nil, learning: LearningSystem? = nil) {
+    public init(
+        configuration: Configuration,
+        cache: AnalysisCache? = nil,
+        learning: LearningSystem? = nil,
+        projectRoot: URL = URL(
+            fileURLWithPath: FileManager.default.currentDirectoryPath
+        ),
+        sourceRole: SourceRole? = nil,
+        targetName: String? = nil
+    ) {
         self.configuration = configuration
         self.cache = cache
         self.learning = learning
-        self.analyzer = Analyzer(configuration: configuration, cache: cache)
+        self.analyzer = Analyzer(
+            configuration: configuration,
+            cache: cache,
+            projectRoot: projectRoot,
+            sourceRole: sourceRole,
+            targetName: targetName
+        )
     }
     
     /// Initialize with project root (creates default subsystems)
@@ -26,7 +41,11 @@ public final class AnalysisRunner: @unchecked Sendable {
         self.configuration = configuration
         self.cache = nil
         self.learning = enableLearning ? LearningSystem(projectRoot: projectRoot) : nil
-        self.analyzer = Analyzer(configuration: configuration, cache: nil)
+        self.analyzer = Analyzer(
+            configuration: configuration,
+            cache: nil,
+            projectRoot: projectRoot
+        )
     }
     
     // MARK: - Analysis
@@ -35,7 +54,8 @@ public final class AnalysisRunner: @unchecked Sendable {
     public func analyze(paths: [String]) async throws -> AnalysisRunResult {
         if let learning = learning { try await learning.load() }
         
-        let (rawViolations, cacheStats) = try await runAnalysis(paths: paths)
+        let analysis = try await runAnalysis(paths: paths)
+        let rawViolations = analysis.violations
         
         if let learning = learning { await learning.recordViolationsReported(rawViolations) }
         
@@ -44,19 +64,65 @@ public final class AnalysisRunner: @unchecked Sendable {
         // Cache violations for feedback lookup
         await ViolationCache.shared.storeViolations(finalViolations)
         
-        return AnalysisRunResult(violations: finalViolations, rawViolationCount: rawViolations.count,
-                                  suppressedCount: rawViolations.count - finalViolations.count,
-                                  cacheStats: cacheStats, learningStats: learningStats)
+        return AnalysisRunResult(
+            violations: finalViolations,
+            rawViolationCount: rawViolations.count,
+            suppressedCount: rawViolations.count - finalViolations.count,
+            cacheStats: analysis.cacheStats,
+            learningStats: learningStats,
+            capabilities: analysis.capabilities,
+            skippedRules: analysis.skippedRules,
+            analysisScope: analysis.scope,
+            groups: analysis.groups,
+            classificationWarnings: analysis.classificationWarnings,
+            semanticStatus: analysis.semanticStatus,
+            semanticStatuses: analysis.semanticStatuses
+        )
     }
     
-    private func runAnalysis(paths: [String]) async throws -> ([Violation], RunCacheStats?) {
+    private func runAnalysis(
+        paths: [String]
+    ) async throws -> (
+        violations: [Violation],
+        cacheStats: RunCacheStats?,
+        capabilities: Set<AnalysisCapability>,
+        skippedRules: [SkippedRule],
+        scope: AnalysisScope,
+        groups: [SourceRole: RoleAnalysisResult],
+        classificationWarnings: [String],
+        semanticStatus: SemanticExecutionStatus,
+        semanticStatuses: [SourceRole: SemanticExecutionStatus]
+    ) {
         if cache != nil {
             let result = try await analyzer.analyzeIncremental(paths: paths)
-            return (result.violations, RunCacheStats(cachedFiles: result.cachedFileCount,
-                                                      analyzedFiles: result.analyzedFileCount,
-                                                      hitRate: result.cacheHitRate))
+            return (
+                result.violations,
+                RunCacheStats(
+                    cachedFiles: result.cachedFileCount,
+                    analyzedFiles: result.analyzedFileCount,
+                    hitRate: result.cacheHitRate
+                ),
+                result.capabilities,
+                result.skippedRules,
+                result.analysisScope,
+                result.groups,
+                result.classificationWarnings,
+                result.semanticStatus,
+                result.semanticStatuses
+            )
         }
-        return (try await analyzer.analyze(paths: paths), nil)
+        let result = try await analyzer.analyzeDetailed(paths: paths)
+        return (
+            result.violations,
+            nil,
+            result.capabilities,
+            result.skippedRules,
+            result.analysisScope,
+            result.groups,
+            result.classificationWarnings,
+            result.semanticStatus,
+            result.semanticStatuses
+        )
     }
     
     private func applyLearning(to violations: [Violation]) async -> ([Violation], LearningStatisticsSummary?) {
@@ -86,6 +152,13 @@ public struct AnalysisRunResult: Sendable {
     public let suppressedCount: Int
     public let cacheStats: RunCacheStats?
     public let learningStats: LearningStatisticsSummary?
+    public let capabilities: Set<AnalysisCapability>
+    public let skippedRules: [SkippedRule]
+    public let analysisScope: AnalysisScope
+    public let groups: [SourceRole: RoleAnalysisResult]
+    public let classificationWarnings: [String]
+    public let semanticStatus: SemanticExecutionStatus
+    public let semanticStatuses: [SourceRole: SemanticExecutionStatus]
 }
 
 /// Cache hit/miss statistics for a run

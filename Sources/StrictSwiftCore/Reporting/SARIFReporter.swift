@@ -20,9 +20,25 @@ public struct SARIFReporter: Reporter {
     }
     
     public func generateReport(_ violations: [Violation], metadata: AnalysisMetadata?, analysisWarnings: [String]) throws -> String {
-        // Collect unique rules from violations
-        let uniqueRuleIds = Set(violations.map { $0.ruleId })
-        let rules = includeRules ? uniqueRuleIds.sorted().map { ruleId -> SARIFRule in
+        let violations = ReportingOrder.findings(violations)
+        let rules = makeRules(for: violations)
+        let results = violations.map { makeResult(for: $0, rules: rules) }
+        let run = makeRun(
+            rules: rules,
+            results: results,
+            metadata: metadata,
+            analysisWarnings: analysisWarnings
+        )
+        return try encode(SARIFLog(
+            schema: "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+            version: "2.1.0",
+            runs: [run]
+        ))
+    }
+
+    private func makeRules(for violations: [Violation]) -> [SARIFRule]? {
+        guard includeRules else { return nil }
+        return Set(violations.map(\.ruleId)).sorted().map { ruleId in
             let category = violations.first(where: { $0.ruleId == ruleId })?.category ?? .safety
             return SARIFRule(
                 id: ruleId,
@@ -35,80 +51,103 @@ public struct SARIFReporter: Reporter {
                     tags: [category.rawValue, "swift"]
                 )
             )
-        } : nil
-        
-        let results = violations.map { violation -> SARIFResult in
-            SARIFResult(
-                ruleId: violation.ruleId,
-                ruleIndex: rules?.firstIndex(where: { $0.id == violation.ruleId }),
-                level: sarifLevel(from: violation.severity),
-                message: SARIFMessage(text: violation.message),
-                locations: [sarifLocation(from: violation.location)],
-                relatedLocations: violation.relatedLocations.isEmpty ? nil :
-                    violation.relatedLocations.enumerated().map { index, loc in
-                        SARIFRelatedLocation(
-                            id: index,
-                            physicalLocation: sarifPhysicalLocation(from: loc),
-                            message: nil
-                        )
-                    },
-                fixes: violation.structuredFixes.isEmpty ? nil :
-                    violation.structuredFixes.map { fix in
-                        SARIFFix(
-                            description: SARIFMessage(text: fix.title),
-                            artifactChanges: fix.edits.map { edit in
-                                SARIFArtifactChange(
-                                    artifactLocation: SARIFArtifactLocation(
-                                        uri: edit.range.file,
-                                        uriBaseId: "%SRCROOT%"
-                                    ),
-                                    replacements: [
-                                        SARIFReplacement(
-                                            deletedRegion: SARIFRegion(
-                                                startLine: edit.range.startLine,
-                                                startColumn: edit.range.startColumn,
-                                                endLine: edit.range.endLine,
-                                                endColumn: edit.range.endColumn
-                                            ),
-                                            insertedContent: SARIFArtifactContent(text: edit.newText)
-                                        )
-                                    ]
-                                )
-                            }
-                        )
-                    },
-                fingerprints: ["stableId": violation.stableId],
-                properties: violation.context.isEmpty ? nil : SARIFResultProperties(
-                    additionalContext: violation.context
-                )
+        }
+    }
+
+    private func makeResult(for violation: Violation, rules: [SARIFRule]?) -> SARIFResult {
+        SARIFResult(
+            ruleId: violation.ruleId,
+            ruleIndex: rules?.firstIndex(where: { $0.id == violation.ruleId }),
+            level: sarifLevel(from: violation),
+            message: SARIFMessage(text: violation.message),
+            locations: [sarifLocation(from: violation.location)],
+            relatedLocations: relatedLocations(for: violation),
+            fixes: fixes(for: violation),
+            fingerprints: ["stableId": violation.stableId],
+            properties: SARIFResultProperties(
+                additionalContext: violation.context,
+                evidence: violation.evidence.rawValue,
+                provenance: violation.provenance.rawValue,
+                gateable: violation.gateable,
+                matchedConstruct: violation.matchedConstruct,
+                supportingContext: violation.supportingContext,
+                sourceRole: (violation.sourceRole ?? .production).rawValue,
+                targetName: violation.targetName
+            )
+        )
+    }
+
+    private func relatedLocations(for violation: Violation) -> [SARIFRelatedLocation]? {
+        guard !violation.relatedLocations.isEmpty else { return nil }
+        return violation.relatedLocations.enumerated().map { index, location in
+            SARIFRelatedLocation(
+                id: index,
+                physicalLocation: sarifPhysicalLocation(from: location),
+                message: nil
             )
         }
-        
-        // Build invocation properties, handling nil metadata gracefully
-        let invocationProperties: SARIFInvocationProperties?
-        if let meta = metadata {
-            invocationProperties = SARIFInvocationProperties(
-                analysisMode: meta.semanticMode.rawValue,
-                modeSource: meta.modeSource
+    }
+
+    private func fixes(for violation: Violation) -> [SARIFFix]? {
+        let automaticFixes = violation.structuredFixes.filter(AutomaticFixPolicy.canApply)
+        guard !automaticFixes.isEmpty else { return nil }
+        return automaticFixes.map { fix in
+            SARIFFix(
+                description: SARIFMessage(text: fix.title),
+                artifactChanges: fix.edits.map { edit in
+                    SARIFArtifactChange(
+                        artifactLocation: SARIFArtifactLocation(
+                            uri: edit.range.file,
+                            uriBaseId: "%SRCROOT%"
+                        ),
+                        replacements: [
+                            SARIFReplacement(
+                                deletedRegion: SARIFRegion(
+                                    startLine: edit.range.startLine,
+                                    startColumn: edit.range.startColumn,
+                                    endLine: edit.range.endLine,
+                                    endColumn: edit.range.endColumn
+                                ),
+                                insertedContent: SARIFArtifactContent(text: edit.newText)
+                            )
+                        ]
+                    )
+                }
             )
-        } else {
-            // No metadata provided - omit properties rather than crash
-            invocationProperties = nil
         }
-        
-        // Convert analysis warnings to SARIF notifications
-        let notifications: [SARIFNotification]? = analysisWarnings.isEmpty ? nil :
-            analysisWarnings.map { warning in
-                SARIFNotification(level: "warning", message: SARIFMessage(text: warning))
-            }
-        
-        let run = SARIFRun(
+    }
+
+    private func makeRun(
+        rules: [SARIFRule]?,
+        results: [SARIFResult],
+        metadata: AnalysisMetadata?,
+        analysisWarnings: [String]
+    ) -> SARIFRun {
+        let properties = SARIFInvocationProperties(
+            strictSwiftSchemaVersion: 2,
+            analysisMode: metadata?.semanticMode.rawValue,
+            modeSource: metadata?.modeSource,
+            capabilities: metadata?.capabilities.map(\.rawValue).sorted() ?? [],
+            skippedRules: ReportingOrder.skippedRules(metadata?.skippedRules ?? [])
+            ,
+            analysisScope: metadata?.analysisScope.rawValue ?? AnalysisScope.production.rawValue,
+            sourceCounts: Dictionary(uniqueKeysWithValues: (metadata?.sourceCounts ?? [:]).map {
+                ($0.key.rawValue, $0.value)
+            })
+        )
+        let allWarnings = Array(Set(
+            analysisWarnings + (metadata?.classificationWarnings ?? [])
+        )).sorted()
+        let notifications = allWarnings.isEmpty ? nil : allWarnings.map {
+            SARIFNotification(level: "warning", message: SARIFMessage(text: $0))
+        }
+        return SARIFRun(
             tool: SARIFTool(
                 driver: SARIFToolComponent(
                     name: "StrictSwift",
                     informationUri: "https://github.com/thomasaiwilcox/StrictSwift",
-                    version: "1.0.0",
-                    semanticVersion: "1.0.0",
+                    version: "2.0.0-beta.1",
+                    semanticVersion: "2.0.0-beta.1",
                     rules: rules
                 )
             ),
@@ -116,40 +155,38 @@ public struct SARIFReporter: Reporter {
             invocations: [
                 SARIFInvocation(
                     executionSuccessful: true,
-                    endTimeUtc: ISO8601DateFormatter().string(from: Date()),
+                    endTimeUtc: nil,
                     toolExecutionNotifications: notifications,
-                    properties: invocationProperties
+                    properties: properties
                 )
             ]
         )
-        
-        let sarif = SARIFLog(
-            schema: "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
-            version: "2.1.0",
-            runs: [run]
-        )
-        
+    }
+
+    private func encode(_ sarif: SARIFLog) throws -> String {
         let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         encoder.keyEncodingStrategy = .custom { codingPath in
-            let key = codingPath.last!.stringValue
-            // Convert $schema to proper key
-            if key == "schema" {
-                return SARIFCodingKey(stringValue: "$schema")!
-            }
-            return SARIFCodingKey(stringValue: key)!
+            let key = codingPath.last?.stringValue ?? ""
+            return SARIFCodingKey(key == "schema" ? "$schema" : key)
         }
         if pretty {
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.outputFormatting.insert(.prettyPrinted)
         }
-        
         let data = try encoder.encode(sarif)
         return String(data: data, encoding: .utf8) ?? "{}"
     }
     
     // MARK: - Helpers
     
-    private func sarifLevel(from severity: DiagnosticSeverity) -> String {
-        switch severity {
+    private func sarifLevel(from violation: Violation) -> String {
+        // SARIF consumers often use result level as their build gate. Preserve
+        // configured severity for deterministic findings, but never emit an
+        // advisory review lead as a SARIF error.
+        if !violation.gateable, violation.severity == .error {
+            return "warning"
+        }
+        switch violation.severity {
         case .error:
             return "error"
         case .warning:
@@ -185,12 +222,16 @@ public struct SARIFReporter: Reporter {
     private struct SARIFCodingKey: CodingKey {
         var stringValue: String
         var intValue: Int?
-        
-        init?(stringValue: String) {
+
+        init(_ stringValue: String) {
             self.stringValue = stringValue
             self.intValue = nil
         }
-        
+
+        init?(stringValue: String) {
+            self.init(stringValue)
+        }
+
         init?(intValue: Int) {
             self.stringValue = String(intValue)
             self.intValue = intValue
@@ -255,6 +296,13 @@ public struct SARIFReporter: Reporter {
     
     private struct SARIFResultProperties: Codable {
         let additionalContext: [String: String]
+        let evidence: String
+        let provenance: String
+        let gateable: Bool
+        let matchedConstruct: String?
+        let supportingContext: [String: String]
+        let sourceRole: String
+        let targetName: String?
     }
     
     private struct SARIFMessage: Codable {
@@ -309,7 +357,7 @@ public struct SARIFReporter: Reporter {
     
     private struct SARIFInvocation: Codable {
         let executionSuccessful: Bool
-        let endTimeUtc: String
+        let endTimeUtc: String?
         let toolExecutionNotifications: [SARIFNotification]?
         let properties: SARIFInvocationProperties?
     }
@@ -320,7 +368,12 @@ public struct SARIFReporter: Reporter {
     }
     
     private struct SARIFInvocationProperties: Codable {
+        let strictSwiftSchemaVersion: Int
         let analysisMode: String?
         let modeSource: String?
+        let capabilities: [String]
+        let skippedRules: [SkippedRule]
+        let analysisScope: String
+        let sourceCounts: [String: Int]
     }
 }

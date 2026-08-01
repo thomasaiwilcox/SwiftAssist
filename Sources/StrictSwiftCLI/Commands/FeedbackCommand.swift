@@ -13,9 +13,9 @@ struct FeedbackCommand: AsyncParsableCommand {
         by learning from agent and user corrections.
         
         Examples:
-          swift-strict feedback abc123 used
-          swift-strict feedback abc123 unused --note "false positive - intentional design"
-          swift-strict feedback --stats
+          strictswift feedback abc123 used
+          strictswift feedback abc123 unused --note "false positive - intentional design"
+          strictswift feedback --stats
         """
     )
     
@@ -152,7 +152,12 @@ struct FeedbackCommand: AsyncParsableCommand {
             print(String(repeating: "─", count: 50))
             
             // Sort by total feedback descending
-            let sorted = ruleStats.sorted { $0.value.totalFeedback > $1.value.totalFeedback }
+            let sorted = ruleStats.sorted {
+                if $0.value.totalFeedback != $1.value.totalFeedback {
+                    return $0.value.totalFeedback > $1.value.totalFeedback
+                }
+                return $0.key < $1.key
+            }
             
             for (ruleId, stats) in sorted.prefix(10) {
                 let accuracy = String(format: "%.0f%%", stats.accuracy * 100)
@@ -236,7 +241,7 @@ struct FeedbackCommand: AsyncParsableCommand {
             line = cached.line
         } else {
             // Warn user but still record with placeholder values
-            print("⚠️  Violation not found in cache. Run 'swift-strict check' first.")
+            print("⚠️  Violation not found in cache. Run 'strictswift check' first.")
             print("   Recording with limited context...")
             ruleId = "unknown"
             filePath = "unknown"

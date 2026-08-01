@@ -117,7 +117,7 @@ final class HotPathAnnotationTests: XCTestCase {
         let rule = HotPathValidationRule()
         
         var config = Configuration()
-        config.setRuleParameter("hot_path_validation", "flagAsyncInHotPath", value: true)
+        config.setRuleParameter("hot-path-validation", "flagAsyncInHotPath", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -159,7 +159,7 @@ final class HotPathAnnotationTests: XCTestCase {
         let rule = HotPathValidationRule()
         
         var config = Configuration()
-        config.setRuleParameter("hot_path_validation", "maxComplexityInHotPath", value: 5)
+        config.setRuleParameter("hot-path-validation", "maxComplexityInHotPath", value: 5)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -197,7 +197,7 @@ final class HotPathAnnotationTests: XCTestCase {
         let rule = HotPathValidationRule()
         
         var config = Configuration()
-        config.setRuleParameter("hot_path_validation", "maxNestingInHotPath", value: 3)
+        config.setRuleParameter("hot-path-validation", "maxNestingInHotPath", value: 3)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -231,7 +231,7 @@ final class HotPathAnnotationTests: XCTestCase {
         let rule = HotPathValidationRule()
         
         var config = Configuration()
-        config.setRuleParameter("hot_path_validation", "flagHeapAllocations", value: true)
+        config.setRuleParameter("hot-path-validation", "flagHeapAllocations", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -263,7 +263,7 @@ final class HotPathAnnotationTests: XCTestCase {
         let rule = HotPathValidationRule()
         
         var config = Configuration()
-        config.setRuleParameter("hot_path_validation", "flagHeapAllocations", value: true)
+        config.setRuleParameter("hot-path-validation", "flagHeapAllocations", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -312,7 +312,7 @@ final class HotPathAnnotationTests: XCTestCase {
         let rule = HotPathValidationRule()
         
         var config = Configuration()
-        config.setRuleParameter("hot_path_validation", "maxLengthInHotPath", value: 10)
+        config.setRuleParameter("hot-path-validation", "maxLengthInHotPath", value: 10)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],

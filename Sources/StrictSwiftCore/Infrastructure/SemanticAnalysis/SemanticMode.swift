@@ -49,6 +49,59 @@ public enum SemanticMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// The semantic mode requested by configuration and the mode that actually
+/// executed. Unlike static configuration, this value reflects SourceKit
+/// preflight and runtime degradation.
+public struct SemanticExecutionStatus: Sendable, Equatable {
+    public let requestedMode: SemanticMode
+    public let effectiveMode: SemanticMode
+    public let configurationSource: String
+    public let degradationReason: String?
+
+    public init(
+        requestedMode: SemanticMode,
+        effectiveMode: SemanticMode,
+        configurationSource: String,
+        degradationReason: String? = nil
+    ) {
+        self.requestedMode = requestedMode
+        self.effectiveMode = effectiveMode
+        self.configurationSource = configurationSource
+        self.degradationReason = degradationReason
+    }
+
+    public var degradedFrom: SemanticMode? {
+        requestedMode == effectiveMode ? nil : requestedMode
+    }
+
+    /// Conservative run-level status for isolated role analyses. The least
+    /// capable role wins so aggregate metadata never overstates the run.
+    public static func conservative(
+        _ statuses: [SemanticExecutionStatus],
+        fallbackRequestedMode: SemanticMode = .off,
+        configurationSource: String = "Default"
+    ) -> SemanticExecutionStatus {
+        guard let leastCapable = statuses.min(by: {
+            capabilityRank($0.effectiveMode) < capabilityRank($1.effectiveMode)
+        }) else {
+            return SemanticExecutionStatus(
+                requestedMode: fallbackRequestedMode,
+                effectiveMode: .off,
+                configurationSource: configurationSource
+            )
+        }
+        return leastCapable
+    }
+
+    private static func capabilityRank(_ mode: SemanticMode) -> Int {
+        switch mode {
+        case .off: return 0
+        case .hybrid, .auto: return 1
+        case .full: return 2
+        }
+    }
+}
+
 // MARK: - Semantic Capabilities
 
 /// Detected capabilities for semantic analysis in the current environment

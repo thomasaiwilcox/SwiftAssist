@@ -1,13 +1,13 @@
 {
   "violations": [
     {
-      "ruleId": "non_sendable_capture",
+      "ruleId": "non-sendable-capture",
       "line": 16,
       "message": "Non-Sendable value 'Cache' captured inside @Sendable closure",
       "severity": "error"
     },
     {
-      "ruleId": "mutable_global_state",
+      "ruleId": "mutable_global-state",
       "line": 25,
       "message": "Mutable global state 'globalCounter' accessed from async context",
       "severity": "warning"

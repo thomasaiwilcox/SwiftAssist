@@ -1,11 +1,13 @@
 import Foundation
 import SwiftSyntax
 
-/// Detects print() statements in production code
+/// Enforces a production-source spelling policy for Swift's console-output calls.
 public final class PrintInProductionRule: Rule {
-    public var id: String { "print_in_production" }
+    public var id: String { "print-in-production" }
     public var name: String { "Print in Production" }
-    public var description: String { "Detects print(), dump(), and debugPrint() statements that should not be in production code" }
+    public var description: String {
+        "Reports unqualified or Swift-qualified print, dump, and debugPrint calls in non-test source outside exact #if DEBUG clauses"
+    }
     public var category: RuleCategory { .safety }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
@@ -27,16 +29,7 @@ public final class PrintInProductionRule: Rule {
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        guard sourceFile.url.pathExtension == "swift" else { return false }
-        
-        // Skip CLI modules - print() is expected and legitimate there
-        let path = sourceFile.url.path
-        if path.contains("/CLI/") || path.contains("CLI.swift") || 
-           path.hasSuffix("Command.swift") || path.contains("/Commands/") {
-            return false
-        }
-        
-        return true
+        sourceFile.url.pathExtension == "swift" && sourceFile.sourceRole == .production
     }
 }
 
@@ -62,7 +55,9 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
         if let identifier = node.calledExpression.as(DeclReferenceExprSyntax.self) {
             funcName = identifier.baseName.text
         } else if let memberAccess = node.calledExpression.as(MemberAccessExprSyntax.self) {
-            // Handle cases like Swift.print()
+            guard memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "Swift" else {
+                return .visitChildren
+            }
             funcName = memberAccess.declName.baseName.text
         } else {
             return .visitChildren
@@ -74,6 +69,13 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
         }
         
         let location = sourceFile.location(of: node)
+
+        // An exact `#if DEBUG` or `#elseif DEBUG` clause is not compiled into a
+        // conventional production build. More complex conditions are not
+        // guessed about and remain within the explicit spelling policy.
+        if isInsideExactDebugClause(node) {
+            return .visitChildren
+        }
         
         // Allow print() in @TestOnly annotated code
         if annotationTracker.isInScope(annotation: .testOnly, file: sourceFile.url, line: location.line) {
@@ -84,13 +86,15 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
         let fixes = generateStructuredFixes(for: node, funcName: funcName)
 
         var builder = ViolationBuilder(
-            ruleId: "print_in_production",
+            ruleId: "print-in-production",
             category: .safety,
             location: location
         )
         .message("\(funcName)() statement found in production code")
         .suggestFix("Replace with proper logging framework or remove debug output")
         .severity(.warning)
+        .matchedConstruct(node.trimmedDescription)
+        .addSupportingContext(key: "matchedFunctionSpelling", value: funcName)
         
         for fix in fixes {
             builder = builder.addStructuredFix(fix)
@@ -99,6 +103,18 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
         violations.append(builder.build())
 
         return .visitChildren
+    }
+
+    private func isInsideExactDebugClause(_ node: FunctionCallExprSyntax) -> Bool {
+        var ancestor = node.parent
+        while let current = ancestor {
+            if let clause = current.as(IfConfigClauseSyntax.self),
+               clause.condition?.trimmedDescription == "DEBUG" {
+                return true
+            }
+            ancestor = current.parent
+        }
+        return false
     }
     
     /// Generates structured fixes for a print statement
@@ -128,9 +144,9 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
             kind: .wrapConditional,
             edits: [TextEdit(range: range, newText: wrappedCode)],
             isPreferred: true,
-            confidence: .safe,
+            safety: .reviewRequired,
             description: "Wraps the \(funcName)() call in a #if DEBUG block so it only runs in debug builds",
-            ruleId: "print_in_production"
+            ruleId: "print-in-production"
         ))
         
         // Fix 2: Remove the statement entirely
@@ -139,9 +155,9 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
             kind: .removeCode,
             edits: [TextEdit.delete(range: statementRange)],
             isPreferred: false,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Removes the debug output statement entirely",
-            ruleId: "print_in_production"
+            ruleId: "print-in-production"
         ))
         
         // Fix 3: Replace with os_log (if available)
@@ -152,9 +168,9 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
             kind: .replace,
             edits: [TextEdit(range: range, newText: osLogCode)],
             isPreferred: false,
-            confidence: .experimental,
+            safety: .reviewRequired,
             description: "Replaces with os_log() for proper system logging (requires 'import os')",
-            ruleId: "print_in_production"
+            ruleId: "print-in-production"
         ))
         
         return fixes

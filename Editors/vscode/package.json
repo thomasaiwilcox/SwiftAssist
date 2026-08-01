@@ -1,7 +1,7 @@
 {
     "name": "strictswift",
     "displayName": "StrictSwift",
-    "description": "Powerful static analysis for Swift code with real-time diagnostics and auto-fix support. Enforces memory safety, concurrency correctness, and architectural best practices.",
+    "description": "Evidence-tiered Swift analysis with deterministic diagnostics and review-required advisory findings.",
     "version": "0.12.6",
     "publisher": "strictswift",
     "license": "MIT",
@@ -55,22 +55,20 @@
                 "strictswift.profile": {
                     "type": "string",
                     "enum": [
-                        "criticalCore",
-                        "serverDefault",
-                        "appRelaxed",
-                        "libraryStrict",
-                        "rustInspired",
-                        "custom"
+                        "standard",
+                        "apple-app",
+                        "server",
+                        "library",
+                        "critical"
                     ],
                     "enumDescriptions": [
-                        "Critical Core - Essential safety rules only, minimal overhead",
-                        "Server Default - Balanced rules for backend/server projects",
-                        "App Relaxed - Lenient rules for app development, gradual adoption",
-                        "Library Strict - Strict rules for library/framework development",
-                        "Rust Inspired (Beta) - Maximum strictness, Rust-inspired safety patterns",
-                        "Use custom rule configuration below"
+                        "Standard - Balanced deterministic checks and advisory review leads",
+                        "Apple App - Apple-platform application defaults",
+                        "Server - Backend and service defaults",
+                        "Library - Public library and framework defaults",
+                        "Critical - Strictest deterministic policy"
                     ],
-                    "default": "criticalCore",
+                    "default": "standard",
                     "description": "Analysis profile preset"
                 },
                 "strictswift.useEnhancedRules": {
@@ -216,6 +214,26 @@
                     "default": [],
                     "description": "Glob patterns for files/folders to include. Empty means include all Swift files."
                 },
+                "strictswift.analysisScope": {
+                    "type": "string",
+                    "enum": [
+                        "production",
+                        "tests",
+                        "all"
+                    ],
+                    "default": "production",
+                    "description": "Select production sources, test sources, or both."
+                },
+                "strictswift.testPolicy": {
+                    "type": "string",
+                    "enum": [
+                        "relaxed",
+                        "strict",
+                        "test-rules-only"
+                    ],
+                    "default": "relaxed",
+                    "description": "Rule policy used when test sources are explicitly analyzed."
+                },
                 "strictswift.trace.server": {
                     "type": "string",
                     "enum": [
@@ -243,7 +261,7 @@
             },
             {
                 "command": "strictswift.fixAll",
-                "title": "StrictSwift: Fix All Auto-Fixable Issues"
+                "title": "StrictSwift: Show Autofix Status"
             },
             {
                 "command": "strictswift.showProfile",

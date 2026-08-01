@@ -5,7 +5,7 @@ let package = Package(
     name: "StrictSwift",
     platforms: [.macOS(.v15)],
     products: [
-        .executable(name: "strictswift", targets: ["StrictSwiftCLI"]),
+        .executable(name: "strictswift", targets: ["strictswift"]),
         .executable(name: "strictswift-lsp", targets: ["StrictSwiftLSP"]),
         .library(name: "StrictSwiftCore", targets: ["StrictSwiftCore"]),
         .plugin(name: "StrictSwiftPlugin", targets: ["StrictSwiftPlugin"]),
@@ -18,11 +18,12 @@ let package = Package(
     ],
     targets: [
         .executableTarget(
-            name: "StrictSwiftCLI",
+            name: "strictswift",
             dependencies: [
                 "StrictSwiftCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
-            ]
+            ],
+            path: "Sources/StrictSwiftCLI"
         ),
         .target(
             name: "StrictSwiftCore",
@@ -38,7 +39,7 @@ let package = Package(
             name: "StrictSwiftPlugin",
             capability: .buildTool(),
             dependencies: [
-                .target(name: "StrictSwiftCLI")
+                .target(name: "strictswift")
             ]
         ),
         .executableTarget(

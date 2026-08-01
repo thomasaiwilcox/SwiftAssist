@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects [unowned self] usage in async contexts like Task closures
 /// Using unowned in async contexts is dangerous because Tasks can outlive the captured object
 /// This rule uses .error severity because it's a likely crash, not just a leak
 public final class UnownedAsyncRule: Rule, @unchecked Sendable {
-    public var id: String { "unowned_async" }
+    public var id: String { "unowned-async" }
     public var name: String { "Unowned in Async Context" }
     public var description: String { "Detects dangerous use of [unowned self] in async closures that may outlive the object" }
     public var category: RuleCategory { .concurrency }
@@ -16,15 +15,12 @@ public final class UnownedAsyncRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = UnownedAsyncAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -169,7 +165,8 @@ private class UnownedAsyncAnalyzer: SyntaxAnyVisitor {
     
     private func checkCaptureClauseForUnowned(_ captureClause: ClosureCaptureClauseSyntax, context: AsyncContext? = nil) {
         for item in captureClause.items {
-            let specifier = item.specifier?.specifier.text.lowercased() ?? ""
+            guard let specifierSyntax = item.specifier else { continue }
+            let specifier = specifierSyntax.specifier.text.lowercased()
             let capturedName = item.expression.trimmedDescription
             
             // Check for unowned self
@@ -195,10 +192,10 @@ private class UnownedAsyncAnalyzer: SyntaxAnyVisitor {
                 var fixBuilder = StructuredFixBuilder(
                     title: "Replace with [weak self]",
                     kind: .replace,
-                    ruleId: "unowned_async"
+                    ruleId: "unowned-async"
                 )
                 
-                let specifierToken = item.specifier!.specifier
+                let specifierToken = specifierSyntax.specifier
                 let specifierLocation = sourceFile.location(for: specifierToken.position)
                 let specifierEndLocation = sourceFile.location(for: specifierToken.endPosition)
                 
@@ -213,12 +210,12 @@ private class UnownedAsyncAnalyzer: SyntaxAnyVisitor {
                     newText: "weak"
                 ))
                 
-                fixBuilder.setConfidence(.safe)
+                fixBuilder.setSafety(.reviewRequired)
                 fixBuilder.markPreferred()
                 fixBuilder.setDescription("Use [weak self] with guard let self in async contexts")
                 
                 let violation = ViolationBuilder(
-                    ruleId: "unowned_async",
+                    ruleId: "unowned-async",
                     category: .concurrency,
                     location: location
                 )

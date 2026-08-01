@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects overly complex SwiftUI View body properties
 public final class ViewBodyComplexityRule: Rule, Sendable {
@@ -14,12 +13,9 @@ public final class ViewBodyComplexityRule: Rule, Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
         // Get max complexity threshold from configuration (default: 10)
@@ -30,7 +26,7 @@ public final class ViewBodyComplexityRule: Rule, Sendable {
             severity: ruleConfig.severity,
             threshold: threshold
         )
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }

@@ -228,7 +228,7 @@ final class ProtocolExistentialRuleTests: XCTestCase {
         XCTAssertTrue(violations.allSatisfy { $0.severity == .info })
     }
     
-    func testGenericAlternativeSuggestion() async throws {
+    func testExistentialAdviceRequiresMeasurementBeforeGenericRedesign() async throws {
         let sourceCode = """
         func process(value: any Codable) {
             print(value)
@@ -239,9 +239,9 @@ final class ProtocolExistentialRuleTests: XCTestCase {
         
         XCTAssertEqual(violations.count, 1)
         let message = violations.first?.message ?? ""
-        XCTAssertTrue(message.contains("generics"), "Message should suggest using generics")
-        XCTAssertTrue(message.contains("performance"), "Message should mention performance")
-        XCTAssertTrue(message.contains("type safety"), "Message should mention type safety")
+        XCTAssertTrue(message.contains("dynamic dispatch"))
+        XCTAssertTrue(message.contains("measure"))
+        XCTAssertTrue(message.contains("generic redesign"))
     }
     
     // MARK: - Helper Methods

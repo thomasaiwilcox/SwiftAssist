@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects container allocations inside loops that can cause performance issues
 public final class ContainerInLoopRule: Rule, @unchecked Sendable {
@@ -14,15 +13,12 @@ public final class ContainerInLoopRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = ContainerInLoopAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -46,12 +42,19 @@ private class ContainerInLoopAnalyzer: SyntaxAnyVisitor {
     // MARK: - Loop Tracking
     
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
+        // The sequence is evaluated once when this loop begins. It is only a
+        // repeated allocation when this `for` itself is nested in another
+        // loop, in which case the existing outer depth remains visible here.
+        walk(node.sequence)
+
         loopDepth += 1
-        return .visitChildren
-    }
-    
-    override func visitPost(_ node: ForStmtSyntax) {
+        if let whereClause = node.whereClause {
+            walk(whereClause)
+        }
+        walk(node.body)
         loopDepth -= 1
+
+        return .skipChildren
     }
     
     override func visit(_ node: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
@@ -83,6 +86,10 @@ private class ContainerInLoopAnalyzer: SyntaxAnyVisitor {
         if calleeName.starts(with: "Array") || calleeName == "[" ||
            calleeName.starts(with: "Dictionary") || calleeName.starts(with: "[") ||
            calleeName.starts(with: "Set") {
+            // Empty standard-library containers do not allocate backing
+            // storage. This covers Array(), Set(), Dictionary(), and similar
+            // empty initializers used as cheap defaults inside loops.
+            guard !node.arguments.isEmpty else { return .visitChildren }
             
             // Additional check: ensure it's actually an initialization
             // Skip if it's a method call on an existing instance (e.g., array.append)
@@ -99,7 +106,7 @@ private class ContainerInLoopAnalyzer: SyntaxAnyVisitor {
                 category: .performance,
                 location: location
             )
-            .message("Container allocation '\(containerType)' inside loop can cause repeated allocations; consider pre-allocating outside the loop")
+            .message("Non-empty '\(containerType)' construction inside a loop may allocate backing storage repeatedly")
             .severity(.warning)
             .addContext(key: "container_type", value: containerType)
             .addContext(key: "loop_depth", value: String(loopDepth))
@@ -112,7 +119,7 @@ private class ContainerInLoopAnalyzer: SyntaxAnyVisitor {
     }
     
     override func visit(_ node: ArrayExprSyntax) -> SyntaxVisitorContinueKind {
-        guard loopDepth > 0 else { return .visitChildren }
+        guard loopDepth > 0, !node.elements.isEmpty else { return .visitChildren }
         
         let location = sourceFile.location(of: node)
         
@@ -121,7 +128,7 @@ private class ContainerInLoopAnalyzer: SyntaxAnyVisitor {
             category: .performance,
             location: location
         )
-        .message("Container allocation 'Array' inside loop can cause repeated allocations; consider pre-allocating outside the loop")
+        .message("Non-empty 'Array' literal inside a loop may allocate backing storage repeatedly")
         .severity(.warning)
         .addContext(key: "container_type", value: "Array")
         .addContext(key: "loop_depth", value: String(loopDepth))
@@ -133,7 +140,7 @@ private class ContainerInLoopAnalyzer: SyntaxAnyVisitor {
     }
     
     override func visit(_ node: DictionaryExprSyntax) -> SyntaxVisitorContinueKind {
-        guard loopDepth > 0 else { return .visitChildren }
+        guard loopDepth > 0, node.trimmedDescription != "[:]" else { return .visitChildren }
         
         let location = sourceFile.location(of: node)
         
@@ -142,7 +149,7 @@ private class ContainerInLoopAnalyzer: SyntaxAnyVisitor {
             category: .performance,
             location: location
         )
-        .message("Container allocation 'Dictionary' inside loop can cause repeated allocations; consider pre-allocating outside the loop")
+        .message("Non-empty 'Dictionary' literal inside a loop may allocate backing storage repeatedly")
         .severity(.warning)
         .addContext(key: "container_type", value: "Dictionary")
         .addContext(key: "loop_depth", value: String(loopDepth))

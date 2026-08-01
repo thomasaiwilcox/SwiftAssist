@@ -1,127 +1,139 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
-/// Rule that detects excessive optional chaining depth
-///
-/// Flags patterns like `a?.b?.c?.d?.e` that hurt readability.
-/// Default threshold is 4 levels.
+/// Counts `OptionalChainingExprSyntax` nodes in one postfix-expression chain.
+/// Optional chains occurring in arguments, subscripts, closures, or strings are
+/// separate constructs and are never combined by source-text searching.
 public final class OptionalChainingDepthRule: Rule, @unchecked Sendable {
-    // SAFETY: @unchecked Sendable is safe because this rule has no mutable state
-    
-    public static let version = "1.0.0"
-    
+    // SAFETY: @unchecked Sendable is safe because this rule has no mutable state.
+
+    public static let version = "2.0.0"
+
     public var id: String { "optional-chaining-depth" }
     public var name: String { "Optional Chaining Depth" }
-    public var description: String { "Flags excessive optional chaining that hurts readability; suggests refactoring with early returns or guard-let" }
+    public var description: String { "Enforces an exact optional-chaining depth per postfix expression" }
     public var category: RuleCategory { .complexity }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
-    
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
-        guard ruleConfig.enabled else { return [] }
-        
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        // Get threshold from configuration (default 4)
-        let threshold: Int
-        if case let .integerValue(value) = ruleConfig.parameters["maxDepth"] {
-            threshold = value
-        } else {
-            threshold = 4
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              configuration.enabled else {
+            return []
         }
-        
+
         let analyzer = OptionalChainingAnalyzer(
-            sourceFile: sourceFile, 
-            severity: ruleConfig.severity,
-            threshold: threshold
+            sourceFile: sourceFile,
+            severity: configuration.severity,
+            maximum: configuration.parameter("maxDepth", defaultValue: 4)
         )
-        analyzer.walk(tree)
-        
+        analyzer.walk(sourceFile.tree)
         return analyzer.violations
     }
-    
+
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        sourceFile.url.pathExtension == "swift"
     }
 }
 
-/// Analyzes optional chaining depth
-private class OptionalChainingAnalyzer: SyntaxAnyVisitor {
+private final class OptionalChainingAnalyzer: SyntaxVisitor {
     private let sourceFile: SourceFile
     private let severity: DiagnosticSeverity
-    private let threshold: Int
-    var violations: [Violation] = []
-    
-    init(sourceFile: SourceFile, severity: DiagnosticSeverity, threshold: Int) {
+    private let maximum: Int
+    private var reportedRoots = Set<String>()
+    private(set) var violations: [Violation] = []
+
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity, maximum: Int) {
         self.sourceFile = sourceFile
         self.severity = severity
-        self.threshold = threshold
+        self.maximum = maximum
         super.init(viewMode: .sourceAccurate)
     }
-    
-    override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        // Count optional chaining depth starting from this node
-        let depth = countOptionalChainingDepth(node)
-        
-        if depth > threshold {
-            let location = sourceFile.location(of: node)
-            
-            let violation = ViolationBuilder(
+
+    override func visit(_ node: OptionalChainingExprSyntax) -> SyntaxVisitorContinueKind {
+        let root = postfixRoot(containing: Syntax(node))
+        let identity = "\(root.position.utf8Offset):\(root.endPosition.utf8Offset)"
+        guard reportedRoots.insert(identity).inserted,
+              let expression = root.as(ExprSyntax.self) else {
+            return .visitChildren
+        }
+
+        let depth = optionalDepth(in: expression)
+        guard depth > maximum else { return .visitChildren }
+        let location = sourceFile.location(for: root.positionAfterSkippingLeadingTrivia)
+        violations.append(
+            ViolationBuilder(
                 ruleId: "optional-chaining-depth",
                 category: .complexity,
                 location: location
             )
-            .message("Optional chaining depth of \(depth) exceeds threshold of \(threshold); reduces readability")
-            .suggestFix("Refactor with guard-let, if-let, or early returns to flatten the chain")
+            .message("Optional-chaining depth \(depth) exceeds maximum \(maximum)")
+            .suggestFix("Use binding or an early exit to shorten the chain")
             .severity(severity)
+            .matchedConstruct(root.trimmedDescription)
+            .addSupportingContext(key: "depth", value: String(depth))
+            .addSupportingContext(key: "maximum", value: String(maximum))
             .build()
-            
-            violations.append(violation)
-        }
-        
+        )
         return .visitChildren
     }
-    
-    private func countOptionalChainingDepth(_ node: MemberAccessExprSyntax) -> Int {
-        var depth = 0
-        var current: ExprSyntax? = ExprSyntax(node)
-        
-        // Walk up the tree counting optional chaining operators
-        while let currentNode = current {
-            if let memberAccess = currentNode.as(MemberAccessExprSyntax.self) {
-                // Check if this member access uses optional chaining
-                if memberAccess.period.tokenKind == .period {
-                    // Check if the base expression ends with ? (optional chaining)
-                    let baseText = memberAccess.base?.description.trimmingCharacters(in: .whitespaces) ?? ""
-                    if baseText.hasSuffix("?") {
-                        depth += 1
-                    }
-                }
-                current = memberAccess.base
-            } else if let optionalChain = currentNode.as(OptionalChainingExprSyntax.self) {
-                depth += 1
-                current = optionalChain.expression
-            } else if let postfixUnary = currentNode.as(PostfixOperatorExprSyntax.self),
-                      postfixUnary.operator.tokenKind == .postfixQuestionMark {
-                depth += 1
-                current = postfixUnary.expression
+
+    private func postfixRoot(containing node: Syntax) -> Syntax {
+        var current = node
+        while let parent = current.parent {
+            if let optional = parent.as(OptionalChainingExprSyntax.self),
+               Syntax(optional.expression).id == current.id {
+                current = parent
+            } else if let member = parent.as(MemberAccessExprSyntax.self),
+                      member.base.map({ Syntax($0).id == current.id }) == true {
+                current = parent
+            } else if let call = parent.as(FunctionCallExprSyntax.self),
+                      Syntax(call.calledExpression).id == current.id {
+                current = parent
+            } else if let subscriptCall = parent.as(SubscriptCallExprSyntax.self),
+                      Syntax(subscriptCall.calledExpression).id == current.id {
+                current = parent
+            } else if let force = parent.as(ForceUnwrapExprSyntax.self),
+                      Syntax(force.expression).id == current.id {
+                current = parent
+            } else if let postfix = parent.as(PostfixOperatorExprSyntax.self),
+                      Syntax(postfix.expression).id == current.id {
+                current = parent
+            } else if let specialization = parent.as(GenericSpecializationExprSyntax.self),
+                      Syntax(specialization.expression).id == current.id {
+                current = parent
             } else {
-                // Not a chaining expression, stop
                 break
             }
         }
-        
-        // Alternative approach: count "?." in the full expression
-        let fullText = node.description
-        let questionMarkCount = fullText.components(separatedBy: "?.").count - 1
-        
-        // Use the higher of the two counts (more accurate)
-        return max(depth, questionMarkCount)
+        return current
+    }
+
+    private func optionalDepth(in expression: ExprSyntax) -> Int {
+        if let optional = expression.as(OptionalChainingExprSyntax.self) {
+            return 1 + optionalDepth(in: optional.expression)
+        }
+        if let member = expression.as(MemberAccessExprSyntax.self), let base = member.base {
+            return optionalDepth(in: base)
+        }
+        if let call = expression.as(FunctionCallExprSyntax.self) {
+            return optionalDepth(in: call.calledExpression)
+        }
+        if let subscriptCall = expression.as(SubscriptCallExprSyntax.self) {
+            return optionalDepth(in: subscriptCall.calledExpression)
+        }
+        if let force = expression.as(ForceUnwrapExprSyntax.self) {
+            return optionalDepth(in: force.expression)
+        }
+        if let postfix = expression.as(PostfixOperatorExprSyntax.self) {
+            return optionalDepth(in: postfix.expression)
+        }
+        if let specialization = expression.as(GenericSpecializationExprSyntax.self) {
+            return optionalDepth(in: specialization.expression)
+        }
+        return 0
     }
 }

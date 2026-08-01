@@ -1,15 +1,15 @@
 import XCTest
 @testable import StrictSwiftCore
 
-final class AnnotationAwareAllocationRuleTests: XCTestCase {
+final class ConsolidatedAnnotationAwareAllocationTests: XCTestCase {
     
     func testDetectsAllocationInPerformanceCriticalCode() async throws {
         let source = """
         @PerformanceCritical
         func processItems() {
-            let items = [1, 2, 3]  // Allocation in performance-critical code
-            for item in items {
-                print(item)
+            for _ in 0..<3 {
+                blackHole([1])
+                blackHole([2])
             }
         }
         """
@@ -22,25 +22,26 @@ final class AnnotationAwareAllocationRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         context.addSourceFile(sourceFile)
         
-        let rule = AnnotationAwareAllocationRule()
+        let rule = RepeatedAllocationRule()
         let violations = await rule.analyze(sourceFile, in: context)
-        
-        // Should detect the array allocation in @PerformanceCritical code
-        XCTAssertEqual(violations.count, 1)
-        XCTAssertEqual(violations.first?.ruleId, "annotation-aware-allocation")
-        XCTAssertTrue(violations.first?.message.contains("@PerformanceCritical") ?? false)
+
+        let annotationAwareFindings = violations.filter {
+            $0.message.contains("stricter threshold in @PerformanceCritical/@HotPath code")
+        }
+        XCTAssertFalse(annotationAwareFindings.isEmpty)
+        XCTAssertTrue(annotationAwareFindings.allSatisfy { $0.ruleId == "repeated-allocation" })
     }
     
     func testIgnoresAllocationOutsideAnnotatedCode() async throws {
         let source = """
         func regularFunction() {
-            let items = [1, 2, 3]  // No annotation, no violation
-            for item in items {
-                print(item)
+            for _ in 0..<3 {
+                blackHole([1])
+                blackHole([2])
             }
         }
         """
@@ -53,14 +54,15 @@ final class AnnotationAwareAllocationRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         context.addSourceFile(sourceFile)
         
-        let rule = AnnotationAwareAllocationRule()
+        let rule = RepeatedAllocationRule()
         let violations = await rule.analyze(sourceFile, in: context)
-        
-        // No violations outside annotated code
-        XCTAssertEqual(violations.count, 0)
+
+        XCTAssertFalse(violations.contains {
+            $0.message.contains("stricter threshold in @PerformanceCritical/@HotPath code")
+        })
     }
 }

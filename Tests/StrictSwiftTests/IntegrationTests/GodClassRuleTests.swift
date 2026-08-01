@@ -35,7 +35,7 @@ final class GodClassRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -46,10 +46,10 @@ final class GodClassRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "god_class")
+            XCTAssertEqual(firstViolation.ruleId, "god-class")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .warning)
-            XCTAssertTrue(firstViolation.message.contains("excessive methods"))
+            XCTAssertTrue(firstViolation.message.contains("too many methods"))
             XCTAssertTrue(firstViolation.message.contains("UserProfileManager"))
         }
     }
@@ -77,8 +77,10 @@ final class GodClassRuleTests: XCTestCase {
         """
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        var configuration = Configuration.default
+        configuration.setRuleParameter("god-class", "maxProperties", value: 10)
+        let context = createAnalysisContext(sourceFile: sourceFile, configuration: configuration)
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -89,10 +91,10 @@ final class GodClassRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "god_class")
+            XCTAssertEqual(firstViolation.ruleId, "god-class")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .warning)
-            XCTAssertTrue(firstViolation.message.contains("excessive properties"))
+            XCTAssertTrue(firstViolation.message.contains("too many stored properties"))
         }
     }
 
@@ -117,8 +119,10 @@ final class GodClassRuleTests: XCTestCase {
         """
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        var configuration = Configuration.default
+        configuration.setRuleParameter("god-class", "maxDependencies", value: 8)
+        let context = createAnalysisContext(sourceFile: sourceFile, configuration: configuration)
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -129,10 +133,10 @@ final class GodClassRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "god_class")
+            XCTAssertEqual(firstViolation.ruleId, "god-class")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .warning)
-            XCTAssertTrue(firstViolation.message.contains("excessive dependencies"))
+            XCTAssertTrue(firstViolation.message.contains("too many distinct stored-property dependency types"))
         }
     }
 
@@ -174,7 +178,7 @@ final class GodClassRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -185,10 +189,10 @@ final class GodClassRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "god_class")
+            XCTAssertEqual(firstViolation.ruleId, "god-class")
             XCTAssertEqual(firstViolation.category, .architecture)
             XCTAssertEqual(firstViolation.severity, .warning)
-            XCTAssertTrue(firstViolation.message.contains("excessive"))
+            XCTAssertTrue(firstViolation.message.contains("too many methods"))
         }
     }
 
@@ -253,7 +257,7 @@ final class GodClassRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -263,7 +267,7 @@ final class GodClassRuleTests: XCTestCase {
 
         // All violations should be God class violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "god_class")
+            XCTAssertEqual(violation.ruleId, "god-class")
             XCTAssertEqual(violation.category, .architecture)
             XCTAssertEqual(violation.severity, .warning)
             XCTAssertTrue(violation.message.contains("MegaManager"))
@@ -313,7 +317,7 @@ final class GodClassRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -344,7 +348,7 @@ final class GodClassRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -385,7 +389,7 @@ final class GodClassRuleTests: XCTestCase {
 
         let sourceFile = try createSourceFile(content: source, filename: "test.swift")
         let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = GodClassRule()
+        let rule = EnhancedGodClassRule()
 
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
@@ -411,8 +415,10 @@ final class GodClassRuleTests: XCTestCase {
         return try SourceFile(url: fileURL)
     }
 
-    private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
-        let configuration = Configuration.default
+    private func createAnalysisContext(
+        sourceFile: SourceFile,
+        configuration: Configuration = .default
+    ) -> AnalysisContext {
         let projectRoot = FileManager.default.temporaryDirectory
         let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
         context.addSourceFile(sourceFile)

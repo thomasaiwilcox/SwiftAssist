@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects mutable static variables which can cause data races and global state issues
 public final class MutableStaticRule: Rule {
-    public var id: String { "mutable_static" }
+    public var id: String { "mutable-static" }
     public var name: String { "Mutable Static" }
     public var description: String { "Detects mutable static variables which can cause data races and global state issues" }
     public var category: RuleCategory { .safety }
@@ -77,7 +77,7 @@ private final class MutableStaticVisitor: SyntaxVisitor {
         let location = sourceFile.location(of: node)
 
         let violation = ViolationBuilder(
-            ruleId: "mutable_static",
+            ruleId: "mutable-static",
             category: .safety,
             location: location
         )

@@ -1,6 +1,6 @@
 import Foundation
 
-// strictswift:ignore-file circular_dependency_graph -- OwnershipGraph↔OwnershipStatistics is intentional helper pattern
+// strictswift:ignore-file circular-dependency -- OwnershipGraph↔OwnershipStatistics is intentional helper pattern
 
 /// Visualizer for the OwnershipGraph that can export to DOT format and ASCII art
 public struct OwnershipGraphVisualizer: Sendable {
@@ -327,6 +327,12 @@ public struct OwnershipGraphVisualizer: Sendable {
         let statistics = await graph.statistics
         let cycles = await graph.findRetainCycles()
         let leaks = await graph.findMemoryLeaks()
+        let cycleJSON: [[[String: String]]] = cycles.map { cycle in
+            cycle.map { reference in
+                ["from": reference.from, "to": reference.to]
+            }
+        }
+        let leakJSON: [String] = leaks.map(\.id)
         
         let jsonObject: [String: Any] = [
             "statistics": [
@@ -365,11 +371,9 @@ public struct OwnershipGraphVisualizer: Sendable {
                 ] as [String: Any]
             },
             "issues": [
-                "retainCycles": cycles.map { cycle in
-                    cycle.map { [$0.from, $0.to] }
-                },
-                "potentialLeaks": leaks.map { $0.id }
-            ]
+                "retainCycles": cycleJSON,
+                "potentialLeaks": leakJSON
+            ] as [String: Any]
         ]
         
         if let jsonData = try? JSONSerialization.data(withJSONObject: jsonObject, options: [.prettyPrinted, .sortedKeys]),

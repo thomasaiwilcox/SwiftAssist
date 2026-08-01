@@ -1,168 +1,183 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
-/// Rule that detects unimplemented code markers (fatalError, TODO, FIXME)
+/// Detects exact placeholder comments and exact static placeholder messages.
 ///
-/// These markers should not exist in production code. Use them during
-/// development but remove before shipping, or annotate with @TestOnly.
+/// This rule deliberately does not search arbitrary source text. Comments are
+/// read from SwiftSyntax trivia, and fatalError messages must be static string
+/// literals that exactly match a known placeholder.
 public final class UnimplementedCodeRule: Rule, @unchecked Sendable {
-    // SAFETY: @unchecked Sendable is safe because this rule has no mutable state
-    
-    public static let version = "1.0.0"
-    
+    // SAFETY: @unchecked Sendable is safe because this rule has no mutable state.
+
+    public static let version = "2.0.0"
+
     public var id: String { "unimplemented-code" }
     public var name: String { "Unimplemented Code" }
-    public var description: String { "Detects unimplemented code markers (fatalError, TODO, FIXME) that should not exist in production" }
+    public var description: String {
+        "Detects exact TODO:/FIXME: comment markers and exact fatalError placeholder messages"
+    }
     public var category: RuleCategory { .safety }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
-    
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
-        guard ruleConfig.enabled else { return [] }
-        
-        // Skip test files
-        let path = sourceFile.url.path
-        if path.contains("/Tests/") || path.contains("/Test/") {
+        let ruleConfiguration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              ruleConfiguration.enabled else {
             return []
         }
-        
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        let annotationTracker = context.annotationTracker()
-        let analyzer = UnimplementedCodeAnalyzer(sourceFile: sourceFile, annotationTracker: annotationTracker)
-        analyzer.walk(tree)
-        
+
+        let analyzer = UnimplementedCodeAnalyzer(
+            sourceFile: sourceFile,
+            annotationTracker: context.annotationTracker()
+        )
+        analyzer.walk(sourceFile.tree)
         return analyzer.violations
     }
-    
+
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        sourceFile.url.pathExtension == "swift"
     }
 }
 
-/// Analyzes unimplemented code markers
-private class UnimplementedCodeAnalyzer: SyntaxAnyVisitor {
+private final class UnimplementedCodeAnalyzer: SyntaxAnyVisitor {
+    private static let placeholderMessages: Set<String> = [
+        "fixme",
+        "not implemented",
+        "not implemented yet",
+        "placeholder",
+        "todo",
+        "unimplemented"
+    ]
+
+    private static let markerExpression = try? NSRegularExpression(
+        pattern: #"(?m)^[\t ]*(?://[/!]?[\t ]*|/\*+[\t ]*|\*[\t ]*)(TODO|FIXME):"#
+    )
+
     private let sourceFile: SourceFile
     private let annotationTracker: AnnotationScopeTracker
-    var violations: [Violation] = []
-    
+    private var reportedMarkerOffsets = Set<Int>()
+    private(set) var violations: [Violation] = []
+
     init(sourceFile: SourceFile, annotationTracker: AnnotationScopeTracker) {
         self.sourceFile = sourceFile
         self.annotationTracker = annotationTracker
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check for fatalError calls
-        let calleeText = node.calledExpression.description.trimmingCharacters(in: .whitespaces)
-        
-        if calleeText == "fatalError" {
-            // Check the full call description for unimplemented markers
-            let fullCall = node.description.lowercased().replacingOccurrences(of: " ", with: "")
-            if fullCall.contains("notimplemented") || fullCall.contains("todo") || fullCall.contains("fixme") {
-                reportViolation(at: node, message: "fatalError with unimplemented marker should be removed or implemented")
+        guard isFatalErrorSpelling(node.calledExpression),
+              let firstArgument = node.arguments.first,
+              let literal = firstArgument.expression.as(StringLiteralExprSyntax.self),
+              literal.segments.count == 1,
+              let segment = literal.segments.first?.as(StringSegmentSyntax.self) else {
+            return .visitChildren
+        }
+
+        let message = segment.content.text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard Self.placeholderMessages.contains(message) else { return .visitChildren }
+
+        reportViolation(
+            at: node,
+            message: "fatalError uses exact placeholder message '\(segment.content.text)'",
+            matchedConstruct: node.trimmedDescription
+        )
+        return .visitChildren
+    }
+
+    override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+        inspect(token.leadingTrivia, startingAt: token.position)
+        inspect(token.trailingTrivia, startingAt: token.endPositionBeforeTrailingTrivia)
+        return .visitChildren
+    }
+
+    private func inspect(_ trivia: Trivia, startingAt start: AbsolutePosition) {
+        var pieceStart = start
+        for piece in trivia {
+            switch piece {
+            case .lineComment(let text),
+                 .docLineComment(let text),
+                 .blockComment(let text),
+                 .docBlockComment(let text):
+                recordMarkers(in: text, startingAt: pieceStart)
+            default:
+                break
             }
+            pieceStart = pieceStart.advanced(by: piece.sourceLength.utf8Length)
         }
-        
-        return .visitChildren
     }
-    
-    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        checkTriviaForMarkers(node)
-        return .visitChildren
-    }
-    
-    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        checkTriviaForMarkers(node)
-        return .visitChildren
-    }
-    
-    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        checkTriviaForMarkers(node)
-        return .visitChildren
-    }
-    
-    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        checkTriviaForMarkers(node)
-        return .visitChildren
-    }
-    
-    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        checkTriviaForMarkers(node)
-        return .visitChildren
-    }
-    
-    private func checkTriviaForMarkers(_ node: SyntaxProtocol) {
-        // Skip if in @TestOnly scope
-        let location = sourceFile.location(of: node)
-        if annotationTracker.isInScope(
-            annotation: .testOnly,
-            file: sourceFile.url,
-            line: location.line
-        ) {
-            return
-        }
-        
-        let triviaText = node.leadingTrivia.description
-        let lines = triviaText.components(separatedBy: .newlines)
-        
-        for (index, line) in lines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            
-            // Check for TODO: or FIXME: markers
-            if trimmed.hasPrefix("// TODO:") || trimmed.hasPrefix("// FIXME:") ||
-               trimmed.hasPrefix("//TODO:") || trimmed.hasPrefix("//FIXME:") {
-                // Calculate the line number for this comment
-                let commentLine = location.line - (lines.count - index - 1)
-                let commentLocation = Location(
-                    file: sourceFile.url,
-                    line: commentLine,
-                    column: 1
-                )
-                
-                let markerType = trimmed.contains("TODO") ? "TODO" : "FIXME"
-                let violation = ViolationBuilder(
+
+    private func recordMarkers(in comment: String, startingAt commentStart: AbsolutePosition) {
+        guard let markerExpression = Self.markerExpression else { return }
+        let fullRange = NSRange(comment.startIndex..<comment.endIndex, in: comment)
+        for match in markerExpression.matches(in: comment, range: fullRange) {
+            guard let markerRange = Swift.Range<String.Index>(match.range(at: 1), in: comment) else {
+                continue
+            }
+            let markerOffset = comment[..<markerRange.lowerBound].utf8.count
+            let position = commentStart.advanced(by: markerOffset)
+            guard reportedMarkerOffsets.insert(position.utf8Offset).inserted else { continue }
+
+            let location = sourceFile.location(for: position)
+            guard !isTestOnly(location) else { continue }
+            let marker = String(comment[markerRange])
+            violations.append(
+                ViolationBuilder(
                     ruleId: "unimplemented-code",
                     category: .safety,
-                    location: commentLocation
+                    location: location
                 )
-                .message("\(markerType) marker should be resolved before production")
+                .message("\(marker) marker should be resolved before production")
                 .suggestFix("Implement the required functionality or remove the marker")
                 .severity(.warning)
+                .matchedConstruct("\(marker):")
                 .build()
-                
-                violations.append(violation)
-            }
+            )
         }
     }
-    
-    private func reportViolation(at node: SyntaxProtocol, message: String) {
-        // Skip if in @TestOnly scope
-        let location = sourceFile.location(of: node)
-        if annotationTracker.isInScope(
+
+    private func isFatalErrorSpelling(_ expression: ExprSyntax) -> Bool {
+        if let reference = expression.as(DeclReferenceExprSyntax.self) {
+            return reference.baseName.text == "fatalError"
+        }
+        if let member = expression.as(MemberAccessExprSyntax.self),
+           member.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "Swift" {
+            return member.declName.baseName.text == "fatalError"
+        }
+        return false
+    }
+
+    private func isTestOnly(_ location: Location) -> Bool {
+        annotationTracker.isInScope(
             annotation: .testOnly,
             file: sourceFile.url,
             line: location.line
-        ) {
-            return
-        }
-        
-        let violation = ViolationBuilder(
-            ruleId: "unimplemented-code",
-            category: .safety,
-            location: location
         )
-        .message(message)
-        .suggestFix("Implement the functionality or remove the placeholder")
-        .severity(.warning)
-        .build()
-        
-        violations.append(violation)
+    }
+
+    private func reportViolation(
+        at node: SyntaxProtocol,
+        message: String,
+        matchedConstruct: String
+    ) {
+        let location = sourceFile.location(of: node)
+        guard !isTestOnly(location) else { return }
+
+        violations.append(
+            ViolationBuilder(
+                ruleId: "unimplemented-code",
+                category: .safety,
+                location: location
+            )
+            .message(message)
+            .suggestFix("Implement the functionality or remove the placeholder")
+            .severity(.warning)
+            .matchedConstruct(matchedConstruct)
+            .build()
+        )
     }
 }

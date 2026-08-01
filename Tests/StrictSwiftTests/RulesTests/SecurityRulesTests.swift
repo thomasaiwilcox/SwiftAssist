@@ -12,7 +12,7 @@ final class SecurityRulesTests: XCTestCase {
         
         let violations = try await analyzeWithRule(HardcodedSecretsRule(), code: code)
         XCTAssertEqual(violations.count, 1)
-        XCTAssertEqual(violations.first?.ruleId, "hardcoded_secrets")
+        XCTAssertEqual(violations.first?.ruleId, "hardcoded-secrets")
         XCTAssertTrue(violations.first?.message.contains("AWS") ?? false)
     }
     
@@ -78,48 +78,78 @@ final class SecurityRulesTests: XCTestCase {
         let violations = try await analyzeWithRule(HardcodedSecretsRule(), code: code)
         XCTAssertEqual(violations.count, 0)
     }
+
+    func testHardcodedSecretsRuleIgnoresOrdinaryFortyCharacterTextAndPaths() async throws {
+        let code = """
+        let reason = "exception.planRepresentationCadenceExceedsCapacity"
+        let source = "Sources/NorthstarApp/WorkspaceInboxProcessingCommands.swift"
+        """
+
+        let violations = try await analyzeWithRule(HardcodedSecretsRule(), code: code)
+
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testHardcodedSecretsRuleDoesNotFindTelegramTokenInsideStructuredUUIDText() async throws {
+        let code = """
+        let identity = "shared-task-occurrence:00000000-0000-0000-0000-000000000101:00000000-0000-0000-0000-000000000202:2026-07-20T09:00:00Z"
+        """
+
+        let violations = try await analyzeWithRule(HardcodedSecretsRule(), code: code)
+
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testHardcodedSecretsRuleDetectsBoundedTelegramToken() async throws {
+        let code = """
+        let value = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
+        """
+
+        let violations = try await analyzeWithRule(HardcodedSecretsRule(), code: code)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations[0].message.contains("Telegram"))
+    }
     
     // MARK: - InsecureCryptoRule Tests
     
-    func testInsecureCryptoRuleDetectsMD5() async throws {
+    func testInsecureCryptoRuleDoesNotGuessMD5WithoutConfiguredSemanticEvidence() async throws {
         let code = """
         import CryptoKit
         let hash = Insecure.MD5.hash(data: data)
         """
         
         let violations = try await analyzeWithRule(InsecureCryptoRule(), code: code)
-        XCTAssertGreaterThanOrEqual(violations.count, 1)
-        XCTAssertTrue(violations.contains { $0.message.contains("MD5") })
+        XCTAssertEqual(violations.count, 0)
     }
     
-    func testInsecureCryptoRuleDetectsSHA1() async throws {
+    func testInsecureCryptoRuleDoesNotGuessSHA1WithoutConfiguredSemanticEvidence() async throws {
         let code = """
         import CryptoKit
         let hash = Insecure.SHA1.hash(data: data)
         """
         
         let violations = try await analyzeWithRule(InsecureCryptoRule(), code: code)
-        XCTAssertGreaterThanOrEqual(violations.count, 1, "Expected at least 1 violation for Insecure.SHA1")
+        XCTAssertEqual(violations.count, 0)
     }
     
-    func testInsecureCryptoRuleDetectsDeprecatedCrypto() async throws {
+    func testInsecureCryptoRuleDoesNotUseAnImplicitCommonCryptoBlacklist() async throws {
         let code = """
         import CommonCrypto
         let result = CC_MD5(data, length, hash)
         """
         
         let violations = try await analyzeWithRule(InsecureCryptoRule(), code: code)
-        XCTAssertGreaterThanOrEqual(violations.count, 1)
+        XCTAssertEqual(violations.count, 0)
     }
     
-    func testInsecureCryptoRuleDetectsECBMode() async throws {
+    func testInsecureCryptoRuleDoesNotTreatConstantsAsResolvedAPICalls() async throws {
         let code = """
         let options = CCOptions(kCCOptionECBMode)
         """
         
         let violations = try await analyzeWithRule(InsecureCryptoRule(), code: code)
-        XCTAssertEqual(violations.count, 1)
-        XCTAssertTrue(violations.first?.message.contains("ECB") ?? false)
+        XCTAssertEqual(violations.count, 0)
     }
     
     func testInsecureCryptoRuleAllowsSecureAlgorithms() async throws {
@@ -236,6 +266,18 @@ final class SecurityRulesTests: XCTestCase {
         """
         
         let violations = try await analyzeWithRule(SQLInjectionPatternRule(), code: code)
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testSQLInjectionPatternRuleIgnoresInterpolatedProductProse() async throws {
+        let code = """
+        let message = "Drop projects here to move them into \\(visibleTitle)."
+        let label = "Create task from capture, \\(visibleTitle)"
+        draw("Generated: \\(summary)")
+        """
+
+        let violations = try await analyzeWithRule(SQLInjectionPatternRule(), code: code)
+
         XCTAssertEqual(violations.count, 0)
     }
     

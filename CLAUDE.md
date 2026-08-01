@@ -13,7 +13,7 @@ StrictSwift is built around these core components:
 1. **SwiftSyntax-based AST Analysis** - Parses Swift source code using SwiftSyntax to build an Abstract Syntax Tree
 2. **Modular Rule Engine** - Plugin-based architecture for different rule categories
 3. **Dual Output System** - Generates both human-readable diagnostics and AI-agent JSON output
-4. **Configuration Profiles** - Predefined profiles (critical-core, server-default, library-strict, app-relaxed) with different strictness levels
+4. **Configuration Profiles** - Predefined profiles (critical, server, library, apple-app) with different strictness levels
 
 ## Rule Categories
 
@@ -47,7 +47,7 @@ Since this is a new project (only PRD exists), the initial development should fo
 
 ## Configuration System
 
-The tool uses YAML configuration with profiles. The most important profile is `critical-core` which:
+The tool uses YAML configuration with profiles. The most important profile is `critical` which:
 - Uses errors for all violations (no warnings)
 - Applies shortest thresholds for all limits
 - Most restrictive policy across all rule categories

@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import StrictSwiftCore
 
 /// Get detailed information about a rule
 struct ExplainCommand: AsyncParsableCommand {
@@ -12,20 +13,27 @@ struct ExplainCommand: AsyncParsableCommand {
     var ruleId: String
 
     func run() async throws {
-        // Normalize rule ID: accept both underscore and hyphen formats
-        // Rule IDs in analysis use underscores (force_unwrap), but explanations use hyphens (force-unwrap)
-        let normalizedRuleId = ruleId.replacingOccurrences(of: "_", with: "-")
-        
-        guard let explanation = ruleExplanations[normalizedRuleId] else {
+        guard let descriptor = RuleEngine.defaultRegistry.descriptor(for: ruleId) else {
             print("Unknown rule: \(ruleId)")
             print("\nAvailable rules:")
-            for ruleId in ruleExplanations.keys.sorted() {
-                print("  - \(ruleId)")
+            for descriptor in RuleEngine.defaultRegistry.descriptors {
+                print("  - \(descriptor.id)")
             }
             return
         }
-        
-        print(explanation)
+
+        print("Rule: \(descriptor.id)")
+        print("Category: \(descriptor.category.rawValue)")
+        print("Evidence: \(descriptor.evidence.rawValue)")
+        print("Provenance: \(descriptor.provenance.rawValue)")
+        print("Gateable: \(descriptor.gateable)")
+        print("Required capabilities: \(descriptor.requiredCapabilities.map(\.rawValue).sorted().joined(separator: ", "))")
+        print("Source roles: \(descriptor.applicableSourceRoles.map(\.rawValue).sorted().joined(separator: ", "))")
+        print("Fix policy: \(descriptor.fixPolicy.rawValue)")
+        print("\n\(descriptor.description)")
+        if let explanation = ruleExplanations[ruleId] {
+            print("\n\(explanation)")
+        }
     }
 }
 
@@ -94,7 +102,7 @@ private let ruleExplanations: [String: String] = [
               # - high: only private/fileprivate (definitely dead)
               # - medium: include internal/package
               # - low: include public/open (might be used externally)
-              minimumConfidence: medium
+              minimumConfidence: high
         ```
         
         CONFIDENCE LEVELS

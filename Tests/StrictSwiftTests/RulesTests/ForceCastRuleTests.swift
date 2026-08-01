@@ -21,7 +21,7 @@ final class ForceCastRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ForceCastRule()
@@ -32,7 +32,7 @@ final class ForceCastRuleTests: XCTestCase {
         XCTAssertTrue(violations.first?.message.contains("Force cast") ?? false)
     }
     
-    func testSkipsTestFiles() async throws {
+    func testAppliesExplicitForceCastPolicyToTestFiles() async throws {
         let source = """
         class MyTests {
             func testSomething() {
@@ -53,16 +53,16 @@ final class ForceCastRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ForceCastRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
-        XCTAssertEqual(violations.count, 0, "Should skip force casts in test files")
+        XCTAssertEqual(violations.count, 1, "Explicit syntax policy also applies to test targets")
     }
     
-    func testAllowsJustifiedForceCast() async throws {
+    func testOrdinaryCommentDoesNotDisableExplicitForceCastPolicy() async throws {
         let source = """
         class MyClass {
             func process(_ value: Any) {
@@ -81,13 +81,13 @@ final class ForceCastRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ForceCastRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
-        XCTAssertEqual(violations.count, 0, "Should allow justified force casts")
+        XCTAssertEqual(violations.count, 1, "Only an explicit StrictSwift suppression may disable the rule")
     }
     
     func testDetectsMultipleForceCasts() async throws {
@@ -108,7 +108,7 @@ final class ForceCastRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ForceCastRule()

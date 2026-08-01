@@ -139,7 +139,7 @@ private final class ProtocolExistentialVisitor: SyntaxVisitor {
             category: .performance,
             location: location
         )
-        .message("Consider using generics instead of existential type 'any \(protocolName)' for better performance and type safety")
+        .message("Existential type 'any \(protocolName)' uses runtime type erasure/dynamic dispatch; measure this site before considering a generic redesign")
         .severity(.info)
         .addContext(key: "protocol", value: protocolName)
         

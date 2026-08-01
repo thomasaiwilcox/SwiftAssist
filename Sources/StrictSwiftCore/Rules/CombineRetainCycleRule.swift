@@ -1,11 +1,10 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects potential retain cycles in Combine publisher chains
 /// Specifically targets .sink, .receive, .assign closures that capture `self` strongly
 public final class CombineRetainCycleRule: Rule, @unchecked Sendable {
-    public var id: String { "combine_retain_cycle" }
+    public var id: String { "combine-retain-cycle" }
     public var name: String { "Combine Retain Cycle" }
     public var description: String { "Detects potential retain cycles in Combine publisher subscriptions" }
     public var category: RuleCategory { .memory }
@@ -15,23 +14,20 @@ public final class CombineRetainCycleRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
         // Check if file uses Combine (via import or AnyCancellable usage)
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let combineDetector = CombineUsageDetector()
-        combineDetector.walk(tree)
+        combineDetector.walk(sourceFile.tree)
         
         // If no Combine usage detected, skip this file
         guard combineDetector.usesCombine else { return [] }
         
         // Analyze for retain cycles
         let analyzer = CombineRetainCycleAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -189,7 +185,7 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
             var fixBuilder = StructuredFixBuilder(
                 title: "Add [weak self] capture",
                 kind: .addAnnotation,
-                ruleId: "combine_retain_cycle"
+                ruleId: "combine-retain-cycle"
             )
             
             // Determine where to insert the capture list
@@ -222,11 +218,11 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
                 ))
             }
             
-            fixBuilder.setConfidence(.suggested)
+            fixBuilder.setSafety(.reviewRequired)
             fixBuilder.markPreferred()
             
             let violation = ViolationBuilder(
-                ruleId: "combine_retain_cycle",
+                ruleId: "combine-retain-cycle",
                 category: .memory,
                 location: location
             )

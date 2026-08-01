@@ -105,7 +105,7 @@ final class IncrementalAnalysisTests: XCTestCase {
         
         // Create .strictswift.yml
         let configPath = tempDir.appendingPathComponent(".strictswift.yml")
-        try "profile: critical-core".write(to: configPath, atomically: true, encoding: .utf8)
+        try "profile: critical".write(to: configPath, atomically: true, encoding: .utf8)
         
         let discovered = Configuration.discover(in: tempDir)
         XCTAssertNotNil(discovered)
@@ -119,7 +119,7 @@ final class IncrementalAnalysisTests: XCTestCase {
         
         // Create strictswift.yaml (not hidden)
         let configPath = tempDir.appendingPathComponent("strictswift.yaml")
-        try "profile: critical-core".write(to: configPath, atomically: true, encoding: .utf8)
+        try "profile: critical".write(to: configPath, atomically: true, encoding: .utf8)
         
         let discovered = Configuration.discover(in: tempDir)
         XCTAssertNotNil(discovered)
@@ -135,7 +135,7 @@ final class IncrementalAnalysisTests: XCTestCase {
         let hiddenConfig = tempDir.appendingPathComponent(".strictswift.yml")
         let visibleConfig = tempDir.appendingPathComponent("strictswift.yml")
         
-        try "profile: critical-core".write(to: hiddenConfig, atomically: true, encoding: .utf8)
+        try "profile: critical".write(to: hiddenConfig, atomically: true, encoding: .utf8)
         try "profile: strict".write(to: visibleConfig, atomically: true, encoding: .utf8)
         
         // Hidden config should take priority

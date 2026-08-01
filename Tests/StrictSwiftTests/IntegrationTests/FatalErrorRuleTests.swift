@@ -28,10 +28,10 @@ final class FatalErrorRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "fatal_error")
+        XCTAssertEqual(firstViolation.ruleId, "fatal-error")
         XCTAssertEqual(firstViolation.category, .safety)
         XCTAssertEqual(firstViolation.severity, .error)
-        XCTAssertTrue(firstViolation.message.contains("fatalError()"))
+        XCTAssertTrue(firstViolation.message.contains("fatalError"))
         XCTAssertTrue(firstViolation.suggestedFixes.contains("Replace with proper error handling: return error, use optional, or throw an exception"))
     }
 
@@ -119,10 +119,10 @@ final class FatalErrorRuleTests: XCTestCase {
 
         // All violations should be fatalError violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "fatal_error")
+            XCTAssertEqual(violation.ruleId, "fatal-error")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .error)
-            XCTAssertTrue(violation.message.contains("fatalError()"))
+            XCTAssertTrue(violation.message.contains("fatalError"))
         }
     }
 
@@ -185,7 +185,7 @@ final class FatalErrorRuleTests: XCTestCase {
 
         // All violations should have correct properties
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "fatal_error")
+            XCTAssertEqual(violation.ruleId, "fatal-error")
             XCTAssertEqual(violation.category, .safety)
             XCTAssertEqual(violation.severity, .error)
         }

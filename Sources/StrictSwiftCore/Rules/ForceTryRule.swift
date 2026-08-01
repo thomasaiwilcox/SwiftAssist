@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects force try statements (try!)
 public final class ForceTryRule: Rule {
-    public var id: String { "force_try" }
+    public var id: String { "force-try" }
     public var name: String { "Force Try" }
     public var description: String { "Detects force try statements which can crash the application" }
     public var category: RuleCategory { .safety }
@@ -52,13 +52,14 @@ private final class ForceTryVisitor: SyntaxVisitor {
         let fixes = generateStructuredFixes(for: node)
 
         var builder = ViolationBuilder(
-            ruleId: "force_try",
+            ruleId: "force-try",
             category: .safety,
             location: location
         )
         .message("Force try (!) expression can crash the application if an error is thrown")
         .suggestFix("Use proper error handling: do-catch block, try?, or rethrow the error appropriately")
         .severity(.error)
+        .matchedConstruct(node.trimmedDescription)
         
         for fix in fixes {
             builder = builder.addStructuredFix(fix)
@@ -95,9 +96,9 @@ private final class ForceTryVisitor: SyntaxVisitor {
             kind: .replaceWithTryOptional,
             edits: [TextEdit(range: range, newText: tryOptionalCode)],
             isPreferred: true,
-            confidence: .safe,
+            safety: .reviewRequired,
             description: "Replaces try! with try? which returns nil on error instead of crashing",
-            ruleId: "force_try"
+            ruleId: "force-try"
         ))
         
         // Fix 2: Wrap in do-catch block
@@ -114,9 +115,9 @@ private final class ForceTryVisitor: SyntaxVisitor {
             kind: .addDoCatch,
             edits: [TextEdit(range: range, newText: doCatchCode)],
             isPreferred: false,
-            confidence: .suggested,
+            safety: .reviewRequired,
             description: "Wraps the throwing call in a do-catch block for explicit error handling",
-            ruleId: "force_try"
+            ruleId: "force-try"
         ))
         
         // Fix 3: Convert to regular try (if in throwing context)
@@ -126,9 +127,9 @@ private final class ForceTryVisitor: SyntaxVisitor {
             kind: .replace,
             edits: [TextEdit(range: range, newText: regularTryCode)],
             isPreferred: false,
-            confidence: .experimental,
+            safety: .reviewRequired,
             description: "Converts to regular try - only valid in a throwing function or do-catch",
-            ruleId: "force_try"
+            ruleId: "force-try"
         ))
         
         return fixes

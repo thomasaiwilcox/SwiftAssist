@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects dynamic type casts that can fail at runtime
 public final class DynamicCastRule: Rule, @unchecked Sendable {
     public var id: String { "dynamic-cast" }
     public var name: String { "Dynamic Cast" }
-    public var description: String { "Detects dynamic type casts (as?, as!) that may indicate design issues; suggests using generics or protocols instead" }
+    public var description: String { "Identifies files with repeated runtime casts and reports each cast boundary for review" }
     public var category: RuleCategory { .safety }
     public var defaultSeverity: DiagnosticSeverity { .info }
     public var enabledByDefault: Bool { true }
@@ -14,15 +13,12 @@ public final class DynamicCastRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = DynamicCastAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         // Check if there's a pattern and generate violations
         let totalCasts = analyzer.casts.count + analyzer.typeChecks.count
@@ -39,7 +35,7 @@ public final class DynamicCastRule: Rule, @unchecked Sendable {
                     category: category,
                     location: location
                 )
-                .message("Frequent dynamic casts (\(castType)) may indicate design issues; consider using generics, protocols, or enums with associated values for type-safe alternatives")
+                .message("This file contains \(totalCasts) runtime type operations; review whether this \(castType) cast is an intentional boundary")
                 .severity(ruleConfig.severity)
                 .addContext(key: "cast_type", value: castType)
                 .addContext(key: "total_casts", value: String(totalCasts))

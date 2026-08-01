@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects usage of deprecated APIs
 ///
@@ -22,16 +21,13 @@ public final class DeprecatedAPIRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
-        
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
         
         // Syntactic mode: detect in-file deprecated declarations
         let analyzer = DeprecatedAPIAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         var violations = analyzer.violations
         
@@ -39,7 +35,7 @@ public final class DeprecatedAPIRule: Rule, @unchecked Sendable {
         if let resolver = context.semanticResolver {
             let sourceKitViolations = await analyzeWithSourceKit(
                 sourceFile: sourceFile,
-                tree: tree,
+                tree: sourceFile.tree,
                 resolver: resolver,
                 severity: ruleConfig.severity
             )

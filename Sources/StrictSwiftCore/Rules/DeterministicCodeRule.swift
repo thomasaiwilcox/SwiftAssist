@@ -1,35 +1,30 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
-/// Rule that detects non-deterministic code patterns in Swift
-/// Non-deterministic operations can cause unpredictable behavior in tests and production
+/// Advisory review leads for implicit clocks, UUIDs, and randomness in test code.
 public final class DeterministicCodeRule: Rule, @unchecked Sendable {
     public var id: String { "deterministic-code" }
-    public var name: String { "Deterministic Code" }
-    public var description: String { "Detects non-deterministic operations that can cause unpredictable behavior in tests and production" }
-    public var category: RuleCategory { .performance }
+    public var name: String { "Test Nondeterminism" }
+    public var description: String { "Advises on implicit clocks and randomness in tests" }
+    public var category: RuleCategory { .testing }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
     
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = DeterministicCodeAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
     
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        sourceFile.url.pathExtension == "swift" && sourceFile.isTestSource
     }
 }
 
@@ -53,10 +48,10 @@ private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
             
             let violation = ViolationBuilder(
                 ruleId: "deterministic-code",
-                category: .performance,
+                category: .testing,
                 location: location
             )
-            .message("Non-deterministic operation '\(operation)' can cause unpredictable behavior; consider injecting dependencies or using a deterministic alternative")
+            .message("Test uses implicit nondeterminism '\(operation)'; review whether a clock or generator should be injected")
             .severity(.warning)
             .addContext(key: "operation", value: operation)
             .build()

@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects logging of sensitive data like passwords, tokens, and PII
 public final class SensitiveLoggingRule: Rule {
-    public var id: String { "sensitive_logging" }
+    public var id: String { "sensitive-logging" }
     public var name: String { "Sensitive Data Logging" }
     public var description: String { "Detects logging of sensitive data like passwords, tokens, API keys, and PII" }
     public var category: RuleCategory { .security }
@@ -256,7 +256,7 @@ private final class SensitiveLoggingVisitor: SyntaxVisitor {
         
         violations.append(
             ViolationBuilder(
-                ruleId: "sensitive_logging",
+                ruleId: "sensitive-logging",
                 category: .security,
                 location: location
             )

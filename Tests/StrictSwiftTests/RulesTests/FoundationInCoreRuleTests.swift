@@ -24,7 +24,10 @@ final class FoundationInCoreRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        var config = Configuration.loadCritical()
+        config.enableRule("foundation-in-core", enabled: true)
+        config.setRuleParameter("foundation-in-core", "forbiddenModules", value: ["Foundation"])
+        config.setRuleParameter("foundation-in-core", "restrictedPathComponents", value: ["Core"])
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = FoundationInCoreRule()
@@ -56,7 +59,10 @@ final class FoundationInCoreRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        var config = Configuration.loadCritical()
+        config.enableRule("foundation-in-core", enabled: true)
+        config.setRuleParameter("foundation-in-core", "forbiddenModules", value: ["Foundation"])
+        config.setRuleParameter("foundation-in-core", "restrictedPathComponents", value: ["Core"])
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = FoundationInCoreRule()

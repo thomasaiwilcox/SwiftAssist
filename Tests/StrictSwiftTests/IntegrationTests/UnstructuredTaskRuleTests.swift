@@ -33,7 +33,7 @@ final class UnstructuredTaskRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "unstructured_task")
+        XCTAssertEqual(firstViolation.ruleId, "unstructured-task")
         XCTAssertEqual(firstViolation.category, .concurrency)
         XCTAssertEqual(firstViolation.severity, .warning)
         XCTAssertTrue(firstViolation.message.contains("Unstructured Task"))
@@ -107,7 +107,7 @@ final class UnstructuredTaskRuleTests: XCTestCase {
 
         // Check violation
         let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "unstructured_task")
+        XCTAssertEqual(firstViolation.ruleId, "unstructured-task")
         XCTAssertEqual(firstViolation.category, .concurrency)
         XCTAssertEqual(firstViolation.severity, .warning)
         XCTAssertTrue(firstViolation.message.contains("Unstructured Task"))
@@ -168,7 +168,7 @@ final class UnstructuredTaskRuleTests: XCTestCase {
 
         // All violations should be unstructured task violations
         for violation in violations {
-            XCTAssertEqual(violation.ruleId, "unstructured_task")
+            XCTAssertEqual(violation.ruleId, "unstructured-task")
             XCTAssertEqual(violation.category, .concurrency)
             XCTAssertEqual(violation.severity, .warning)
             XCTAssertTrue(violation.message.contains("Unstructured Task"))

@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Validates module-level boundaries and architectural constraints
 public final class ModuleBoundaryValidator: Sendable {
@@ -151,15 +150,12 @@ public final class ModuleBoundaryValidator: Sendable {
 
     /// Validate a single source file
     public func validate(_ sourceFile: SourceFile) -> ValidationResult {
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-
-        var analyzer = ModuleBoundaryAnalyzer(
+        let analyzer = ModuleBoundaryAnalyzer(
             sourceFile: sourceFile,
             policy: policy,
-            tree: tree
+            tree: sourceFile.tree
         )
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
 
         return analyzer.result
     }
@@ -303,7 +299,7 @@ private class ModuleBoundaryAnalyzer: SyntaxAnyVisitor {
         self.sourceFile = sourceFile
         self.policy = policy
         self.modules = Set<String>()
-        self.converter = SourceLocationConverter(fileName: sourceFile.url.path, tree: tree)
+        self.converter = sourceFile.cachedLocationConverter
         super.init(viewMode: .sourceAccurate)
         self.currentModule = extractModuleName(from: sourceFile.url)
         modules.insert(currentModule)

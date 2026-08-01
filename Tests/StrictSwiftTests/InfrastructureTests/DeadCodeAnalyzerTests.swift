@@ -21,7 +21,13 @@ final class DeadCodeAnalyzerTests: XCTestCase {
     ) -> DeadCodeResult {
         let graph = GlobalReferenceGraph()
         graph.build(from: files)
-        let analyzer = DeadCodeAnalyzer(graph: graph, configuration: configuration)
+        let analyzer = DeadCodeAnalyzer(
+            graph: graph,
+            configuration: configuration,
+            testSourcePaths: Set(
+                files.filter { $0.sourceRole == .test }.map { $0.url.standardizedFileURL.path }
+            )
+        )
         return analyzer.analyze()
     }
     
@@ -170,7 +176,14 @@ final class DeadCodeAnalyzerTests: XCTestCase {
         }
         """
         
-        let file = createSourceFile(url: URL(fileURLWithPath: "/Tests/MyTests.swift"), source: source)
+        let file = SourceFile(
+            url: URL(fileURLWithPath: "/Tests/MyTests.swift"),
+            source: source,
+            classification: SourceClassification(
+                role: .test,
+                source: .authoritativeTarget
+            )
+        )
         let result = buildGraphAndAnalyze(files: [file], configuration: .executableDefault)
         
         // Test methods should be entry points
@@ -317,7 +330,6 @@ final class DeadCodeAnalyzerTests: XCTestCase {
         let result = buildGraphAndAnalyze(files: [file], configuration: .libraryDefault)
         
         // Extensions themselves are ignored (their members are analyzed)
-        let deadNames = result.deadSymbols.map { $0.name }
         let deadKinds = result.deadSymbols.map { $0.kind }
         XCTAssertFalse(deadKinds.contains(.extension))
     }

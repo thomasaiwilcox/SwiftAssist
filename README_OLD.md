@@ -1,5 +1,11 @@
 # StrictSwift
 
+> Historical v1 README. Its rule counts, evidence claims, configuration,
+> automatic-fix behavior, and commands are not the StrictSwift v2 contract.
+> Use [README.md](README.md), the
+> [generated registry](Documentation/RuleReference.generated.md), and the
+> [v2 migration table](Documentation/RuleMigration-v2.md).
+
 A comprehensive static analysis tool for Swift 6+ that enforces safety, architecture, and code quality rules. Originally inspired by Rust's safety-first approach, StrictSwift has evolved into a full-featured Swift linter with semantic analysis, cross-file dependency tracking, and AI agent integration.
 
 > ⚠️ **BETA (v0.1.0)**
@@ -63,8 +69,8 @@ strictswift fix Sources/
 Create `.strictswift.yml` in your project root:
 
 ```yaml
-# Profile: critical-core, server-default, library-strict, app-relaxed
-profile: server-default
+# Profile: critical, server, library, apple-app
+profile: server
 
 # Exclude paths
 exclude:
@@ -97,17 +103,17 @@ Use comments to suppress specific violations:
 
 ```swift
 // Suppress on next line
-// strictswift:ignore force_unwrap
+// strictswift:ignore force-unwrap
 let value = optional!
 
 // Suppress multiple rules
-// strictswift:ignore force_unwrap, print_in_production
+// strictswift:ignore force-unwrap, print-in-production
 
 // Suppress with reason
-// strictswift:ignore force_unwrap -- Guaranteed non-nil by API contract
+// strictswift:ignore force-unwrap -- Guaranteed non-nil by API contract
 
 // Suppress a block
-// strictswift:ignore-start force_unwrap
+// strictswift:ignore-start force-unwrap
 let a = x!
 let b = y!
 // strictswift:ignore-end
@@ -158,13 +164,13 @@ strictswift feedback <id> unused # Report a false positive
 
 | Category | Count | Examples |
 |----------|-------|----------|
-| Safety | 8 | `force_unwrap`, `force_try`, `swallowed_error`, `fatal_error` |
-| Concurrency | 7 | `data_race`, `actor_isolation`, `non_sendable_capture` |
-| Memory | 4 | `retain_cycle`, `escaping_reference`, `resource_leak` |
-| Architecture | 10 | `god_class`, `circular_dependency`, `layered_dependencies` |
-| Complexity | 5 | `function_length`, `cyclomatic_complexity`, `nesting_depth` |
-| Performance | 6 | `arc_churn`, `large_struct_copy`, `string_concatenation_loop` |
-| Security | 4 | `hardcoded_secrets`, `sql_injection_pattern`, `insecure_crypto` |
+| Safety | 8 | `force-unwrap`, `force-try`, `swallowed-error`, `fatal-error` |
+| Concurrency | 7 | `data-race`, `actor-isolation`, `non-sendable-capture` |
+| Memory | 4 | `retain_cycle`, `escaping-reference`, `resource-leak` |
+| Architecture | 10 | `god-class`, `circular-dependency`, `layered-dependencies` |
+| Complexity | 5 | `function-length`, `cyclomatic-complexity`, `nesting-depth` |
+| Performance | 6 | `arc-churn`, `large-struct-copy`, `string-concatenation-loop` |
+| Security | 4 | `hardcoded-secrets`, `sql-injection-pattern`, `insecure-crypto` |
 
 Use `strictswift explain <rule-id>` for details on any rule.
 
@@ -226,10 +232,10 @@ targets: [
 
 | Profile | Description |
 |---------|-------------|
-| **critical-core** | Errors for concurrency, architecture, and safety rules |
-| **server-default** | Balanced productivity and safety |
-| **library-strict** | API stability focus |
-| **app-relaxed** | Light checks for UI code |
+| **critical** | Errors for concurrency, architecture, and safety rules |
+| **server** | Balanced productivity and safety |
+| **library** | API stability focus |
+| **apple-app** | Light checks for UI code |
 
 ## Limitations
 

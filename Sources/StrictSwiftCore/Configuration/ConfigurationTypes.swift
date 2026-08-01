@@ -24,22 +24,10 @@ public enum ConfigurationUseCase: String, CaseIterable, Codable, Sendable {
 /// Extension for scope configuration file analysis
 extension ScopeConfiguration {
     /// Check if a file should be analyzed based on scope settings
-    public func shouldAnalyze(file: String) -> Bool {
+    public func shouldAnalyze(file: String, role: SourceRole) -> Bool {
         let url = URL(fileURLWithPath: file)
 
-        // Check if it's a test file
-        if !analyzeTests {
-            let fileName = url.lastPathComponent.lowercased()
-            let filePath = url.path.lowercased()
-
-            if fileName.contains("test") ||
-               filePath.contains("/test/") ||
-               filePath.contains("/tests/") ||
-               fileName.hasSuffix("test.swift") ||
-               fileName.hasSuffix("tests.swift") {
-                return false
-            }
-        }
+        guard scope.includes(role) else { return false }
 
         // Check if it's a generated file
         if !analyzeGeneratedCode {
@@ -238,13 +226,13 @@ public extension ConditionalConfiguration {
             .fileExtension("xctest")
         ]),
         ruleOverrides: [
-            "force_unwrap": RuleSpecificConfiguration(
-                ruleId: "force_unwrap",
+            "force-unwrap": RuleSpecificConfiguration(
+                ruleId: "force-unwrap",
                 enabled: true,
                 severity: .warning // More lenient in tests
             ),
-            "fatal_error": RuleSpecificConfiguration(
-                ruleId: "fatal_error",
+            "fatal-error": RuleSpecificConfiguration(
+                ruleId: "fatal-error",
                 enabled: true,
                 severity: .warning
             )
@@ -275,4 +263,3 @@ public extension ConditionalConfiguration {
         ruleOverrides: [:] // Disable all rules for vendor code
     )
 }
-

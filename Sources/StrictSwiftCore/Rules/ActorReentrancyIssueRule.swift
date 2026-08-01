@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects potential reentrancy issues in actor-isolated code
 ///
@@ -21,19 +20,12 @@ public final class ActorReentrancyIssueRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        // Get autofix confidence from configuration (default: safe)
-        let autofixConfidence = ruleConfig.parameter("autofixConfidence", defaultValue: "safe")
-        let confidence: FixConfidence = autofixConfidence == "suggested" ? .suggested : .safe
-        
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        let analyzer = ActorReentrancyAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity, confidence: confidence)
-        analyzer.walk(tree)
+        let analyzer = ActorReentrancyAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity, confidence: .reviewRequired)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -47,13 +39,13 @@ public final class ActorReentrancyIssueRule: Rule, @unchecked Sendable {
 private class ActorReentrancyAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
     private let severity: DiagnosticSeverity
-    private let confidence: FixConfidence
+    private let confidence: FixSafety
     var violations: [Violation] = []
     
     private var isInActor = false
     private var currentActorProperties: Set<String> = []
     
-    init(sourceFile: SourceFile, severity: DiagnosticSeverity, confidence: FixConfidence) {
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity, confidence: FixSafety) {
         self.sourceFile = sourceFile
         self.severity = severity
         self.confidence = confidence
@@ -124,7 +116,8 @@ private class ActorReentrancyAnalyzer: SyntaxAnyVisitor {
                 if usedAfterAwait {
                     let location = sourceFile.location(of: statement)
                     
-                    let propertyList = modifiedProperties.joined(separator: ", ")
+                    let orderedProperties = modifiedProperties.sorted()
+                    let propertyList = orderedProperties.joined(separator: ", ")
                     
                     var builder = ViolationBuilder(
                         ruleId: "actor-reentrancy-issue",
@@ -134,10 +127,12 @@ private class ActorReentrancyAnalyzer: SyntaxAnyVisitor {
                     .message("Property '\(propertyList)' modified before await; actor may be reentered causing stale value usage")
                     .suggestFix("Load property into local variable before await, or use actor-isolated computed property")
                     .severity(severity)
+                    .matchedConstruct(statement.trimmedDescription)
                     
                     // Add structured fix to extract property to local variable
                     // Note: This is a suggested fix as it requires manual verification
-                    if let fix = createLocalVariableFix(for: modifiedProperties.first!, in: statement) {
+                    if let property = orderedProperties.first,
+                       let fix = createLocalVariableFix(for: property, in: statement) {
                         builder = builder.addStructuredFix(fix)
                     }
                     
@@ -148,6 +143,12 @@ private class ActorReentrancyAnalyzer: SyntaxAnyVisitor {
     }
     
     private func getModifiedProperties(in statement: CodeBlockItemSyntax) -> Set<String> {
+        // Swift requires a guard's else body to leave the enclosing scope.
+        // Mutations in that branch therefore cannot reach a later await.
+        if statement.item.is(GuardStmtSyntax.self) {
+            return []
+        }
+
         var modified = Set<String>()
         let text = statement.description
         
@@ -220,7 +221,7 @@ private class ActorReentrancyAnalyzer: SyntaxAnyVisitor {
             kind: .replace,  // Use replace with empty range for insertion
             edits: [TextEdit(range: range, newText: insertion)],
             isPreferred: false,
-            confidence: .suggested,  // Always suggested since it requires manual verification
+            safety: .reviewRequired,  // Always suggested since it requires manual verification
             description: "Extract property to local variable before await to prevent reentrancy issues",
             ruleId: "actor-reentrancy-issue"
         )

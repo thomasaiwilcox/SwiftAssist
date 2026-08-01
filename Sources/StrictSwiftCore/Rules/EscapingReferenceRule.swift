@@ -1,14 +1,13 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects references escaping their scope, potentially causing memory safety issues
 /// SAFETY: @unchecked Sendable is safe because this rule has no stored state.
 /// OwnershipAnalyzer instances are created fresh per analysis call for thread safety.
 public final class EscapingReferenceRule: Rule, @unchecked Sendable {
-    public var id: String { "escaping_reference" }
+    public var id: String { "escaping-reference" }
     public var name: String { "Escaping Reference" }
-    public var description: String { "Detects references escaping their scope that could cause memory safety issues" }
+    public var description: String { "Identifies capture and pointer-lifetime patterns whose ownership should be reviewed" }
     public var category: RuleCategory { .memory }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
@@ -24,8 +23,8 @@ public final class EscapingReferenceRule: Rule, @unchecked Sendable {
         var violations: [Violation] = []
 
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
 
         // Perform ownership analysis - create new analyzer per file for thread safety
@@ -38,8 +37,6 @@ public final class EscapingReferenceRule: Rule, @unchecked Sendable {
         let maxClosureCaptureCount = ruleConfig.parameter("maxClosureCaptureCount", defaultValue: 5)
 
         // Analyze source code for additional escaping patterns
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
         let analyzer = EscapingReferenceAnalyzer(
             sourceFile: sourceFile,
             ruleConfig: ruleConfig,
@@ -47,7 +44,7 @@ public final class EscapingReferenceRule: Rule, @unchecked Sendable {
             allowWeakReferences: allowWeakReferences,
             maxClosureCaptureCount: maxClosureCaptureCount
         )
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
 
         violations.append(contentsOf: analyzer.violations)
         violations.append(contentsOf: convertOwnershipIssuesToViolations(escapingIssues, sourceFile: sourceFile))
@@ -111,6 +108,10 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
     private var currentScope: String = "global"
     private var currentFunction: String?
     private var closureCaptureCounts: [String: Int] = [:]
+    /// `true` for reference-semantics enclosing types (class/actor), `false`
+    /// for value-semantics types. A value-type `self` capture cannot by itself
+    /// form an ARC retain cycle.
+    private var enclosingTypeIsReferenceStack: [Bool] = []
 
     init(sourceFile: SourceFile, ruleConfig: RuleSpecificConfiguration, allowCapturingSelf: Bool, allowWeakReferences: Bool, maxClosureCaptureCount: Int) {
         self.sourceFile = sourceFile
@@ -129,6 +130,7 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        enclosingTypeIsReferenceStack.append(true)
         currentScope = "class.\(node.name.text)"
         return .visitChildren
     }
@@ -139,6 +141,7 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
     }
 
     override func visitPost(_ node: ClassDeclSyntax) {
+        enclosingTypeIsReferenceStack.removeLast()
         currentScope = "global"
     }
 
@@ -169,12 +172,32 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        enclosingTypeIsReferenceStack.append(false)
         currentScope = "struct.\(node.name.text)"
         return .visitChildren
     }
 
     override func visitPost(_ node: StructDeclSyntax) {
+        enclosingTypeIsReferenceStack.removeLast()
         currentScope = "global"
+    }
+
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        enclosingTypeIsReferenceStack.append(false)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: EnumDeclSyntax) {
+        enclosingTypeIsReferenceStack.removeLast()
+    }
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        enclosingTypeIsReferenceStack.append(true)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ActorDeclSyntax) {
+        enclosingTypeIsReferenceStack.removeLast()
     }
 
     // MARK: - Private Analysis Methods
@@ -185,7 +208,7 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
 
         if captureCount > maxClosureCaptureCount {
             violations.append(ViolationBuilder(
-                ruleId: "escaping_reference",
+                ruleId: "escaping-reference",
                 category: .memory,
                 location: locationInfo
             )
@@ -217,21 +240,23 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
         let capturesSelf = capturedTarget == "self" || capturedExpression == "self" || capturedExpression.hasPrefix("self.")
 
         if capturesSelf {
+            guard enclosingTypeIsReferenceStack.last == true else { return }
+
             if !allowCapturingSelf && !isWeak && !isUnowned {
                 violations.append(ViolationBuilder(
-                    ruleId: "escaping_reference",
+                    ruleId: "escaping-reference",
                     category: .memory,
                     location: captureLocation
                 )
-                .message("Closure strongly captures 'self', potentially creating a retain cycle")
-                .suggestFix("Use [weak self] or [unowned self] in capture list")
+                .message("Closure strongly captures 'self' and may extend its lifetime if the closure escapes")
+                .suggestFix("Review the closure's lifetime and ownership; use a weak capture only when that behavior is correct")
                 .severity(.warning)
                 .build())
             }
 
             if !allowWeakReferences && (isWeak || isUnowned) {
                 violations.append(ViolationBuilder(
-                    ruleId: "escaping_reference",
+                    ruleId: "escaping-reference",
                     category: .memory,
                     location: captureLocation
                 )
@@ -245,7 +270,7 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
 
         if isLocalVariableReference(capturedTarget) {
             violations.append(ViolationBuilder(
-                ruleId: "escaping_reference",
+                ruleId: "escaping-reference",
                 category: .memory,
                 location: captureLocation
             )
@@ -259,20 +284,23 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
     private func analyzeClosureBody(_ closure: ClosureExprSyntax, closureId: String) {
         // Check for implicit self capture if no explicit capture list
         let hasCaptureList = closure.signature?.capture != nil
-        let closureBody = closure.statements.description
-        let usesImplicitSelf = closureBody.contains("self.") || closureBody.contains("self,") || closureBody.contains("self)")
+        let usesImplicitSelf = containsExplicitSelfReference(in: closure)
         
         // Only flag implicit self capture if the closure is likely escaping
         // Non-escaping closures (the default) can't cause retain cycles
-        if !hasCaptureList && usesImplicitSelf && !allowCapturingSelf && isLikelyEscapingClosure(closure) {
+        if enclosingTypeIsReferenceStack.last == true,
+           !hasCaptureList,
+           usesImplicitSelf,
+           !allowCapturingSelf,
+           isLikelyEscapingClosure(closure) {
             let location = sourceFile.location(for: closure.position)
             violations.append(ViolationBuilder(
-                ruleId: "escaping_reference",
+                ruleId: "escaping-reference",
                 category: .memory,
                 location: location
             )
-            .message("Closure implicitly captures 'self', potentially creating a retain cycle")
-            .suggestFix("Use [weak self] or [unowned self] in capture list")
+            .message("Closure implicitly captures 'self' and may extend its lifetime if the closure escapes")
+            .suggestFix("Review the closure's lifetime and ownership; use a weak capture only when that behavior is correct")
             .severity(.warning)
             .build())
         }
@@ -306,7 +334,7 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
         if expression.as(ClosureExprSyntax.self) != nil {
             let violationLocation = sourceFile.location(for: location)
             violations.append(ViolationBuilder(
-                ruleId: "escaping_reference",
+                ruleId: "escaping-reference",
                 category: .memory,
                 location: violationLocation
             )
@@ -322,11 +350,10 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
         if expressionString.contains("UnsafePointer") || 
            expressionString.contains("UnsafeMutablePointer") ||
            expressionString.contains("UnsafeBufferPointer") ||
-           expressionString.contains("UnsafeRawPointer") ||
-           expressionString.contains("withUnsafe") {
+           expressionString.contains("UnsafeRawPointer") {
             let violationLocation = sourceFile.location(for: location)
             violations.append(ViolationBuilder(
-                ruleId: "escaping_reference",
+                ruleId: "escaping-reference",
                 category: .memory,
                 location: violationLocation
             )
@@ -353,7 +380,7 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
                             // This is an escaping closure/ function type
                             let location = sourceFile.location(for: decl.position)
                             violations.append(ViolationBuilder(
-                                ruleId: "escaping_reference",
+                                ruleId: "escaping-reference",
                                 category: .memory,
                                 location: location
                             )
@@ -384,7 +411,7 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
         if isExternalVariable(lhsString) {
             let violationLocation = sourceFile.location(for: location)
             violations.append(ViolationBuilder(
-                ruleId: "escaping_reference",
+                ruleId: "escaping-reference",
                 category: .memory,
                 location: violationLocation
             )
@@ -421,8 +448,6 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
         // A simple identifier like "result", "value", etc. could be a local variable
         // but we can't know for sure without semantic analysis
         // Be conservative - only return true for very simple identifiers
-        let isSimpleIdentifier = expression.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
-        
         // Even simple identifiers are usually fine to capture - Swift handles this safely
         // So we only flag if it looks like an inout capture or unsafe pointer
         return false  // Be conservative - don't flag simple identifier captures
@@ -441,6 +466,15 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
         }
 
         return false
+    }
+
+    /// Find an actual `self` expression in this closure, excluding nested
+    /// closures which own their captures independently. Text searching is not
+    /// sound here: SwiftUI commonly contains key paths such as `\.self`.
+    private func containsExplicitSelfReference(in closure: ClosureExprSyntax) -> Bool {
+        let finder = ExplicitSelfReferenceFinder(rootClosureID: closure.id)
+        finder.walk(closure)
+        return finder.found
     }
     
     /// Determines if a closure is likely to be escaping based on its context.
@@ -539,6 +573,27 @@ private class EscapingReferenceAnalyzer: SyntaxAnyVisitor {
 
         override func visit(_ node: AssignmentExprSyntax) -> SyntaxVisitorContinueKind {
             assignment = node
+            return .skipChildren
+        }
+    }
+
+    private final class ExplicitSelfReferenceFinder: SyntaxAnyVisitor {
+        let rootClosureID: SyntaxIdentifier
+        var found = false
+
+        init(rootClosureID: SyntaxIdentifier) {
+            self.rootClosureID = rootClosureID
+            super.init(viewMode: .sourceAccurate)
+        }
+
+        override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+            node.id == rootClosureID ? .visitChildren : .skipChildren
+        }
+
+        override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+            if node.baseName.text == "self" {
+                found = true
+            }
             return .skipChildren
         }
     }

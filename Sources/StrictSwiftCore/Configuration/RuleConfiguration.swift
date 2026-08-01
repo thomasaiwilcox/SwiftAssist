@@ -95,6 +95,7 @@ public struct RulesConfiguration: Codable, Equatable, Sendable {
     public var dependency: RuleConfiguration
     public var security: RuleConfiguration
     public var testing: RuleConfiguration
+    public var duplication: RuleConfiguration
 
     public static let `default` = RulesConfiguration(
         memory: RuleConfiguration(),
@@ -106,7 +107,8 @@ public struct RulesConfiguration: Codable, Equatable, Sendable {
         monolith: RuleConfiguration(),
         dependency: RuleConfiguration(),
         security: RuleConfiguration(),
-        testing: RuleConfiguration()
+        testing: RuleConfiguration(),
+        duplication: RuleConfiguration()
     )
 
     public init(
@@ -119,7 +121,8 @@ public struct RulesConfiguration: Codable, Equatable, Sendable {
         monolith: RuleConfiguration = RuleConfiguration(),
         dependency: RuleConfiguration = RuleConfiguration(),
         security: RuleConfiguration = RuleConfiguration(),
-        testing: RuleConfiguration = RuleConfiguration()
+        testing: RuleConfiguration = RuleConfiguration(),
+        duplication: RuleConfiguration = RuleConfiguration()
     ) {
         self.memory = memory
         self.concurrency = concurrency
@@ -131,11 +134,12 @@ public struct RulesConfiguration: Codable, Equatable, Sendable {
         self.dependency = dependency
         self.security = security
         self.testing = testing
+        self.duplication = duplication
     }
     
     // Custom Codable implementation to use defaults for missing keys
     private enum CodingKeys: String, CodingKey {
-        case memory, concurrency, architecture, safety, performance, complexity, monolith, dependency, security, testing
+        case memory, concurrency, architecture, safety, performance, complexity, monolith, dependency, security, testing, duplication
     }
     
     public init(from decoder: Decoder) throws {
@@ -152,6 +156,7 @@ public struct RulesConfiguration: Codable, Equatable, Sendable {
         self.dependency = try container.decodeIfPresent(RuleConfiguration.self, forKey: .dependency) ?? defaultConfig
         self.security = try container.decodeIfPresent(RuleConfiguration.self, forKey: .security) ?? defaultConfig
         self.testing = try container.decodeIfPresent(RuleConfiguration.self, forKey: .testing) ?? defaultConfig
+        self.duplication = try container.decodeIfPresent(RuleConfiguration.self, forKey: .duplication) ?? defaultConfig
     }
 
     /// Get configuration for a specific rule category
@@ -177,6 +182,8 @@ public struct RulesConfiguration: Codable, Equatable, Sendable {
             return security
         case .testing:
             return testing
+        case .duplication:
+            return duplication
         }
     }
 
@@ -203,6 +210,8 @@ public struct RulesConfiguration: Codable, Equatable, Sendable {
             security = config
         case .testing:
             testing = config
+        case .duplication:
+            duplication = config
         }
     }
 }

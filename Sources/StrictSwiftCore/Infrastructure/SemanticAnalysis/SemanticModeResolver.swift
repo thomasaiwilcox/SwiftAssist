@@ -17,6 +17,9 @@ public final class SemanticModeResolver: Sendable {
     
     /// Configuration sources with their resolved values
     public struct ResolvedConfiguration: Sendable {
+        /// The mode selected before capability degradation.
+        public let requestedMode: SemanticMode
+
         /// The final resolved mode after layering
         public let effectiveMode: SemanticMode
         
@@ -37,8 +40,10 @@ public final class SemanticModeResolver: Sendable {
             isStrict: Bool,
             modeSource: ConfigurationSource,
             degradation: Degradation?,
-            checkedSources: [SourceResult]
+            checkedSources: [SourceResult],
+            requestedMode: SemanticMode? = nil
         ) {
+            self.requestedMode = requestedMode ?? degradation?.requestedMode ?? effectiveMode
             self.effectiveMode = effectiveMode
             self.isStrict = isStrict
             self.modeSource = modeSource
@@ -127,7 +132,7 @@ public final class SemanticModeResolver: Sendable {
         // 6. Auto-detect
         let autoResult = ResolvedConfiguration.SourceResult(
             source: .autoDetected,
-            value: capabilities.bestAvailableMode,
+            value: .auto,
             isStrict: false
         )
         checkedSources.append(autoResult)
@@ -167,7 +172,8 @@ public final class SemanticModeResolver: Sendable {
             isStrict: isStrict,
             modeSource: winningSouce.source,
             degradation: degradation,
-            checkedSources: checkedSources
+            checkedSources: checkedSources,
+            requestedMode: requestedMode
         )
     }
     
@@ -414,7 +420,7 @@ extension SemanticModeResolver.ResolvedConfiguration {
         StrictSwiftLogger.debug("  Strict: \(isStrict)")
         
         if let degradation = degradation {
-            StrictSwiftLogger.warning("  Degraded from \(degradation.requestedMode.rawValue): \(degradation.reason)")
+            StrictSwiftLogger.debug("  Degraded from \(degradation.requestedMode.rawValue): \(degradation.reason)")
         }
         
         StrictSwiftLogger.debug("  Checked sources:")

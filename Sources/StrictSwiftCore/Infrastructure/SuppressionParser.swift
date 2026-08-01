@@ -40,7 +40,7 @@ public struct Suppression: Sendable {
 /// - `// strictswift:ignore-end` - End region
 /// - `// strictswift:ignore-file <rule-id>` - Entire file
 ///
-/// Also supports inline: `let x = foo // strictswift:ignore force_unwrap`
+/// Also supports inline: `let x = foo // strictswift:ignore force-unwrap`
 public struct SuppressionParser: Sendable {
     
     /// Parse all suppressions from source code
@@ -62,8 +62,6 @@ public struct SuppressionParser: Sendable {
     
     /// Parse a single line for suppression directives
     private static func parseLine(_ line: String, lineNumber: Int) -> Suppression? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        
         // Find the comment portion
         guard let commentStart = line.range(of: "//") else {
             return nil

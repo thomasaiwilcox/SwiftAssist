@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects ARC (Automatic Reference Counting) churn patterns that can impact performance
 /// SAFETY: @unchecked Sendable is safe because this rule has no mutable stored state.
 /// All analysis is performed with fresh analyzers created per analyze() call.
 public final class ARCChurnRule: Rule, @unchecked Sendable {
-    public var id: String { "arc_churn" }
+    public var id: String { "arc-churn" }
     public var name: String { "ARC Churn" }
     public var description: String { "Detects excessive retain/release patterns and ARC churn in loop bodies. Iterator expressions (e.g., for x in items.sorted()) are excluded as they execute once, not per iteration." }
     public var category: RuleCategory { .performance }
@@ -19,8 +18,8 @@ public final class ARCChurnRule: Rule, @unchecked Sendable {
         var violations: [Violation] = []
 
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
 
         // Get configuration parameters
@@ -34,10 +33,6 @@ public final class ARCChurnRule: Rule, @unchecked Sendable {
         // Higher-order functions in loops are common and often acceptable - disabled by default
         let checkHigherOrderFunctions = ruleConfig.parameter("checkHigherOrderFunctions", defaultValue: false)
 
-        // Parse source and analyze
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-
         let analyzer = ARCChurnAnalyzer(
             sourceFile: sourceFile,
             ruleConfig: ruleConfig,
@@ -49,7 +44,7 @@ public final class ARCChurnRule: Rule, @unchecked Sendable {
             checkHotPaths: checkHotPaths,
             checkHigherOrderFunctions: checkHigherOrderFunctions
         )
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
 
         violations.append(contentsOf: analyzer.violations)
 
@@ -79,8 +74,8 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
     private var loopDepth: Int = 0
     private var currentFunction: String?
     private var isInHotPath: Bool = false
-    private var referenceAccessesInLoop: [String: Int] = [:]
-    private var selfAccessCount: Int = 0
+    private var loopSignalStack: [[String: Int]] = []
+    private var loopSelfAccessStack: [Int] = []
     private var closureDepth: Int = 0
 
     // Known reference types that cause ARC operations
@@ -122,8 +117,6 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         currentFunction = node.name.text
-        selfAccessCount = 0
-        referenceAccessesInLoop.removeAll()
 
         // Check for @hotPath attribute
         if checkHotPaths {
@@ -149,7 +142,8 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
         
         // Now enter the loop body context
         loopDepth += 1
-        referenceAccessesInLoop.removeAll()
+        loopSignalStack.append([:])
+        loopSelfAccessStack.append(0)
         
         // Visit the pattern (usually just a simple identifier, safe to visit in loop context)
         walk(node.pattern)
@@ -158,7 +152,9 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
         walk(node.body)
         
         // Check for ARC churn and exit loop context
-        checkLoopARCChurn(at: node.position)
+        checkLoopARCChurn(at: node.positionAfterSkippingLeadingTrivia)
+        loopSignalStack.removeLast()
+        loopSelfAccessStack.removeLast()
         loopDepth -= 1
         
         // Skip automatic children traversal since we did it manually
@@ -177,13 +173,16 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
         
         // Enter loop body context
         loopDepth += 1
-        referenceAccessesInLoop.removeAll()
+        loopSignalStack.append([:])
+        loopSelfAccessStack.append(0)
         
         // Visit the loop body
         walk(node.body)
         
         // Check for ARC churn and exit loop context
-        checkLoopARCChurn(at: node.position)
+        checkLoopARCChurn(at: node.positionAfterSkippingLeadingTrivia)
+        loopSignalStack.removeLast()
+        loopSelfAccessStack.removeLast()
         loopDepth -= 1
         
         return .skipChildren
@@ -192,13 +191,16 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
     override func visit(_ node: RepeatStmtSyntax) -> SyntaxVisitorContinueKind {
         // Enter loop body context
         loopDepth += 1
-        referenceAccessesInLoop.removeAll()
+        loopSignalStack.append([:])
+        loopSelfAccessStack.append(0)
         
         // Visit the loop body
         walk(node.body)
         
         // Check for ARC churn
-        checkLoopARCChurn(at: node.position)
+        checkLoopARCChurn(at: node.positionAfterSkippingLeadingTrivia)
+        loopSignalStack.removeLast()
+        loopSelfAccessStack.removeLast()
         loopDepth -= 1
         
         // Visit condition outside loop context (it runs per iteration but at the end)
@@ -233,13 +235,13 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
 
             // Check for self access
             if let base = node.base, base.description.trimmingCharacters(in: .whitespaces) == "self" {
-                selfAccessCount += 1
-                referenceAccessesInLoop["self.\(memberName)", default: 0] += 1
+                recordLoopSignal("self.\(memberName)")
+                loopSelfAccessStack[loopSelfAccessStack.count - 1] += 1
             }
 
             // Check for optional chaining which causes additional retain/release
             if checkOptionalChaining && node.base?.description.contains("?") == true {
-                referenceAccessesInLoop["optional.\(memberName)", default: 0] += 1
+                recordLoopSignal("optional.\(memberName)")
             }
         }
 
@@ -256,7 +258,7 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
 
                 if retainCausingMethods.contains(methodName) {
                     let key = "arrayOp.\(methodName)"
-                    referenceAccessesInLoop[key, default: 0] += 1
+                    recordLoopSignal(key)
 
                     // Higher-order functions are only flagged when explicitly enabled
                     // (they're common patterns that are often acceptable)
@@ -313,19 +315,27 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
     }
 
     private func checkLoopARCChurn(at position: AbsolutePosition) {
-        // Check for excessive reference accesses in the loop
-        let totalAccesses = referenceAccessesInLoop.values.reduce(0, +)
+        guard let loopSignals = loopSignalStack.last,
+              let selfAccessCount = loopSelfAccessStack.last else { return }
+
+        // Check for excessive reference/collection-operation signals in the loop.
+        let totalAccesses = loopSignals.values.reduce(0, +)
 
         if totalAccesses > maxRetainsInLoop {
-            let topOffenders = referenceAccessesInLoop
-                .sorted { $0.value > $1.value }
+            let topOffenders = loopSignals
+                .sorted {
+                    if $0.value != $1.value {
+                        return $0.value > $1.value
+                    }
+                    return $0.key < $1.key
+                }
                 .prefix(3)
                 .map { "\($0.key): \($0.value)x" }
                 .joined(separator: ", ")
 
             addViolation(
                 at: position,
-                message: "Loop contains \(totalAccesses) potential ARC operations (threshold: \(maxRetainsInLoop)). Hot spots: \(topOffenders)",
+                message: "Loop contains \(totalAccesses) collection/reference-operation signals that may create ARC traffic (threshold: \(maxRetainsInLoop)). Hot spots: \(topOffenders)",
                 suggestion: "Cache reference type values before the loop or use local variables to reduce retain/release cycles",
                 severity: isInHotPath ? .error : .warning
             )
@@ -335,11 +345,16 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
         if selfAccessCount > maxRetainsInLoop * 2 {
             addViolation(
                 at: position,
-                message: "Loop accesses 'self' \(selfAccessCount) times, causing repeated retain/release",
+                message: "Loop accesses 'self' \(selfAccessCount) times, which may add ARC traffic",
                 suggestion: "Capture self properties in local variables before the loop: `let value = self.property`",
                 severity: isInHotPath ? .error : .warning
             )
         }
+    }
+
+    private func recordLoopSignal(_ key: String) {
+        guard !loopSignalStack.isEmpty else { return }
+        loopSignalStack[loopSignalStack.count - 1][key, default: 0] += 1
     }
 
     private func checkClosureCapturesInLoop(_ closure: ClosureExprSyntax) {
@@ -442,7 +457,7 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
     private func addViolation(at position: AbsolutePosition, message: String, suggestion: String, severity: DiagnosticSeverity) {
         let location = sourceFile.location(for: position)
         let violation = ViolationBuilder(
-            ruleId: "arc_churn",
+            ruleId: "arc-churn",
             category: .performance,
             location: location
         )

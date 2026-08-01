@@ -4,9 +4,9 @@ import XCTest
 
 final class ConfigurationTests: XCTestCase {
     func testProfileLoading() {
-        let config = Profile.criticalCore.configuration
+        let config = Profile.critical.configuration
 
-        XCTAssertEqual(config.profile, .criticalCore)
+        XCTAssertEqual(config.profile, .critical)
         XCTAssertEqual(config.rules.memory.severity, .error)
         XCTAssertEqual(config.rules.concurrency.severity, .error)
         XCTAssertEqual(config.rules.safety.severity, .error)
@@ -26,8 +26,8 @@ final class ConfigurationTests: XCTestCase {
         }
     }
 
-    func testConfigurationMerging() {
-        let merged = Configuration.load(from: nil, profile: .criticalCore)
+    func testConfigurationMerging() throws {
+        let merged = try Configuration.load(from: nil, profile: .critical)
         XCTAssertNotEqual(merged.include.count, 0)
     }
 
@@ -35,11 +35,11 @@ final class ConfigurationTests: XCTestCase {
         let baseline = BaselineConfiguration()
 
         XCTAssertFalse(baseline.isExpired)
-        XCTAssertEqual(baseline.version, 1)
+        XCTAssertEqual(baseline.schemaVersion, 2)
         XCTAssertTrue(baseline.violations.isEmpty)
 
         let violation = ViolationFingerprint(
-            ruleId: "test_rule",
+            ruleId: "test-rule",
             file: "test.swift",
             line: 1,
             fingerprint: "abc123"
@@ -47,6 +47,25 @@ final class ConfigurationTests: XCTestCase {
 
         let newBaseline = baseline.adding(violation: violation)
         XCTAssertEqual(newBaseline.violations.count, 1)
+    }
+
+    func testBaselineSaveRejectsNonV2SchemaAndUnknownRules() throws {
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("strictswift-baseline-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: output) }
+
+        XCTAssertThrowsError(try BaselineConfiguration(schemaVersion: 1).save(to: output)) {
+            XCTAssertEqual($0 as? BaselineError, .unsupportedSchemaVersion(1))
+        }
+        let unknown = ViolationFingerprint(
+            ruleId: "removed-rule",
+            file: "Source.swift",
+            line: 1,
+            fingerprint: "fixture"
+        )
+        XCTAssertThrowsError(try BaselineConfiguration(violations: [unknown]).save(to: output)) {
+            XCTAssertEqual($0 as? BaselineError, .unknownRuleIdentifier("removed-rule"))
+        }
     }
     
     func testUseEnhancedRulesDefault() {

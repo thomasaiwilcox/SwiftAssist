@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects closures capturing self without [weak self] in escaping contexts
 ///
@@ -21,19 +20,12 @@ public final class WeakSelfCaptureRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        // Get autofix confidence from configuration (default: safe)
-        let autofixConfidence = ruleConfig.parameter("autofixConfidence", defaultValue: "safe")
-        let confidence: FixConfidence = autofixConfidence == "suggested" ? .suggested : .safe
-        
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        let analyzer = WeakSelfCaptureAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity, confidence: confidence)
-        analyzer.walk(tree)
+        let analyzer = WeakSelfCaptureAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity, confidence: .reviewRequired)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -47,13 +39,13 @@ public final class WeakSelfCaptureRule: Rule, @unchecked Sendable {
 private class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
     private let severity: DiagnosticSeverity
-    private let confidence: FixConfidence
+    private let confidence: FixSafety
     var violations: [Violation] = []
     
     // Track if we're inside a class (only classes have retain cycles)
     private var isInClass = false
     
-    init(sourceFile: SourceFile, severity: DiagnosticSeverity, confidence: FixConfidence) {
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity, confidence: FixSafety) {
         self.sourceFile = sourceFile
         self.severity = severity
         self.confidence = confidence
@@ -94,6 +86,7 @@ private class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
             .message("Closure captures self in escaping context without [weak self]; may cause retain cycle")
             .suggestFix("Use [weak self] and guard let self = self else { return } for safety")
             .severity(severity)
+            .matchedConstruct(node.trimmedDescription)
             
             // Add structured fix to insert [weak self] capture list
             if let fix = createWeakSelfFix(for: node) {
@@ -149,7 +142,7 @@ private class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
                     return true
                 }
             }
-            if let assignment = ancestor?.as(AssignmentExprSyntax.self) {
+            if ancestor?.as(AssignmentExprSyntax.self) != nil {
                 return true
             }
             ancestor = ancestor?.parent
@@ -179,7 +172,13 @@ private class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
         if let funcCall = findParentFunctionCall(node) {
             let callee = funcCall.calledExpression.trimmedDescription.lowercased()
             // Non-escaping higher-order functions
-            let nonEscaping = ["map", "filter", "foreach", "flatmap", "compactmap", "reduce"]
+            let nonEscaping = [
+                "map", "filter", "foreach", "flatmap", "compactmap", "reduce",
+                "withlock", "withcriticalregion", "withunsafepointer",
+                "withunsafemutablepointer", "withunsafebytes",
+                "withunsafemutablebytes", "withoutactuallyescaping",
+                "autoreleasepool"
+            ]
             if nonEscaping.contains(where: { callee.contains($0) }) {
                 return false
             }
@@ -215,7 +214,7 @@ private class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
                 kind: .replace,  // Use replace with empty range for insertion
                 edits: [TextEdit(range: range, newText: "weak self, ")],
                 isPreferred: true,
-                confidence: confidence,
+                safety: confidence,
                 description: "Add [weak self] to existing capture list",
                 ruleId: "weak-self-capture"
             )
@@ -231,7 +230,7 @@ private class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
                 kind: .replace,  // Use replace with empty range for insertion
                 edits: [TextEdit(range: range, newText: "[weak self] ")],
                 isPreferred: true,
-                confidence: confidence,
+                safety: confidence,
                 description: "Add [weak self] capture list to closure",
                 ruleId: "weak-self-capture"
             )

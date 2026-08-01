@@ -31,7 +31,7 @@ final class DataRaceRuleUnitTests: XCTestCase {
         
         // Should detect static mutable access in concurrent context
         XCTAssertFalse(violations.isEmpty, "Should detect potential data race")
-        XCTAssertEqual(violations.first?.ruleId, "data_race")
+        XCTAssertEqual(violations.first?.ruleId, "data-race")
         XCTAssertEqual(violations.first?.category, .concurrency)
     }
     
@@ -87,7 +87,7 @@ final class DataRaceRuleUnitTests: XCTestCase {
         
         // Note: This test verifies the rule doesn't crash on complex code
         // Detection depends on AST structure
-        XCTAssertEqual(violations.first?.ruleId ?? "data_race", "data_race")
+        XCTAssertEqual(violations.first?.ruleId ?? "data-race", "data-race")
     }
 }
 
@@ -118,7 +118,7 @@ final class ActorIsolationRuleUnitTests: XCTestCase {
         
         // Should detect nonisolated access to actor state
         XCTAssertFalse(violations.isEmpty, "Should detect actor isolation issue")
-        XCTAssertEqual(violations.first?.ruleId, "actor_isolation")
+        XCTAssertEqual(violations.first?.ruleId, "actor-isolation")
     }
     
     func testNoFalsePositiveOnProperActorUsage() async throws {
@@ -179,7 +179,7 @@ final class NonSendableCaptureRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         // Note: This test verifies rule execution
-        XCTAssertEqual(violations.first?.ruleId ?? "non_sendable_capture", "non_sendable_capture")
+        XCTAssertEqual(violations.first?.ruleId ?? "non-sendable-capture", "non-sendable-capture")
     }
 }
 
@@ -211,6 +211,6 @@ final class UnstructuredTaskRuleUnitTests: XCTestCase {
         
         // Should detect unstructured Task usage
         XCTAssertGreaterThanOrEqual(violations.count, 1, "Should detect unstructured Task")
-        XCTAssertEqual(violations.first?.ruleId, "unstructured_task")
+        XCTAssertEqual(violations.first?.ruleId, "unstructured-task")
     }
 }

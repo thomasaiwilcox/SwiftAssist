@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects fire-and-forget Task {} expressions
 ///
@@ -21,19 +20,12 @@ public final class FireAndForgetTaskRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        // Get autofix confidence from configuration (default: safe)
-        let autofixConfidence = ruleConfig.parameter("autofixConfidence", defaultValue: "safe")
-        let confidence: FixConfidence = autofixConfidence == "suggested" ? .suggested : .safe
-        
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        let analyzer = FireAndForgetTaskAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity, confidence: confidence)
-        analyzer.walk(tree)
+        let analyzer = FireAndForgetTaskAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity, confidence: .reviewRequired)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -47,10 +39,10 @@ public final class FireAndForgetTaskRule: Rule, @unchecked Sendable {
 private class FireAndForgetTaskAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
     private let severity: DiagnosticSeverity
-    private let confidence: FixConfidence
+    private let confidence: FixSafety
     var violations: [Violation] = []
     
-    init(sourceFile: SourceFile, severity: DiagnosticSeverity, confidence: FixConfidence) {
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity, confidence: FixSafety) {
         self.sourceFile = sourceFile
         self.severity = severity
         self.confidence = confidence
@@ -94,12 +86,12 @@ private class FireAndForgetTaskAnalyzer: SyntaxAnyVisitor {
             kind: .replace,
             edits: [TextEdit(range: range, newText: "let _ = \(taskCallText)")],
             isPreferred: true,
-            confidence: confidence,
+            safety: confidence,
             description: "Store task handle to acknowledge intentional fire-and-forget",
             ruleId: "fire-and-forget-task"
         )
         
-        var builder = ViolationBuilder(
+        let builder = ViolationBuilder(
             ruleId: "fire-and-forget-task",
             category: .concurrency,
             location: location
@@ -108,6 +100,7 @@ private class FireAndForgetTaskAnalyzer: SyntaxAnyVisitor {
         .suggestFix("Store the task handle (let task = Task {}), await it, or add a justification comment")
         .severity(severity)
         .addStructuredFix(fix)
+        .matchedConstruct(taskCallText)
         
         violations.append(builder.build())
         
@@ -116,6 +109,14 @@ private class FireAndForgetTaskAnalyzer: SyntaxAnyVisitor {
     
     private func isTaskHandled(_ node: FunctionCallExprSyntax) -> Bool {
         guard let parent = node.parent else { return false }
+
+        // SwiftSyntax 600 can represent a direct property assignment without
+        // the sequence shape older releases exposed. The immediately
+        // preceding source-accurate token is stable for `value = Task {}` and
+        // cannot confuse the single assignment token with `==`.
+        if node.previousToken(viewMode: .sourceAccurate)?.text == "=" {
+            return true
+        }
         
         // Check if it's assigned to a variable via pattern binding
         // Pattern: let task = Task {}

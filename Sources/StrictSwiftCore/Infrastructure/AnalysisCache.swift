@@ -64,12 +64,23 @@ public struct CachedFileResult: Codable, Sendable {
     public let analyzedAt: Date
     /// Version of StrictSwift used for analysis
     public let analyzerVersion: String
+    /// Role used when evaluating role-specific rules.
+    public let sourceRole: SourceRole?
+    public let targetName: String?
     
-    public init(fingerprint: FileFingerprint, violations: [Violation], analyzerVersion: String) {
+    public init(
+        fingerprint: FileFingerprint,
+        violations: [Violation],
+        analyzerVersion: String,
+        sourceRole: SourceRole? = nil,
+        targetName: String? = nil
+    ) {
         self.fingerprint = fingerprint
         self.violations = violations
         self.analyzedAt = Date()
         self.analyzerVersion = analyzerVersion
+        self.sourceRole = sourceRole == .test ? .test : nil
+        self.targetName = targetName
     }
 }
 
@@ -84,8 +95,8 @@ public struct CacheMetadata: Codable, Sendable {
     /// StrictSwift version
     public let analyzerVersion: String
     
-    public static let currentFormatVersion = 1
-    public static let currentAnalyzerVersion = "0.9.0"
+    public static let currentFormatVersion = 2
+    public static let currentAnalyzerVersion = "2.0.0-beta.1"
     
     public init(configurationHash: UInt64) {
         self.configurationHash = configurationHash
@@ -121,7 +132,7 @@ public actor AnalysisCache {
     /// Initialize cache with configuration
     public init(projectRoot: URL, configuration: Configuration, enabled: Bool = true) {
         self.cacheDirectory = projectRoot.appendingPathComponent(Self.defaultCacheDirectoryName)
-        self.configurationHash = Self.hashConfiguration(configuration)
+        self.configurationHash = Self.hashConfiguration(configuration, projectRoot: projectRoot)
         self.isEnabled = enabled
     }
     
@@ -178,19 +189,25 @@ public actor AnalysisCache {
         
         // Save metadata
         let metadata = CacheMetadata(configurationHash: configurationHash)
-        let metadataData = try JSONEncoder().encode(metadata)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let metadataData = try encoder.encode(metadata)
         try metadataData.write(to: cacheDirectory.appendingPathComponent("metadata.json"))
         
         // Save results
-        let results = Array(memoryCache.values)
-        let resultsData = try JSONEncoder().encode(results)
+        let results = memoryCache.values.sorted { $0.fingerprint.path < $1.fingerprint.path }
+        let resultsData = try encoder.encode(results)
         try resultsData.write(to: cacheDirectory.appendingPathComponent("results.json"))
         
         self.metadata = metadata
     }
     
     /// Get cached result for a file if valid
-    public func getCachedResult(for url: URL) async -> CachedFileResult? {
+    public func getCachedResult(
+        for url: URL,
+        sourceRole: SourceRole = .production,
+        targetName: String? = nil
+    ) async -> CachedFileResult? {
         guard isEnabled else { return nil }
         
         guard let cached = memoryCache[url.path] else {
@@ -200,7 +217,9 @@ public actor AnalysisCache {
         // Validate fingerprint is still current
         do {
             let currentFingerprint = try FileFingerprint(url: url)
-            if cached.fingerprint == currentFingerprint {
+            if cached.fingerprint == currentFingerprint,
+               (cached.sourceRole ?? .production) == sourceRole {
+                guard cached.targetName == targetName else { return nil }
                 return cached
             }
         } catch {
@@ -214,7 +233,12 @@ public actor AnalysisCache {
     }
     
     /// Cache analysis result for a file
-    public func cacheResult(for url: URL, violations: [Violation]) async {
+    public func cacheResult(
+        for url: URL,
+        violations: [Violation],
+        sourceRole: SourceRole = .production,
+        targetName: String? = nil
+    ) async {
         guard isEnabled else { return }
         
         do {
@@ -222,7 +246,9 @@ public actor AnalysisCache {
             let result = CachedFileResult(
                 fingerprint: fingerprint,
                 violations: violations,
-                analyzerVersion: CacheMetadata.currentAnalyzerVersion
+                analyzerVersion: CacheMetadata.currentAnalyzerVersion,
+                sourceRole: sourceRole,
+                targetName: targetName
             )
             memoryCache[url.path] = result
         } catch {
@@ -255,140 +281,168 @@ public actor AnalysisCache {
     
     /// Hash configuration for cache invalidation
     /// IMPORTANT: This hash must include ALL configuration that affects analysis results
-    private static func hashConfiguration(_ config: Configuration) -> UInt64 {
-        var hashString = ""
-        
-        // 1. Basic configuration
-        hashString += config.profile.rawValue
-        hashString += String(config.maxJobs)
-        hashString += config.include.joined(separator: "|")
-        hashString += config.exclude.joined(separator: "|")
-        
-        // 2. Rule categories - full details including options
+    private static func hashConfiguration(_ config: Configuration, projectRoot: URL? = nil) -> UInt64 {
+        var hashString = basicConfigurationHash(config)
+        appendCategoryHashes(config.rules, to: &hashString)
+        appendAdvancedHashes(config.advanced, to: &hashString)
+        appendBaselineHash(config.baseline, to: &hashString)
+        appendSemanticHashes(config, to: &hashString)
+        appendEvidenceHash(
+            path: config.compilerEvidence,
+            kind: "compilerEvidence",
+            projectRoot: projectRoot,
+            to: &hashString
+        )
+        appendEvidenceHash(
+            path: config.projectEvidence,
+            kind: "projectEvidence",
+            projectRoot: projectRoot,
+            to: &hashString
+        )
+        if let projectRoot {
+            let capabilities = SemanticCapabilityDetector(projectRoot: projectRoot).detect()
+            hashString += ":sourceKit=\(capabilities.sourceKitAvailable)"
+            hashString += ":buildArtifacts=\(capabilities.buildArtifactsExist)"
+        }
+        return FileFingerprint.fnv1aHash(hashString)
+    }
+
+    private static func basicConfigurationHash(_ config: Configuration) -> String {
+        "schema:\(config.schema)"
+            + ":registry:\(RuleEngine.defaultRegistry.fingerprint)"
+            + config.profile.rawValue
+            + String(config.maxJobs)
+            + config.include.joined(separator: "|")
+            + config.exclude.joined(separator: "|")
+    }
+
+    private static func appendCategoryHashes(_ rules: RulesConfiguration, to hash: inout String) {
         let categories: [(String, RuleConfiguration)] = [
-            ("safety", config.rules.safety),
-            ("concurrency", config.rules.concurrency),
-            ("memory", config.rules.memory),
-            ("architecture", config.rules.architecture),
-            ("complexity", config.rules.complexity),
-            ("performance", config.rules.performance),
-            ("monolith", config.rules.monolith),
-            ("dependency", config.rules.dependency),
-            ("security", config.rules.security),
-            ("testing", config.rules.testing)
+            ("safety", rules.safety),
+            ("concurrency", rules.concurrency),
+            ("memory", rules.memory),
+            ("architecture", rules.architecture),
+            ("complexity", rules.complexity),
+            ("performance", rules.performance),
+            ("monolith", rules.monolith),
+            ("dependency", rules.dependency),
+            ("security", rules.security),
+            ("testing", rules.testing),
         ]
-        
         for (name, ruleConfig) in categories {
-            hashString += "\(name):\(ruleConfig.enabled):\(ruleConfig.severity.rawValue)"
-            // Include all options
-            let sortedOptions = ruleConfig.options.sorted(by: { $0.key < $1.key })
-            for (key, value) in sortedOptions {
-                hashString += ":\(key)=\(value)"
+            hash += "\(name):\(ruleConfig.enabled):\(ruleConfig.severity.rawValue)"
+            for (key, value) in ruleConfig.options.sorted(by: { $0.key < $1.key }) {
+                hash += ":\(key)=\(value)"
             }
         }
-        
-        // 3. Advanced thresholds - ALL fields
-        let t = config.advanced.thresholds
-        hashString += "thresholds:\(t.maxCyclomaticComplexity):\(t.maxMethodLength):\(t.maxTypeComplexity)"
-        hashString += ":\(t.maxNestingDepth):\(t.maxParameterCount):\(t.maxPropertyCount):\(t.maxFileLength)"
-        
-        // 4. Rule-specific settings - full details including parameters and file patterns
-        let sortedRuleSettings = config.advanced.ruleSettings.sorted(by: { $0.key < $1.key })
-        for (ruleId, settings) in sortedRuleSettings {
-            hashString += "rule:\(ruleId):\(settings.enabled):\(settings.severity.rawValue)"
-            
-            // Include all parameters
-            let sortedParams = settings.parameters.sorted(by: { $0.key < $1.key })
-            for (key, value) in sortedParams {
-                hashString += ":\(key)=\(value.asString)"
-            }
-            
-            // Include file patterns
-            let fp = settings.filePatterns
-            hashString += ":inc=\(fp.include.joined(separator: ","))"
-            hashString += ":exc=\(fp.exclude.joined(separator: ","))"
-            hashString += ":noTest=\(fp.excludeTestFiles):noGen=\(fp.excludeGeneratedFiles)"
+    }
+
+    private static func appendAdvancedHashes(_ advanced: AdvancedConfiguration, to hash: inout String) {
+        let thresholds = advanced.thresholds
+        hash += "thresholds:\(thresholds.maxCyclomaticComplexity):\(thresholds.maxMethodLength):\(thresholds.maxTypeComplexity)"
+        hash += ":\(thresholds.maxNestingDepth):\(thresholds.maxParameterCount):\(thresholds.maxPropertyCount):\(thresholds.maxFileLength)"
+        for (ruleId, settings) in advanced.ruleSettings.sorted(by: { $0.key < $1.key }) {
+            appendRuleSettings(settings, ruleId: ruleId, prefix: "", to: &hash)
         }
-        
-        // 5. Conditional settings
-        let sortedConditionals = config.advanced.conditionalSettings.sorted(by: { $0.name < $1.name })
-        for conditional in sortedConditionals {
-            hashString += "cond:\(conditional.name):\(conditional.priority)"
-            hashString += ":condition=\(hashCondition(conditional.condition))"
-            
-            // Include rule overrides with ALL fields
-            // Use "cond_" prefix for file patterns to distinguish from top-level ruleSettings
-            let sortedOverrides = conditional.ruleOverrides.sorted(by: { $0.key < $1.key })
-            for (ruleId, override) in sortedOverrides {
-                hashString += ":override:\(ruleId):\(override.enabled):\(override.severity.rawValue)"
-                let sortedParams = override.parameters.sorted(by: { $0.key < $1.key })
-                for (key, value) in sortedParams {
-                    hashString += ":cond_\(key)=\(value.asString)"
-                }
-                // Include file patterns with "cond_" prefix to avoid hash collision with top-level
-                let fp = override.filePatterns
-                hashString += ":cond_inc=\(fp.include.joined(separator: ","))"
-                hashString += ":cond_exc=\(fp.exclude.joined(separator: ","))"
-                hashString += ":cond_noTest=\(fp.excludeTestFiles):cond_noGen=\(fp.excludeGeneratedFiles)"
+        for conditional in advanced.conditionalSettings.sorted(by: { $0.name < $1.name }) {
+            hash += "cond:\(conditional.name):\(conditional.priority)"
+            hash += ":condition=\(hashCondition(conditional.condition))"
+            for (ruleId, settings) in conditional.ruleOverrides.sorted(by: { $0.key < $1.key }) {
+                appendRuleSettings(settings, ruleId: ruleId, prefix: "cond_", isOverride: true, to: &hash)
             }
         }
-        
-        // 6. Scope settings - all fields
-        let s = config.advanced.scopeSettings
-        hashString += "scope:\(s.analyzeTests):\(s.analyzeExtensions):\(s.analyzeGeneratedCode)"
-        hashString += ":\(s.minFileSizeLines):\(s.maxFileSizeLines):\(s.excludeEmptyFiles):\(s.excludeVendorCode)"
-        
-        // 7. Performance settings that affect analysis behavior - ALL fields
-        let p = config.advanced.performanceSettings
-        hashString += "perf:\(p.enableParallelAnalysis):\(p.enableIncrementalAnalysis)"
-        hashString += ":\(p.analysisTimeoutSeconds):\(p.maxParallelFiles)"
-        hashString += ":\(p.memoryThresholdMB):\(p.cacheAnalysisResults)"
-        
-        // 8. Baseline configuration - violations affect which diagnostics are reported
-        if let baseline = config.baseline {
-            hashString += "baseline:v\(baseline.version)"
-            hashString += ":created=\(baseline.created.timeIntervalSince1970)"
+        let scope = advanced.scopeSettings
+        hash += "scope:\(scope.scope.rawValue):\(scope.testPolicy.rawValue)"
+        for mapping in scope.roleMappings {
+            hash += ":role=\(mapping.role.rawValue):\(mapping.paths.sorted().joined(separator: ","))"
+        }
+        hash += ":\(scope.analyzeExtensions):\(scope.analyzeGeneratedCode)"
+        hash += ":\(scope.minFileSizeLines):\(scope.maxFileSizeLines):\(scope.excludeEmptyFiles):\(scope.excludeVendorCode)"
+        let performance = advanced.performanceSettings
+        hash += "perf:\(performance.enableParallelAnalysis):\(performance.enableIncrementalAnalysis)"
+        hash += ":\(performance.analysisTimeoutSeconds):\(performance.maxParallelFiles)"
+        hash += ":\(performance.memoryThresholdMB):\(performance.cacheAnalysisResults)"
+    }
+
+    private static func appendRuleSettings(
+        _ settings: RuleSpecificConfiguration,
+        ruleId: String,
+        prefix: String,
+        isOverride: Bool = false,
+        to hash: inout String
+    ) {
+        let label = isOverride ? ":override:" : "rule:"
+        hash += "\(label)\(ruleId):\(settings.enabled):\(settings.severity.rawValue)"
+        for (key, value) in settings.parameters.sorted(by: { $0.key < $1.key }) {
+            hash += ":\(prefix)\(key)=\(value.asString)"
+        }
+        let patterns = settings.filePatterns
+        hash += ":\(prefix)inc=\(patterns.include.joined(separator: ","))"
+        hash += ":\(prefix)exc=\(patterns.exclude.joined(separator: ","))"
+        hash += ":\(prefix)noTest=\(patterns.excludeTestFiles):\(prefix)noGen=\(patterns.excludeGeneratedFiles)"
+    }
+
+    private static func appendBaselineHash(_ baseline: BaselineConfiguration?, to hash: inout String) {
+        if let baseline {
+            hash += "baseline:v\(baseline.schemaVersion)"
+            hash += ":created=\(baseline.created.timeIntervalSince1970)"
             if let expires = baseline.expires {
-                hashString += ":expires=\(expires.timeIntervalSince1970)"
+                hash += ":expires=\(expires.timeIntervalSince1970)"
             }
-            // Hash violation count and fingerprints for content-based invalidation
-            hashString += ":violations=\(baseline.violations.count)"
+            hash += ":violations=\(baseline.violations.count)"
             for violation in baseline.violations {
-                hashString += ":\(violation.ruleId):\(violation.fingerprint)"
+                hash += ":\(violation.ruleId):\(violation.fingerprint)"
             }
         } else {
-            hashString += "baseline:none"
+            hash += "baseline:none"
         }
-        
-        // 9. Semantic analysis settings - CRITICAL for cache invalidation
-        // These flags dramatically change analysis behavior
-        hashString += "enhanced:\(config.useEnhancedRules)"
+    }
+
+    private static func appendSemanticHashes(_ config: Configuration, to hash: inout String) {
+        hash += "enhanced:\(config.useEnhancedRules)"
         if let mode = config.semanticMode {
-            hashString += ":semanticMode=\(mode.rawValue)"
+            hash += ":semanticMode=\(mode.rawValue)"
         } else {
-            hashString += ":semanticMode=none"
+            hash += ":semanticMode=none"
         }
         if let strict = config.semanticStrict {
-            hashString += ":semanticStrict=\(strict)"
+            hash += ":semanticStrict=\(strict)"
         } else {
-            hashString += ":semanticStrict=none"
+            hash += ":semanticStrict=none"
         }
-        
-        // 10. Per-rule semantic mode overrides
-        if let perRuleModes = config.perRuleSemanticModes {
-            let sortedModes = perRuleModes.sorted(by: { $0.key < $1.key })
-            for (ruleId, mode) in sortedModes {
-                hashString += ":ruleMode:\(ruleId)=\(mode.rawValue)"
+        if let modes = config.perRuleSemanticModes {
+            for (ruleId, mode) in modes.sorted(by: { $0.key < $1.key }) {
+                hash += ":ruleMode:\(ruleId)=\(mode.rawValue)"
             }
         }
-        if let perRuleStrict = config.perRuleSemanticStrict {
-            let sortedStrict = perRuleStrict.sorted(by: { $0.key < $1.key })
-            for (ruleId, strict) in sortedStrict {
-                hashString += ":ruleStrict:\(ruleId)=\(strict)"
+        if let strictSettings = config.perRuleSemanticStrict {
+            for (ruleId, strict) in strictSettings.sorted(by: { $0.key < $1.key }) {
+                hash += ":ruleStrict:\(ruleId)=\(strict)"
             }
         }
-        
-        return FileFingerprint.fnv1aHash(hashString)
+        let requiredCapabilities = config.requiredCapabilities.map(\.rawValue).sorted().joined(separator: ",")
+        hash += ":requiredCapabilities=\(requiredCapabilities)"
+    }
+
+    private static func appendEvidenceHash(
+        path: String?,
+        kind: String,
+        projectRoot: URL?,
+        to hash: inout String
+    ) {
+        guard let path else {
+            hash += ":\(kind)=none"
+            return
+        }
+        let url = path.hasPrefix("/")
+            ? URL(fileURLWithPath: path)
+            : projectRoot?.appendingPathComponent(path) ?? URL(fileURLWithPath: path)
+        hash += ":\(kind)Path=\(path)"
+        if let data = try? Data(contentsOf: url) {
+            hash += ":\(kind)SHA256=\(SHA256Digest.hexDigest(data))"
+        } else {
+            hash += ":\(kind)SHA256=unreadable"
+        }
     }
     
     /// Hash a configuration condition recursively

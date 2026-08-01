@@ -1,10 +1,9 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Detects use of global mutable state using AST-based analysis
 public final class GlobalStateRule: Rule {
-    public var id: String { "global_state" }
+    public var id: String { "global-state" }
     public var name: String { "Global State" }
     public var description: String { "Detects use of global mutable state" }
     public var category: RuleCategory { .architecture }
@@ -14,11 +13,8 @@ public final class GlobalStateRule: Rule {
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = GlobalStateAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -171,7 +167,7 @@ private final class GlobalStateAnalyzer: SyntaxVisitor {
             }
             
             violations.append(ViolationBuilder(
-                ruleId: "global_state",
+                ruleId: "global-state",
                 category: .architecture,
                 location: location
             )
@@ -209,7 +205,7 @@ private final class GlobalStateAnalyzer: SyntaxVisitor {
             let location = sourceFile.location(of: node)
             
             violations.append(ViolationBuilder(
-                ruleId: "global_state",
+                ruleId: "global-state",
                 category: .architecture,
                 location: location
             )

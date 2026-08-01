@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects potential actor isolation violations using AST-based analysis
 public final class ActorIsolationRule: Rule, Sendable {
-    public var id: String { "actor_isolation" }
+    public var id: String { "actor-isolation" }
     public var name: String { "Actor Isolation" }
     public var description: String { "Detects potential actor isolation violations" }
     public var category: RuleCategory { .concurrency }
@@ -88,7 +88,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
                 if bodyDescription.contains("self.") {
                     let location = sourceFile.location(of: node)
                     let violation = ViolationBuilder(
-                        ruleId: "actor_isolation",
+                        ruleId: "actor-isolation",
                         category: .concurrency,
                         location: location
                     )
@@ -117,7 +117,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
                     if baseName.contains(riskyAPI) {
                         let location = sourceFile.location(of: node)
                         let violation = ViolationBuilder(
-                            ruleId: "actor_isolation",
+                            ruleId: "actor-isolation",
                             category: .concurrency,
                             location: location
                         )
@@ -191,7 +191,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
             if !hasJustification {
                 let location = sourceFile.location(of: node)
                 let violation = ViolationBuilder(
-                    ruleId: "actor_isolation",
+                    ruleId: "actor-isolation",
                     category: .concurrency,
                     location: location
                 )
@@ -217,7 +217,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
             // This is actually a valid pattern, but warn about potential issues
             let location = sourceFile.location(of: node)
             let violation = ViolationBuilder(
-                ruleId: "actor_isolation",
+                ruleId: "actor-isolation",
                 category: .concurrency,
                 location: location
             )

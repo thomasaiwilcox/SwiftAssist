@@ -1,5 +1,11 @@
 # StrictSwift Implementation Plan
 
+> **Historical v1 plan.** This file records the original implementation
+> sequence and is not the schema-v2 contract. Rule counts, retired IDs,
+> profiles, and autofix claims below are superseded by
+> `Documentation/RuleReference.generated.md`,
+> `Documentation/RuleMigration-v2.md`, and `Acceptance/Release-Gates.md`.
+
 **Based on PRD v1.0**
 **Last Updated: November 2025**
 
@@ -30,7 +36,7 @@ This implementation plan breaks down the development of StrictSwift into managea
 
 **0.3 Configuration System**
 - [x] Design and implement configuration file format (YAML)
-- [x] Create profile system (critical-core, server-default, etc.)
+- [x] Create profile system (critical, server, etc.)
 - [x] Implement rule severity management
 - [x] Add baseline file support
 
@@ -265,7 +271,7 @@ This implementation plan breaks down the development of StrictSwift into managea
 ### Objectives
 - Address user feedback
 - Implement v1.1 and v1.3 features
-- Begin work on rust-inspired profile
+- Begin work on critical profile
 
 ### Tasks
 
@@ -289,7 +295,7 @@ This implementation plan breaks down the development of StrictSwift into managea
 
 ### Deliverables
 - ✅ v1.1 with enhanced features
-- ✅ Beta rust-inspired profile
+- ✅ Beta critical profile
 - ✅ Foundation for v2.0 features
 
 ---
@@ -588,11 +594,11 @@ Enhanced 4 Phase 7-9 rules with configurable autofixes:
 ### Autofix Coverage
 - **Total Autofix Rules**: 14 (19% of all rules)
 - **Safe Confidence**: 11 rules
-  - force_unwrap, force_try, force-cast, swallowed_error, resource_leak
-  - print_in_production, string_concatenation_loop, weak_delegate
-  - weak-self-capture, fire-and-forget-task, combine_retain_cycle
+  - force-unwrap, force-try, force-cast, swallowed-error, resource-leak
+  - print-in-production, string-concatenation-loop, weak-delegate
+  - weak-self-capture, fire-and-forget-task, combine-retain-cycle
 - **Suggested Confidence**: 3 rules
-  - unowned_async, actor-reentrancy-issue, dead-code
+  - unowned-async, actor-reentrancy-issue, dead-code
 
 ### Test Coverage
 - **Total Tests**: 787

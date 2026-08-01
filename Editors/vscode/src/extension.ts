@@ -137,8 +137,10 @@ sudo cp .build/release/strictswift-lsp /usr/local/bin/
 
     // Build initialization options from VS Code settings
     const initializationOptions = {
-        profile: config.get<string>('profile', 'criticalCore'),
+        profile: config.get<string>('profile', 'standard'),
         useEnhancedRules: config.get<boolean>('useEnhancedRules', false),
+        analysisScope: config.get<string>('analysisScope', 'production'),
+        testPolicy: config.get<string>('testPolicy', 'relaxed'),
         rules: {
             safety: {
                 enabled: config.get<boolean>('rules.safety.enabled', true),
@@ -325,57 +327,21 @@ async function analyzeWorkspace(): Promise<void> {
 }
 
 async function fixAllInCurrentFile(): Promise<void> {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.languageId !== 'swift') {
-        vscode.window.showWarningMessage('Please open a Swift file to fix');
-        return;
-    }
-
-    // Get all diagnostics for the current document
-    const diagnostics = vscode.languages.getDiagnostics(editor.document.uri);
-    const strictswiftDiagnostics = diagnostics.filter(
-        d => d.source === 'strictswift'
+    vscode.window.showInformationMessage(
+        'StrictSwift v2 has no allowlisted automatic fixes. Review suggestions manually.'
     );
-
-    if (strictswiftDiagnostics.length === 0) {
-        vscode.window.showInformationMessage('No StrictSwift issues to fix');
-        return;
-    }
-
-    // Request code actions for each diagnostic
-    let fixCount = 0;
-    for (const diagnostic of strictswiftDiagnostics) {
-        const actions = await vscode.commands.executeCommand<vscode.CodeAction[]>(
-            'vscode.executeCodeActionProvider',
-            editor.document.uri,
-            diagnostic.range,
-            vscode.CodeActionKind.QuickFix
-        );
-
-        if (actions && actions.length > 0) {
-            // Apply the first available fix
-            const fix = actions.find(a => a.edit);
-            if (fix?.edit) {
-                await vscode.workspace.applyEdit(fix.edit);
-                fixCount++;
-            }
-        }
-    }
-
-    vscode.window.showInformationMessage(`Applied ${fixCount} fixes`);
 }
 
 async function showCurrentProfile(): Promise<void> {
     const config = vscode.workspace.getConfiguration('strictswift');
-    const profile = config.get<string>('profile', 'criticalCore');
+    const profile = config.get<string>('profile', 'standard');
     
     const profileDescriptions: { [key: string]: string } = {
-        'criticalCore': 'Critical Core - Essential safety rules only',
-        'teamDefault': 'Team Default - Balanced rules for team projects',
-        'legacy': 'Legacy - Lenient rules for existing codebases',
-        'newProject': 'New Project - Strict rules for new development',
-        'enterprise': 'Enterprise - Comprehensive coverage',
-        'custom': 'Custom - Using individual rule settings'
+        'standard': 'Standard - Balanced deterministic checks and advisory review leads',
+        'apple-app': 'Apple App - Apple-platform application defaults',
+        'server': 'Server - Backend and service defaults',
+        'library': 'Library - Public library and framework defaults',
+        'critical': 'Critical - Strictest deterministic policy'
     };
     
     const categories = ['safety', 'concurrency', 'memory', 'architecture', 'complexity', 'performance'];
@@ -398,11 +364,12 @@ async function showCurrentProfile(): Promise<void> {
 
 async function generateConfigFile(): Promise<void> {
     const config = vscode.workspace.getConfiguration('strictswift');
-    const profile = config.get<string>('profile', 'criticalCore');
+    const profile = config.get<string>('profile', 'standard');
     
     const configContent = `# StrictSwift Configuration
 # Generated from VS Code settings
 
+schema: 2
 profile: ${profile}
 
 rules:

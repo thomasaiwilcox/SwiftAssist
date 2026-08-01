@@ -64,8 +64,8 @@ final class ARCChurnRuleTests: XCTestCase {
         
         // Enable property access check with a low threshold to detect self access
         var config = Configuration()
-        config.setRuleParameter("arc_churn", "checkPropertyAccess", value: true)
-        config.setRuleParameter("arc_churn", "maxRetainsInLoop", value: 3)
+        config.setRuleParameter("arc-churn", "checkPropertyAccess", value: true)
+        config.setRuleParameter("arc-churn", "maxRetainsInLoop", value: 3)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -102,7 +102,7 @@ final class ARCChurnRuleTests: XCTestCase {
         let rule = ARCChurnRule()
         
         var config = Configuration()
-        config.setRuleParameter("arc_churn", "checkClosureCaptures", value: true)
+        config.setRuleParameter("arc-churn", "checkClosureCaptures", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -136,8 +136,8 @@ final class ARCChurnRuleTests: XCTestCase {
         
         // Enable higher-order function checks (disabled by default as they're common patterns)
         var config = Configuration()
-        config.setRuleParameter("arc_churn", "checkArrayOperations", value: true)
-        config.setRuleParameter("arc_churn", "checkHigherOrderFunctions", value: true)
+        config.setRuleParameter("arc-churn", "checkArrayOperations", value: true)
+        config.setRuleParameter("arc-churn", "checkHigherOrderFunctions", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -174,7 +174,7 @@ final class ARCChurnRuleTests: XCTestCase {
         let rule = ARCChurnRule()
         
         var config = Configuration()
-        config.setRuleParameter("arc_churn", "checkHotPaths", value: true)
+        config.setRuleParameter("arc-churn", "checkHotPaths", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -213,7 +213,7 @@ final class ARCChurnRuleTests: XCTestCase {
         
         // With low threshold, should trigger
         var lowConfig = Configuration()
-        lowConfig.setRuleParameter("arc_churn", "maxRetainsInLoop", value: 1)
+        lowConfig.setRuleParameter("arc-churn", "maxRetainsInLoop", value: 1)
         
         let lowContext = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -225,7 +225,7 @@ final class ARCChurnRuleTests: XCTestCase {
         
         // With high threshold, should not trigger
         var highConfig = Configuration()
-        highConfig.setRuleParameter("arc_churn", "maxRetainsInLoop", value: 100)
+        highConfig.setRuleParameter("arc-churn", "maxRetainsInLoop", value: 100)
         
         let highContext = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -258,7 +258,7 @@ final class ARCChurnRuleTests: XCTestCase {
         
         // Disable array operations check
         var config = Configuration()
-        config.setRuleParameter("arc_churn", "checkArrayOperations", value: false)
+        config.setRuleParameter("arc-churn", "checkArrayOperations", value: false)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -338,7 +338,7 @@ final class ARCChurnRuleTests: XCTestCase {
         
         // Enable higher-order function checks (disabled by default as they're common patterns)
         var config = Configuration()
-        config.setRuleParameter("arc_churn", "checkHigherOrderFunctions", value: true)
+        config.setRuleParameter("arc-churn", "checkHigherOrderFunctions", value: true)
         
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -376,5 +376,84 @@ final class ARCChurnRuleTests: XCTestCase {
         }
         
         XCTAssertTrue(chainViolations.isEmpty, "Should not flag chained operations in loop iterator")
+    }
+
+    func testAggregateFindingPointsAtLoopKeywordAndUsesAdvisoryWording() async throws {
+        let sourceCode = """
+        func process(_ values: [[Int]]) {
+            for value in values {
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+            }
+        }
+        """
+
+        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
+        let violations = await ARCChurnRule().analyze(
+            sourceFile,
+            in: AnalysisContext(
+                sourceFiles: [sourceFile],
+                workspace: URL(fileURLWithPath: "/tmp"),
+                configuration: Configuration()
+            )
+        )
+
+        let aggregate = try XCTUnwrap(violations.first { $0.message.contains("signals") })
+        XCTAssertEqual(aggregate.location.line, 2)
+        XCTAssertTrue(aggregate.message.contains("may create ARC traffic"))
+    }
+
+    func testAggregateFindingUsesDeterministicTieOrdering() async throws {
+        let sourceCode = """
+        func process(_ values: [Int]) {
+            var output: [Int] = []
+            for value in values {
+                output.append(value)
+                output.append(value)
+                output.append(value)
+                output.append(value)
+                _ = values.filter { $0 > value }
+                _ = values.filter { $0 > value }
+                _ = values.filter { $0 > value }
+                _ = values.filter { $0 > value }
+                _ = values.map { $0 + value }
+                _ = values.map { $0 + value }
+                _ = values.map { $0 + value }
+                _ = values.map { $0 + value }
+            }
+        }
+        """
+
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/arc-churn-determinism.swift"),
+            source: sourceCode
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: Configuration()
+        )
+
+        let firstViolations = await ARCChurnRule().analyze(sourceFile, in: context)
+        let secondViolations = await ARCChurnRule().analyze(sourceFile, in: context)
+        let first = try XCTUnwrap(firstViolations.first { $0.message.contains("signals") })
+        let second = try XCTUnwrap(secondViolations.first { $0.message.contains("signals") })
+
+        XCTAssertTrue(
+            first.message.contains(
+                "Hot spots: arrayOp.append: 4x, arrayOp.filter: 4x, arrayOp.map: 4x"
+            )
+        )
+        XCTAssertEqual(first.message, second.message)
+        XCTAssertEqual(first.stableId, second.stableId)
     }
 }

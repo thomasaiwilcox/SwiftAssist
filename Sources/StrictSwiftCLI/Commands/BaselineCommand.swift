@@ -5,14 +5,21 @@ import StrictSwiftCore
 /// Manage baseline files for known violations
 struct BaselineCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
+        commandName: "baseline",
         abstract: "Manage baseline files for known violations"
     )
 
     @Argument(help: "The directory or files to analyze")
-    var paths: [String] = ["Sources/"]
+    var paths: [String] = ["Sources/", "Tests/"]
+
+    @OptionGroup
+    var analysisScopeOptions: AnalysisScopeCLIOptions
+
+    @Option(name: .long, help: "Target name associated with --source-role")
+    var targetName: String?
 
     @Option(name: .long, help: "Configuration profile to use")
-    var profile: String = "critical-core"
+    var profile: String?
 
     @Option(name: .long, help: "Output file for baseline")
     var output: String = ".strictswift-baseline.json"
@@ -27,10 +34,26 @@ struct BaselineCommand: AsyncParsableCommand {
     var update: Bool = false
 
     func run() async throws {
+        let resolvedScopeOptions = try analysisScopeOptions.resolve()
         // Load configuration
-        let profileEnum = Profile(rawValue: profile) ?? .criticalCore
+        let profileEnum: Profile
+        if let profile {
+            guard let parsed = Profile(rawValue: profile) else {
+                throw ValidationError("Unknown profile '\(profile)'. Expected a v2 profile.")
+            }
+            profileEnum = parsed
+        } else {
+            profileEnum = .standard
+        }
         let configURL = config.map { URL(fileURLWithPath: $0) }
-        let configuration = Configuration.load(from: configURL, profile: profileEnum)
+        let configuration = try Configuration.load(
+            from: configURL,
+            profile: profileEnum,
+            overrideProfile: profile != nil
+        ).withAnalysisScope(
+            resolvedScopeOptions.scope,
+            testPolicy: resolvedScopeOptions.testPolicy
+        )
 
         // Parse expiry date
         var expiryDate: Date?
@@ -45,7 +68,11 @@ struct BaselineCommand: AsyncParsableCommand {
         }
 
         // Create analyzer
-        let analyzer = Analyzer(configuration: configuration)
+        let analyzer = Analyzer(
+            configuration: configuration,
+            sourceRole: resolvedScopeOptions.sourceRole,
+            targetName: targetName
+        )
 
         // Analyze files
         let violations = try await analyzer.analyze(paths: paths)
@@ -82,7 +109,7 @@ struct BaselineCommand: AsyncParsableCommand {
             let sortedViolations = Array(mergedFingerprintSet).sorted()
 
             baseline = BaselineConfiguration(
-                version: existingBaseline.version,
+                schemaVersion: existingBaseline.schemaVersion,
                 created: existingBaseline.created,
                 expires: expiryDate ?? existingBaseline.expires,
                 violations: sortedViolations
@@ -111,11 +138,17 @@ struct BaselineCommand: AsyncParsableCommand {
         // Show summary
         let violationsByRule = Dictionary(grouping: baseline.violations) { $0.ruleId }
             .mapValues { $0.count }
-            .sorted { $0.value > $1.value }
+            .sorted {
+                if $0.value != $1.value {
+                    return $0.value > $1.value
+                }
+                return $0.key < $1.key
+            }
 
         print("\n📊 Summary:")
         for (ruleId, count) in violationsByRule.prefix(10) {
             print("   \(ruleId): \(count)")
         }
     }
+
 }

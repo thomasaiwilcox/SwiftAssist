@@ -30,10 +30,15 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
         "Result", "Error"
     ]
     
-    public init(fileURL: URL, tree: SourceFileSyntax, moduleName: String = "Unknown") {
+    public init(
+        fileURL: URL,
+        tree: SourceFileSyntax,
+        moduleName: String = "Unknown",
+        converter: SourceLocationConverter? = nil
+    ) {
         self.fileURL = fileURL
         self.moduleName = moduleName
-        self.converter = SourceLocationConverter(fileName: fileURL.path, tree: tree)
+        self.converter = converter ?? SourceLocationConverter(fileName: fileURL.path, tree: tree)
         super.init(viewMode: .sourceAccurate)
     }
     
@@ -93,8 +98,20 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
         position: AbsolutePosition,
         inferredBaseType: String? = nil
     ) {
+        // A property-wrapper projection such as `$draft` is a use of the
+        // declared property `draft`. SwiftSyntax preserves the leading `$` in
+        // DeclReferenceExprSyntax, while SymbolCollector records the source
+        // declaration without it. Canonicalize the lookup name so project-
+        // graph advice does not call actively bound SwiftUI state unused.
+        let lookupName: String
+        if name.hasPrefix("$"), name.count > 1 {
+            lookupName = String(name.dropFirst())
+        } else {
+            lookupName = name
+        }
+
         let reference = SymbolReference(
-            referencedName: name,
+            referencedName: lookupName,
             fullExpression: fullExpression,
             kind: kind,
             location: location(from: position),
@@ -323,6 +340,19 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
                         )
                     } else {
                         resolvedBaseType = baseName
+                        if let firstChar = baseName.first, firstChar.isUppercase {
+                            // A static method call such as `PrivateType.make()`
+                            // is also a reference to `PrivateType` itself.
+                            // Without this edge, dead-code advice can flag a
+                            // private helper type whose static members are in
+                            // active use.
+                            recordReference(
+                                name: baseName,
+                                fullExpression: baseName,
+                                kind: .typeReference,
+                                position: baseRef.position
+                            )
+                        }
                         // Record untracked base variables as being accessed (e.g., swiftSyntaxVisitorMethods.union())
                         if let firstChar = baseName.first, !firstChar.isUppercase {
                             recordReference(

@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(CryptoKit)
-import CryptoKit
-#endif
 
 /// A rule violation found during analysis
 public struct Violation: Codable, Hashable, Sendable {
@@ -23,6 +20,26 @@ public struct Violation: Codable, Hashable, Sendable {
     public let structuredFixes: [StructuredFix]
     /// Context information for the violation
     public let context: [String: String]
+    /// Evidence tier controlling whether this finding may gate CI.
+    public let evidence: EvidenceTier
+    /// Strongest analysis layer used to produce the finding.
+    public let provenance: FindingProvenance
+    /// Whether this finding is eligible to affect process exit status.
+    public let gateable: Bool
+    /// The exact source construct matched by the rule, when available.
+    public let matchedConstruct: String?
+    /// Supporting facts used to justify the result.
+    public let supportingContext: [String: String]
+    /// Typed review evidence for a repeated/similar-code finding.
+    public let duplication: DuplicationDecisionPacket?
+    /// Typed family evidence for physical source recomposition.
+    public let recomposition: RecompositionDecisionPacket?
+    /// Optional content-derived identity used by project-scoped findings.
+    public let stableIdentityKey: String?
+    /// Classified deployment role. Nil decodes legacy cached findings as production.
+    public let sourceRole: SourceRole?
+    /// Authoritative target name when supplied by an integration.
+    public let targetName: String?
 
     public init(
         ruleId: String,
@@ -33,7 +50,17 @@ public struct Violation: Codable, Hashable, Sendable {
         relatedLocations: [Location] = [],
         suggestedFixes: [String] = [],
         structuredFixes: [StructuredFix] = [],
-        context: [String: String] = [:]
+        context: [String: String] = [:],
+        evidence: EvidenceTier = .advisory,
+        provenance: FindingProvenance = .syntax,
+        gateable: Bool? = nil,
+        matchedConstruct: String? = nil,
+        supportingContext: [String: String] = [:],
+        duplication: DuplicationDecisionPacket? = nil,
+        recomposition: RecompositionDecisionPacket? = nil,
+        stableIdentityKey: String? = nil,
+        sourceRole: SourceRole? = nil,
+        targetName: String? = nil
     ) {
         self.ruleId = ruleId
         self.category = category
@@ -44,11 +71,26 @@ public struct Violation: Codable, Hashable, Sendable {
         self.suggestedFixes = suggestedFixes
         self.structuredFixes = structuredFixes
         self.context = context
+        self.evidence = evidence
+        self.provenance = provenance
+        self.gateable = evidence == .deterministic && (gateable ?? true)
+        self.matchedConstruct = matchedConstruct
+        self.supportingContext = supportingContext
+        self.duplication = duplication
+        self.recomposition = recomposition
+        self.stableIdentityKey = stableIdentityKey
+        self.sourceRole = sourceRole
+        self.targetName = targetName
     }
     
-    /// Whether this violation has any auto-fixable structured fixes
+    /// Whether this violation has an edit admitted by the automatic allowlist.
     public var hasAutoFix: Bool {
-        return !structuredFixes.isEmpty
+        structuredFixes.contains(where: AutomaticFixPolicy.canApply)
+    }
+
+    /// Whether this finding contains human/agent-reviewable structured suggestions.
+    public var hasStructuredSuggestions: Bool {
+        !structuredFixes.isEmpty
     }
     
     /// Get the preferred structured fix, if any
@@ -56,32 +98,48 @@ public struct Violation: Codable, Hashable, Sendable {
         return structuredFixes.first(where: { $0.isPreferred }) ?? structuredFixes.first
     }
     
-    /// Get only safe fixes (confidence == .safe)
-    public var safeFixes: [StructuredFix] {
-        return structuredFixes.filter { $0.confidence == .safe }
+    /// Get only edits labelled behavior-equivalent. Automatic application still
+    /// requires membership in `AutomaticFixPolicy.allowlistedRuleIDs`.
+    public var equivalentFixes: [StructuredFix] {
+        structuredFixes.filter { $0.safety == .equivalent }
     }
     
     /// Stable identifier for this violation that persists across runs.
     /// Used for tracking feedback and correlating violations over time.
     /// Format: 16-character hex string derived from hash of key properties.
     public var stableId: String {
-        // Hash: ruleId + normalized file path + line + message
-        // We use the file name (not full path) to be portable across machines
-        let fileName = location.file.lastPathComponent
-        let input = "\(ruleId)|\(fileName)|\(location.line)|\(message)"
-        #if canImport(CryptoKit)
-        let hash = SHA256.hash(data: Data(input.utf8))
-        // Take first 8 bytes (16 hex chars) for a human-friendly ID
-        return hash.prefix(8).map { String(format: "%02x", $0) }.joined()
-        #else
-        // Fallback: Use a simple DJB2-style hash for Linux
-        // This is deterministic and produces consistent results
-        var hashValue: UInt64 = 5381
+        // FNV-1a is deliberately used on every platform so agent/cache IDs do
+        // not change between Apple and Linux toolchains. Preserve the suffix
+        // beginning at a conventional source root so modular projects do not
+        // collapse every `Model.swift` into one identity, while checkouts in
+        // different absolute directories still agree.
+        let input: String
+        let roleSuffix = sourceRole == .test ? "|test" : ""
+        if let stableIdentityKey {
+            input = "\(ruleId)|\(stableIdentityKey)\(roleSuffix)"
+        } else {
+            let fileIdentity = Self.portableFileIdentity(location.file)
+            input = "\(ruleId)|\(fileIdentity)|\(location.line)|\(location.column)|\(message)\(roleSuffix)"
+        }
+        let offsetBasis: UInt64 = 14695981039346656037
+        let prime: UInt64 = 1099511628211
+        var hashValue = offsetBasis
         for byte in input.utf8 {
-            hashValue = ((hashValue << 5) &+ hashValue) &+ UInt64(byte)
+            hashValue ^= UInt64(byte)
+            hashValue = hashValue &* prime
         }
         return String(format: "%016llx", hashValue)
-        #endif
+    }
+
+    private static func portableFileIdentity(_ file: URL) -> String {
+        let conventionalRoots: Set<String> = [
+            "Sources", "Tests", "Plugins", "AppleTargets"
+        ]
+        let components = file.standardizedFileURL.pathComponents
+        if let rootIndex = components.lastIndex(where: conventionalRoots.contains) {
+            return components[rootIndex...].joined(separator: "/")
+        }
+        return file.lastPathComponent
     }
 }
 
@@ -97,6 +155,8 @@ public struct ViolationBuilder {
     private var suggestedFixes: [String] = []
     private var structuredFixes: [StructuredFix] = []
     private var context: [String: String] = [:]
+    private var matchedConstruct: String?
+    private var supportingContext: [String: String] = [:]
 
     public init(ruleId: String, category: RuleCategory, location: Location) {
         self.ruleId = ruleId
@@ -152,6 +212,18 @@ public struct ViolationBuilder {
         return builder
     }
 
+    public func matchedConstruct(_ construct: String) -> ViolationBuilder {
+        var builder = self
+        builder.matchedConstruct = construct
+        return builder
+    }
+
+    public func addSupportingContext(key: String, value: String) -> ViolationBuilder {
+        var builder = self
+        builder.supportingContext[key] = value
+        return builder
+    }
+
     public func build() -> Violation {
         Violation(
             ruleId: ruleId,
@@ -162,7 +234,9 @@ public struct ViolationBuilder {
             relatedLocations: relatedLocations,
             suggestedFixes: suggestedFixes,
             structuredFixes: structuredFixes,
-            context: context
+            context: context,
+            matchedConstruct: matchedConstruct,
+            supportingContext: supportingContext
         )
     }
 }

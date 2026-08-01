@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Tracks custom annotations and their scopes throughout the codebase
 public final class AnnotationScopeTracker: Sendable {
@@ -74,11 +73,8 @@ public final class AnnotationScopeTracker: Sendable {
     
     /// Create a tracker by analyzing a source file
     public static func analyze(_ sourceFile: SourceFile) -> AnnotationScopeTracker {
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = AnnotationAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return AnnotationScopeTracker(scopes: analyzer.scopes)
     }

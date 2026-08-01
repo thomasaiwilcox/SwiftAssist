@@ -2,13 +2,13 @@ import XCTest
 @testable import StrictSwiftCore
 
 final class TestingRulesTests: XCTestCase {
-    
+
     // MARK: - AssertionCoverageRule Tests
-    
+
     func testAssertionCoverageRuleDetectsTestWithoutAssertions() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testSomething() {
                 let result = calculate()
@@ -16,16 +16,16 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
         XCTAssertEqual(violations.count, 1)
-        XCTAssertEqual(violations.first?.ruleId, "assertion_coverage")
+        XCTAssertEqual(violations.first?.ruleId, "assertion-coverage")
     }
-    
+
     func testAssertionCoverageRuleAllowsTestWithXCTAssert() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testSomething() {
                 let result = calculate()
@@ -33,79 +33,79 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
         XCTAssertEqual(violations.count, 0)
     }
-    
+
     func testAssertionCoverageRuleAllowsSwiftTestingExpect() async throws {
         let code = """
         import Testing
-        
+
         @Test func testSomething() {
             let result = calculate()
             #expect(result == 42)
         }
         """
-        
+
         let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
         XCTAssertEqual(violations.count, 0)
     }
-    
+
     func testAssertionCoverageRuleAllowsSwiftTestingRequire() async throws {
         let code = """
         import Testing
-        
+
         @Test func testSomethingRequired() throws {
             let result = try #require(optionalValue)
             process(result)
         }
         """
-        
+
         let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
         XCTAssertEqual(violations.count, 0)
     }
-    
+
     func testAssertionCoverageRuleIgnoresNonTestFunctions() async throws {
         let code = """
         class Helper {
             func calculate() -> Int {
                 return 42
             }
-            
+
             func processData() {
                 let data = getData()
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
         XCTAssertEqual(violations.count, 0)
     }
-    
+
     // MARK: - AsyncTestTimeoutRule Tests
-    
+
     func testAsyncTestTimeoutRuleDetectsSleep() async throws {
         let code = """
         import XCTest
-        
-        final class MyTests: XCTestCase {
-            func testWithSleep() {
-                sleep(10)
+
+            final class MyTests: XCTestCase {
+                func testWithSleep() {
+                Thread.sleep(forTimeInterval: 10)
                 XCTAssertTrue(true)
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(AsyncTestTimeoutRule(), code: code)
-        // Rule detects sleep() calls - may find sleep in test context
+        // v2 only gates explicitly qualified, literal standard API calls.
         XCTAssertGreaterThanOrEqual(violations.count, 1)
     }
-    
+
     func testAsyncTestTimeoutRuleDetectsTaskSleep() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testWithTaskSleep() async throws {
                 try await Task.sleep(nanoseconds: 10_000_000_000)
@@ -113,15 +113,15 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(AsyncTestTimeoutRule(), code: code)
         XCTAssertEqual(violations.count, 1)
     }
-    
+
     func testAsyncTestTimeoutRuleAllowsShortSleep() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testWithShortSleep() {
                 sleep(1)
@@ -129,12 +129,11 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(AsyncTestTimeoutRule(), code: code)
-        // Short sleep might be allowed depending on configuration
-        // The rule has a default threshold
+        XCTAssertEqual(violations.count, 0)
     }
-    
+
     func testAsyncTestTimeoutRuleIgnoresNonTestMethods() async throws {
         let code = """
         class Helper {
@@ -143,36 +142,35 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(AsyncTestTimeoutRule(), code: code)
-        // Rule only applies to test files, so this non-XCTest file should have no violations
-        // However, the rule may still detect sleep() calls - adjust expectation based on actual rule behavior
+        XCTAssertEqual(violations.count, 0)
     }
-    
+
     // MARK: - TestIsolationRule Tests
-    
+
     func testTestIsolationRuleDetectsStaticVar() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             static var sharedState: Int = 0
-            
+
             func testModifiesState() {
                 MyTests.sharedState = 42
                 XCTAssertEqual(MyTests.sharedState, 42)
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
         XCTAssertGreaterThanOrEqual(violations.count, 1)
     }
-    
+
     func testTestIsolationRuleDetectsSingleton() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testUsesSingleton() {
                 NetworkManager.shared.fetchData()
@@ -180,17 +178,17 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
         // Rule may or may not detect this pattern depending on implementation
         // Verify the rule runs without crashing
         XCTAssertNotNil(violations)
     }
-    
+
     func testTestIsolationRuleDetectsFileSystemAccess() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testWritesToFile() {
                 FileManager.default.createFile(atPath: "/tmp/test", contents: nil)
@@ -198,16 +196,16 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
         // Rule may detect FileManager.default as a singleton pattern
         XCTAssertNotNil(violations)
     }
-    
+
     func testTestIsolationRuleAllowsIsolatedTests() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testPureCalculation() {
                 let result = 2 + 2
@@ -215,17 +213,17 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
         XCTAssertEqual(violations.count, 0)
     }
-    
+
     // MARK: - FlakyTestPatternRule Tests
-    
+
     func testFlakyTestPatternRuleDetectsDateNow() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testUsesCurrentDate() {
                 let now = Date()
@@ -233,16 +231,16 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
         // Rule should detect Date() without fixed reference
         XCTAssertNotNil(violations)
     }
-    
-    func testFlakyTestPatternRuleDetectsRandom() async throws {
+
+    func testFlakyTestPatternRuleDoesNotDuplicateRandomAdvice() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testUsesRandom() {
                 let value = Int.random(in: 1...100)
@@ -250,16 +248,15 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
-        XCTAssertEqual(violations.count, 1)
-        XCTAssertTrue(violations.first?.message.contains("random") ?? false)
+        XCTAssertEqual(violations.count, 0, "deterministic-code owns unseeded random advice")
     }
-    
+
     func testFlakyTestPatternRuleDetectsAsyncAfter() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testWithAsyncAfter() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { }
@@ -267,16 +264,16 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
         // Rule may or may not detect asyncAfter depending on implementation
         XCTAssertNotNil(violations)
     }
-    
+
     func testFlakyTestPatternRuleAllowsDeterministicTests() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testDeterministic() {
                 let input = "test"
@@ -285,15 +282,15 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
         XCTAssertEqual(violations.count, 0)
     }
-    
+
     func testFlakyTestPatternRuleAllowsSeededRandom() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testWithSeededRandom() {
                 var generator = SomeSeedableGenerator(seed: 42)
@@ -302,17 +299,17 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
         // The rule may still detect Int.random even with using: parameter
         // This is expected behavior - the rule is cautious about random usage
         XCTAssertNotNil(violations)
     }
-    
-    func testFlakyTestPatternRuleDetectsUUIDWithoutSeed() async throws {
+
+    func testFlakyTestPatternRuleDoesNotDuplicateUUIDAdvice() async throws {
         let code = """
         import XCTest
-        
+
         final class MyTests: XCTestCase {
             func testUsesUUID() {
                 let id = UUID()
@@ -320,19 +317,55 @@ final class TestingRulesTests: XCTestCase {
             }
         }
         """
-        
+
         let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
-        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.count, 0, "deterministic-code owns UUID advice")
     }
-    
+
+    func testFlakyTestPatternRuleDetectsExplicitURLSessionCall() async throws {
+        let code = """
+        import Foundation
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testLiveRequest() async throws {
+                _ = try await URLSession.shared.data(from: URL(string: "https://example.com")!)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations[0].message.contains("network"))
+    }
+
+    func testFlakyTestPatternRuleDoesNotTreatUserDefinedRequestBuilderAsNetworkIO() async throws {
+        let code = """
+        import Foundation
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testRequestValue() {
+                let url = URL(string: "https://example.com")!
+                _ = ShareExtensionInputExtractor.request(text: url.absoluteString)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
+
+        XCTAssertEqual(violations.count, 0)
+    }
+
     // MARK: - Helper Methods
-    
+
     private func analyzeWithRule(_ rule: Rule, code: String) async throws -> [Violation] {
         let tempDir = FileManager.default.temporaryDirectory
         let fileURL = tempDir.appendingPathComponent("TestTestingRules.swift")
         try code.write(to: fileURL, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: fileURL) }
-        
+
         let sourceFile = try SourceFile(url: fileURL)
         let config = Configuration()
         let context = AnalysisContext(
@@ -340,7 +373,7 @@ final class TestingRulesTests: XCTestCase {
             projectRoot: tempDir
         )
         context.addSourceFile(sourceFile)
-        
+
         return await rule.analyze(sourceFile, in: context)
     }
 }

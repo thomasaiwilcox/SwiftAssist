@@ -21,7 +21,7 @@ final class DeterministicCodeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         return await rule.analyze(sourceFile, in: context)
@@ -132,6 +132,31 @@ final class DeterministicCodeRuleTests: XCTestCase {
     }
     
     // MARK: - False Positive Prevention Tests
+
+    func testTestFileDetectionDoesNotUseArbitrarySubstrings() {
+        let inspector = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Sources/ProjectInspector.swift"),
+            source: ""
+        )
+        let stateStore = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Sources/FileStateStore.swift"),
+            source: ""
+        )
+        let actualTest = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Tests/FeatureTests.swift"),
+            source: "",
+            classification: SourceClassification(
+                role: .test,
+                source: .conventionalRoot
+            )
+        )
+
+        XCTAssertFalse(inspector.isTestSource)
+        XCTAssertFalse(stateStore.isTestSource)
+        XCTAssertTrue(actualTest.isTestSource)
+        XCTAssertFalse(rule.shouldAnalyze(inspector))
+        XCTAssertTrue(rule.shouldAnalyze(actualTest))
+    }
     
     func testDoesNotFlagCustomDateType() async throws {
         let source = """

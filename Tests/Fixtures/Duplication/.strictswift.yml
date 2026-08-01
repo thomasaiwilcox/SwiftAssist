@@ -1,0 +1,27 @@
+schema: 2
+semanticMode: off
+rules:
+  memory: {enabled: false}
+  concurrency: {enabled: false}
+  architecture: {enabled: false}
+  safety: {enabled: false}
+  performance: {enabled: false}
+  complexity: {enabled: false}
+  monolith: {enabled: false}
+  dependency: {enabled: false}
+  security: {enabled: false}
+  testing: {enabled: false}
+  duplication: {enabled: true}
+advanced:
+  ruleSettings:
+    code-duplication:
+      enabled: true
+      parameters:
+        minimumTokens: 12
+        minimumStatements: 3
+        minimumStructuralSimilarity: 0.70
+        minimumBehavioralSimilarity: 0.70
+        compareAcrossModules: false
+        analyzeTests: true
+        excludeGenerated: true
+        maxCandidatesPerRegion: 32

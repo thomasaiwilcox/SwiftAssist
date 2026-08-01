@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects errors that are caught but not properly handled
 ///
@@ -23,15 +22,12 @@ public final class ConcealedErrorRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = ConcealedErrorAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -63,7 +59,7 @@ private class ConcealedErrorAnalyzer: SyntaxAnyVisitor {
                 category: .safety,
                 location: location
             )
-            .message("Error is caught but not properly handled; empty or logging-only catch blocks conceal failures")
+            .message("Catch performs only minimal state handling and may conceal the original failure")
             .suggestFix("Propagate the error with 'throw', return a Result type, or implement proper recovery logic")
             .severity(severity)
             .build()
@@ -78,9 +74,11 @@ private class ConcealedErrorAnalyzer: SyntaxAnyVisitor {
         let body = node.body
         let statements = body.statements
         
-        // Empty catch block
+        // Exact empty and logging-only catches belong to swallowed-error. Keep
+        // this rule disjoint so a source construct cannot receive two
+        // diagnostics for the same evidence.
         if statements.isEmpty {
-            return true
+            return false
         }
         
         // Check for error propagation (throw or return) - these are valid patterns
@@ -99,8 +97,7 @@ private class ConcealedErrorAnalyzer: SyntaxAnyVisitor {
         }
         
         if !hasRealWork {
-            // Only logging, no real handling
-            return true
+            return false
         }
         
         // If there's real work but no error propagation, check if it's proper recovery
@@ -152,6 +149,26 @@ private class ConcealedErrorAnalyzer: SyntaxAnyVisitor {
                text.contains("switch ") ||
                text.contains("?.") || // optional chaining recovery
                text.contains("??") || // nil coalescing recovery
+               containsFunctionCall(statement) ||
                (text.filter { $0 == ";" }.count > 1) // multiple statements
+    }
+
+    private func containsFunctionCall(_ statement: CodeBlockItemSyntax) -> Bool {
+        let finder = FunctionCallFinder()
+        finder.walk(statement)
+        return finder.found
+    }
+
+    private final class FunctionCallFinder: SyntaxAnyVisitor {
+        var found = false
+
+        init() {
+            super.init(viewMode: .sourceAccurate)
+        }
+
+        override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+            found = true
+            return .skipChildren
+        }
     }
 }

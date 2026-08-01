@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects force casts (as!) which can crash at runtime
 ///
@@ -21,33 +20,15 @@ public final class ForceCastRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        // Get autofix confidence from configuration (default: safe)
-        let autofixConfidence = ruleConfig.parameter("autofixConfidence", defaultValue: "safe")
-        let confidence: FixConfidence = autofixConfidence == "suggested" ? .suggested : .safe
-        
-        // Skip test files
-        let path = sourceFile.url.path
-        if path.contains("/Tests/") || path.contains("/Test/") {
-            return []
-        }
-        
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
-        let analyzer = ForceCastAnalyzer(sourceFile: sourceFile, confidence: confidence)
-        analyzer.walk(tree)
+        let analyzer = ForceCastAnalyzer(sourceFile: sourceFile, confidence: .reviewRequired)
+        analyzer.walk(sourceFile.tree)
         
         var violations: [Violation] = []
         for (cast, fix) in analyzer.forceCasts {
-            // Check for justifying comment
-            if hasJustifyingComment(cast) {
-                continue
-            }
-            
             let location = sourceFile.location(of: cast)
             
             var builder = ViolationBuilder(
@@ -58,6 +39,7 @@ public final class ForceCastRule: Rule, @unchecked Sendable {
             .message("Force cast (as!) can crash at runtime")
             .suggestFix("Use conditional cast with `if let result = value as? Type` or `guard let result = value as? Type else { return }`")
             .severity(ruleConfig.severity)
+            .matchedConstruct(Syntax(cast).trimmedDescription)
             
             if let structuredFix = fix {
                 builder = builder.addStructuredFix(structuredFix)
@@ -69,31 +51,6 @@ public final class ForceCastRule: Rule, @unchecked Sendable {
         return violations
     }
     
-    /// Check if the cast has a justifying comment nearby
-    private func hasJustifyingComment(_ node: SyntaxProtocol) -> Bool {
-        var triviaText = node.leadingTrivia.description.lowercased()
-        
-        // Check parent nodes for comments (up to 5 levels to reach statement level)
-        var currentNode = node
-        for _ in 0..<5 {
-            guard let parent = currentNode.parent else { break }
-            triviaText += parent.leadingTrivia.description.lowercased()
-            currentNode = parent
-        }
-        
-        // Keywords that justify force casts
-        let keywords = [
-            "safe here",
-            "guaranteed",
-            "justified",
-            "known type",
-            "design invariant",
-            "force cast ok"
-        ]
-        
-        return keywords.contains { triviaText.contains($0) }
-    }
-    
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
         return sourceFile.url.pathExtension == "swift"
     }
@@ -102,10 +59,10 @@ public final class ForceCastRule: Rule, @unchecked Sendable {
 /// Analyzes force cast usage
 private class ForceCastAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
-    private let confidence: FixConfidence
+    private let confidence: FixSafety
     var forceCasts: [(SyntaxProtocol, StructuredFix?)] = []
     
-    init(sourceFile: SourceFile, confidence: FixConfidence) {
+    init(sourceFile: SourceFile, confidence: FixSafety) {
         self.sourceFile = sourceFile
         self.confidence = confidence
         super.init(viewMode: .sourceAccurate)
@@ -131,7 +88,7 @@ private class ForceCastAnalyzer: SyntaxAnyVisitor {
                 kind: .replace,
                 edits: [TextEdit(range: range, newText: "\(expression) as? \(type) ?? <#default#>")],
                 isPreferred: true,
-                confidence: confidence,
+                safety: confidence,
                 description: "Replace force cast with conditional cast using nil-coalescing operator",
                 ruleId: "force-cast"
             )
@@ -141,13 +98,13 @@ private class ForceCastAnalyzer: SyntaxAnyVisitor {
         return .visitChildren
     }
     
-    override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check for as! in sequence expressions where AsExprSyntax wasn't caught
-        let exprText = node.description
-        if exprText.contains("as!") && !forceCasts.contains(where: { $0.0.position == node.position }) {
-            // Can't create detailed fix for sequence expressions, so no autofix
-            forceCasts.append((node, nil))
+    override func visit(_ node: UnresolvedAsExprSyntax) -> SyntaxVisitorContinueKind {
+        guard node.questionOrExclamationMark?.tokenKind == .exclamationMark else {
+            return .visitChildren
         }
+        // The parser represents `as!` as this operator node before operator
+        // folding. Record the exact operator and do not fall back to text search.
+        forceCasts.append((node, nil))
         return .visitChildren
     }
 }

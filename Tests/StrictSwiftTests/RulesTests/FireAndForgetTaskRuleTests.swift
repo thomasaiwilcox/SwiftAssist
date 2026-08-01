@@ -26,7 +26,7 @@ final class FireAndForgetTaskRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = FireAndForgetTaskRule()
@@ -60,13 +60,40 @@ final class FireAndForgetTaskRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = FireAndForgetTaskRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 0, "Should not flag assigned Tasks")
+    }
+
+    func testSkipsAssignedTaskWithLongPropertyName() async throws {
+        let source = """
+        class ExportController {
+            var encryptedExportTask: Task<Void, Never>?
+
+            func start() {
+                encryptedExportTask = Task {
+                    await performWork()
+                }
+            }
+
+            func performWork() async {}
+        }
+        """
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("Assignment.swift")
+        try source.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let sourceFile = try SourceFile(url: fileURL)
+        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: tempDir)
+        let violations = await FireAndForgetTaskRule().analyze(sourceFile, in: context)
+
+        XCTAssertTrue(violations.isEmpty)
     }
     
     /// Test that the rule skips awaited Tasks
@@ -91,7 +118,7 @@ final class FireAndForgetTaskRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = FireAndForgetTaskRule()
@@ -125,7 +152,7 @@ final class FireAndForgetTaskRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = FireAndForgetTaskRule()
@@ -157,7 +184,7 @@ final class FireAndForgetTaskRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = try Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = FireAndForgetTaskRule()

@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
-/// Rule that suggests copy-on-write optimization for value types with mutating methods
+/// Rule that identifies mutation of value types containing several COW buffers.
 public final class CopyOnWriteRule: Rule, @unchecked Sendable {
     public var id: String { "copy-on-write" }
     public var name: String { "Copy-on-Write Optimization" }
-    public var description: String { "Suggests copy-on-write optimization for value types with mutating methods to avoid unnecessary copies" }
+    public var description: String { "Identifies value types whose mutations may detach several copy-on-write buffers" }
     public var category: RuleCategory { .performance }
     public var defaultSeverity: DiagnosticSeverity { .info }
     public var enabledByDefault: Bool { true }
@@ -14,15 +13,14 @@ public final class CopyOnWriteRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
         let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
         
         let analyzer = CopyOnWriteAnalyzer(sourceFile: sourceFile, source: source)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -59,12 +57,12 @@ private class CopyOnWriteAnalyzer: SyntaxAnyVisitor {
                 category: .performance,
                 location: location
             )
-            .message("Consider implementing copy-on-write for value type '\(structName)' with mutating methods to optimize performance")
+            .message("Value type '\(structName)' mutates \(analysis.cowBackedPropertyCount) copy-on-write collections; profile for buffer detachment after copies")
             .severity(.info)
             .addContext(key: "struct_name", value: structName)
             .addContext(key: "property_count", value: String(analysis.propertyCount))
             .addContext(key: "mutating_method_count", value: String(analysis.mutatingMethodCount))
-            .addContext(key: "has_reference_types", value: String(analysis.hasReferenceTypes))
+            .addContext(key: "cow_backed_property_count", value: String(analysis.cowBackedPropertyCount))
             .build()
             
             violations.append(violation)
@@ -78,13 +76,13 @@ private class CopyOnWriteAnalyzer: SyntaxAnyVisitor {
     private struct StructAnalysis {
         let propertyCount: Int
         let mutatingMethodCount: Int
-        let hasReferenceTypes: Bool
+        let cowBackedPropertyCount: Int
         let hasExistingCOW: Bool
         
         var shouldSuggestCOW: Bool {
-            return propertyCount >= 2 &&
+            return propertyCount >= 3 &&
                    mutatingMethodCount > 0 &&
-                   hasReferenceTypes &&
+                   cowBackedPropertyCount >= 2 &&
                    !hasExistingCOW
         }
     }
@@ -92,7 +90,7 @@ private class CopyOnWriteAnalyzer: SyntaxAnyVisitor {
     private func analyzeStruct(_ node: StructDeclSyntax) -> StructAnalysis {
         var propertyCount = 0
         var mutatingMethodCount = 0
-        var hasReferenceTypes = false
+        var cowBackedPropertyCount = 0
         
         // Check if struct already implements COW
         let hasExistingCOW = source.contains("isKnownUniquelyReferenced")
@@ -104,10 +102,12 @@ private class CopyOnWriteAnalyzer: SyntaxAnyVisitor {
                !varDecl.modifiers.contains(where: { $0.name.tokenKind == .keyword(.static) }) {
                 propertyCount += 1
                 
-                // Check if property is a reference type
+                // Standard-library collections already implement COW. Several
+                // such buffers in one mutating aggregate can detach together
+                // after a copy; one buffer alone is not useful advice.
                 if let type = varDecl.bindings.first?.typeAnnotation?.type {
-                    if isReferenceType(type) {
-                        hasReferenceTypes = true
+                    if isCopyOnWriteCollection(type) {
+                        cowBackedPropertyCount += 1
                     }
                 }
             }
@@ -123,29 +123,18 @@ private class CopyOnWriteAnalyzer: SyntaxAnyVisitor {
         return StructAnalysis(
             propertyCount: propertyCount,
             mutatingMethodCount: mutatingMethodCount,
-            hasReferenceTypes: hasReferenceTypes,
+            cowBackedPropertyCount: cowBackedPropertyCount,
             hasExistingCOW: hasExistingCOW
         )
     }
     
-    private func isReferenceType(_ type: TypeSyntax) -> Bool {
+    private func isCopyOnWriteCollection(_ type: TypeSyntax) -> Bool {
         let typeString = type.description.trimmingCharacters(in: .whitespacesAndNewlines)
         
-        // Check for common reference types
         return typeString.starts(with: "Array") ||
                typeString.starts(with: "[") ||
                typeString.starts(with: "Dictionary") ||
                typeString.starts(with: "Set") ||
-               typeString.hasSuffix("Storage") || // Common COW storage pattern
-               typeString.contains("class") ||
-               (typeString.first?.isUppercase == true && !isKnownValueType(typeString))
-    }
-    
-    private func isKnownValueType(_ type: String) -> Bool {
-        let valueTypes = ["Int", "Double", "Float", "Bool", "String", "Character", 
-                         "UInt", "Int8", "Int16", "Int32", "Int64",
-                         "UInt8", "UInt16", "UInt32", "UInt64",
-                         "CGFloat", "CGPoint", "CGSize", "CGRect"]
-        return valueTypes.contains(type)
+               typeString == "String"
     }
 }

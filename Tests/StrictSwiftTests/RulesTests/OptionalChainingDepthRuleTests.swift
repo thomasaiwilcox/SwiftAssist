@@ -23,7 +23,7 @@ final class OptionalChainingDepthRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = OptionalChainingDepthRule()
@@ -52,7 +52,7 @@ final class OptionalChainingDepthRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = OptionalChainingDepthRule()
@@ -61,8 +61,8 @@ final class OptionalChainingDepthRuleTests: XCTestCase {
         XCTAssertEqual(violations.count, 0, "Should not flag short chains (2 levels)")
     }
     
-    /// Test that the rule detects chains at threshold boundary
-    func testDetectsChainsAtThreshold() async throws {
+    /// A configured maximum is inclusive.
+    func testAllowsChainsAtThreshold() async throws {
         let source = """
         class MyClass {
             func process() {
@@ -80,14 +80,13 @@ final class OptionalChainingDepthRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = OptionalChainingDepthRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
-        // Default threshold is 4, so 4 levels should be flagged
-        XCTAssertGreaterThan(violations.count, 0, "Should detect chains at threshold (4 levels)")
+        XCTAssertEqual(violations.count, 0, "Four levels are allowed by a maximum of four")
     }
     
     /// Test that the rule allows non-optional chains
@@ -109,12 +108,31 @@ final class OptionalChainingDepthRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = OptionalChainingDepthRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 0, "Should not flag non-optional property chains")
+    }
+
+    func testDoesNotCountQuestionDotTextOrIndependentArgumentChain() async throws {
+        let source = #"""
+        func render() {
+            let value = root?.a?.b?.c?.render("?.", fallback?.a?.b?.c)
+            print(value as Any)
+        }
+        """#
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sourceFile = SourceFile(url: tempDir.appendingPathComponent("Source.swift"), source: source)
+        let context = AnalysisContext(configuration: Configuration.loadCritical(), projectRoot: tempDir)
+        let violations = await OptionalChainingDepthRule().analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.count, 0)
     }
 }

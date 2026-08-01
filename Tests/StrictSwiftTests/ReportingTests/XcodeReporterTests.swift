@@ -29,7 +29,7 @@ final class XcodeReporterTests: XCTestCase {
     
     func testXcodeReporterOutputsCorrectFormat() throws {
         let violation = createTestViolation(
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             line: 42,
             column: 10,
             severity: .warning,
@@ -41,7 +41,7 @@ final class XcodeReporterTests: XCTestCase {
         
         XCTAssertEqual(
             output,
-            "/test/file.swift:42:10: warning: Force unwrap detected [force_unwrap]"
+            "/test/file.swift:42:10: warning: Force unwrap detected [force-unwrap; advisory]"
         )
     }
     
@@ -60,14 +60,29 @@ final class XcodeReporterTests: XCTestCase {
         XCTAssertTrue(lines[1].contains("20:15"))
     }
     
-    func testXcodeReporterMapsSeverityToError() throws {
+    func testXcodeReporterDowngradesAdvisoryErrorToWarning() throws {
         let violation = createTestViolation(severity: .error, message: "Error message")
         let reporter = XcodeReporter()
         
         let output = try reporter.generateReport([violation])
         
+        XCTAssertFalse(output.contains(": error:"))
+        XCTAssertTrue(output.contains(": warning:"))
+    }
+
+    func testXcodeReporterPreservesGateableError() throws {
+        let violation = Violation(
+            ruleId: "force-unwrap",
+            category: .safety,
+            severity: .error,
+            message: "Gateable error",
+            location: Location(file: URL(fileURLWithPath: "/test/file.swift"), line: 1, column: 1),
+            evidence: .deterministic,
+            provenance: .syntax
+        )
+
+        let output = try XcodeReporter().generateReport([violation])
         XCTAssertTrue(output.contains(": error:"))
-        XCTAssertFalse(output.contains(": warning:"))
     }
     
     func testXcodeReporterMapsSeverityToWarning() throws {
@@ -97,7 +112,7 @@ final class XcodeReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([violation])
         
-        XCTAssertTrue(output.hasSuffix("[my_custom_rule]"))
+        XCTAssertTrue(output.hasSuffix("[my_custom_rule; advisory]"))
     }
     
     func testXcodeReporterEmptyViolations() throws {

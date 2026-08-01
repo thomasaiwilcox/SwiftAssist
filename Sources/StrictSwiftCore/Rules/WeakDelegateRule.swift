@@ -1,11 +1,10 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects delegate properties that are not marked as weak
 /// Non-weak delegates in classes can create retain cycles
 public final class WeakDelegateRule: Rule, @unchecked Sendable {
-    public var id: String { "weak_delegate" }
+    public var id: String { "weak-delegate" }
     public var name: String { "Weak Delegate" }
     public var description: String { "Detects delegate properties that should be weak to avoid retain cycles" }
     public var category: RuleCategory { .memory }
@@ -15,15 +14,12 @@ public final class WeakDelegateRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = WeakDelegateAnalyzer(sourceFile: sourceFile)
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
     }
@@ -171,7 +167,7 @@ private class WeakDelegateAnalyzer: SyntaxAnyVisitor {
         var fixBuilder = StructuredFixBuilder(
             title: "Make delegate weak",
             kind: .addAnnotation,
-            ruleId: "weak_delegate"
+            ruleId: "weak-delegate"
         )
         
         // Find the keyword location
@@ -206,11 +202,11 @@ private class WeakDelegateAnalyzer: SyntaxAnyVisitor {
             fixBuilder.setDescription("Add 'weak' modifier to prevent retain cycles")
         }
         
-        fixBuilder.setConfidence(.suggested)
+        fixBuilder.setSafety(.reviewRequired)
         fixBuilder.markPreferred()
         
         let violation = ViolationBuilder(
-            ruleId: "weak_delegate",
+            ruleId: "weak-delegate",
             category: .memory,
             location: location
         )

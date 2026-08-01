@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Detects potential SQL injection vulnerabilities from string interpolation
 public final class SQLInjectionPatternRule: Rule {
-    public var id: String { "sql_injection_pattern" }
+    public var id: String { "sql-injection-pattern" }
     public var name: String { "SQL Injection Pattern" }
     public var description: String { "Detects string interpolation in SQL queries. Requires SQL structure (keyword + clause like SELECT...FROM, UPDATE...SET) to avoid false positives on Swift keywords" }
     public var category: RuleCategory { .security }
@@ -33,29 +33,13 @@ private final class SQLInjectionVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
     var violations: [Violation] = []
     
-    /// SQL keywords that indicate a query
-    private static let sqlKeywords: [String] = [
-        "SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "CREATE", "ALTER",
-        "TRUNCATE", "MERGE", "REPLACE", "EXEC", "EXECUTE", "UNION"
-    ]
-    
-    /// SQL clause keywords that often have user input
-    private static let sqlClauseKeywords: [String] = [
-        "WHERE", "AND", "OR", "SET", "VALUES", "INTO", "FROM", "JOIN",
-        "ORDER BY", "GROUP BY", "HAVING", "LIMIT", "OFFSET"
-    ]
-    
-    /// Pre-compiled regex patterns for SQL keywords - compiled once on init
-    private static let sqlKeywordRegexes: [NSRegularExpression] = buildRegexes(for: sqlKeywords)
-    private static let sqlClauseRegexes: [NSRegularExpression] = buildRegexes(for: sqlClauseKeywords)
-    
-    private static func buildRegexes(for keywords: [String]) -> [NSRegularExpression] {
-        keywords.compactMap { keyword in
-            let escapedKeyword = NSRegularExpression.escapedPattern(for: keyword)
-            let pattern = "(?:^|[\\s\"'(,])(\(escapedKeyword))(?:[\\s\"'),;]|$)"
-            return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-        }
-    }
+    /// Statement-shaped SQL, anchored at the start of the literal. Requiring
+    /// command-specific structure prevents prose such as "Drop projects here"
+    /// or "Create task from capture" from becoming security findings.
+    private static let sqlStatementRegex = try? NSRegularExpression(
+        pattern: #"^\s*(?:SELECT\b[\s\S]*\bFROM\b|INSERT\b[\s\S]*\b(?:INTO|VALUES)\b|UPDATE\b[\s\S]*\bSET\b|DELETE\b[\s\S]*\bFROM\b|(?:CREATE|DROP|ALTER|TRUNCATE)\b\s+(?:TABLE|INDEX|VIEW|DATABASE)\b|(?:MERGE|REPLACE)\b[\s\S]*\bINTO\b|EXEC(?:UTE)?\b)"#,
+        options: [.caseInsensitive]
+    )
 
     init(sourceFile: SourceFile) {
         self.sourceFile = sourceFile
@@ -74,7 +58,7 @@ private final class SQLInjectionVisitor: SyntaxVisitor {
             
             violations.append(
                 ViolationBuilder(
-                    ruleId: "sql_injection_pattern",
+                    ruleId: "sql-injection-pattern",
                     category: .security,
                     location: location
                 )
@@ -97,19 +81,19 @@ private final class SQLInjectionVisitor: SyntaxVisitor {
             "raw", "execute", "performquery", "runsql", "sql"
         ]
         
-        guard queryFunctions.contains(where: { functionName.contains($0) }) else {
+        guard queryFunctions.contains(functionName) else {
             return .visitChildren
         }
         
         // Check arguments for interpolated SQL
         for argument in node.arguments {
             if let stringLiteral = argument.expression.as(StringLiteralExprSyntax.self) {
-                if hasInterpolation(stringLiteral) {
+                if hasInterpolation(stringLiteral) && containsSQLKeywords(stringLiteral) {
                     let location = sourceFile.location(of: node)
                     
                     violations.append(
                         ViolationBuilder(
-                            ruleId: "sql_injection_pattern",
+                            ruleId: "sql-injection-pattern",
                             category: .security,
                             location: location
                         )
@@ -142,12 +126,12 @@ private final class SQLInjectionVisitor: SyntaxVisitor {
         // Check if assigned an interpolated string
         if let initializer = node.initializer,
            let stringLiteral = initializer.value.as(StringLiteralExprSyntax.self) {
-            if hasInterpolation(stringLiteral) {
+            if hasInterpolation(stringLiteral) && containsSQLKeywords(stringLiteral) {
                 let location = sourceFile.location(of: node)
                 
                 violations.append(
                     ViolationBuilder(
-                        ruleId: "sql_injection_pattern",
+                        ruleId: "sql-injection-pattern",
                         category: .security,
                         location: location
                     )
@@ -172,33 +156,12 @@ private final class SQLInjectionVisitor: SyntaxVisitor {
         return ""
     }
     
-    /// Checks if a string looks like SQL by requiring BOTH a main keyword AND a clause keyword
-    /// at word boundaries. This prevents false positives on Swift keywords like `.union()` or `update`.
+    /// Checks whether a literal begins with a recognizable SQL statement shape.
     private func containsSQLKeywords(_ stringLiteral: StringLiteralExprSyntax) -> Bool {
         let content = extractStringContent(from: stringLiteral)
-        
-        // Check for main SQL keyword at word boundary (use pre-compiled regexes)
-        guard matchesAnyRegex(content, regexes: Self.sqlKeywordRegexes) else {
-            return false
-        }
-        
-        // Also require a clause keyword to confirm SQL structure
-        // This prevents false positives on strings that happen to contain "UPDATE" or "UNION"
-        return matchesAnyRegex(content, regexes: Self.sqlClauseRegexes)
-    }
-    
-    /// Checks if content matches any of the pre-compiled regexes
-    private func matchesAnyRegex(_ content: String, regexes: [NSRegularExpression]) -> Bool {
-        let uppercased = content.uppercased()
-        let range = NSRange(uppercased.startIndex..., in: uppercased)
-        
-        for regex in regexes {
-            if regex.firstMatch(in: uppercased, options: [], range: range) != nil {
-                return true
-            }
-        }
-        
-        return false
+        guard let regex = Self.sqlStatementRegex else { return false }
+        let range = NSRange(content.startIndex..., in: content)
+        return regex.firstMatch(in: content, options: [], range: range) != nil
     }
     
     private func hasInterpolation(_ stringLiteral: StringLiteralExprSyntax) -> Bool {

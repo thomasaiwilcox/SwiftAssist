@@ -1,6 +1,6 @@
 import Foundation
 
-// strictswift:ignore-file circular_dependency_graph -- SourceKitClient↔CursorInfo is intentional result type pattern
+// strictswift:ignore-file circular-dependency -- SourceKitClient↔CursorInfo is intentional result type pattern
 
 // MARK: - SourceKit Client
 
@@ -13,11 +13,21 @@ import Foundation
 ///
 /// The client uses caching to avoid redundant queries for the same location.
 public actor SourceKitClient {
+    typealias QueryExecutor = @Sendable (
+        _ offset: Int64,
+        _ file: String,
+        _ sourceText: String,
+        _ compilerArguments: [String],
+        _ timeout: TimeInterval
+    ) async throws -> CursorInfoResult
     
     // MARK: - Types
     
     /// Result of a cursor info query
     public struct CursorInfo: Sendable {
+        /// SourceKit's resolved declaration name.
+        public let name: String?
+
         /// The fully qualified type name (e.g., "Swift.String", "MyModule.MyClass")
         public let typeName: String?
         
@@ -123,21 +133,42 @@ public actor SourceKitClient {
         case parseError(String)
         case timeout
     }
+
+    public struct RuntimeHealth: Sendable, Equatable {
+        public let consecutiveFailures: Int
+        public let degradationReason: String?
+
+        public init(consecutiveFailures: Int, degradationReason: String?) {
+            self.consecutiveFailures = consecutiveFailures
+            self.degradationReason = degradationReason
+        }
+    }
     
     // MARK: - State
     
     private let projectRoot: URL
     private let compilerArguments: [String]
+    private let buildContext: SwiftPMBuildContext
+    private let sourceFilesByPath: [String: SourceFile]
+    private let semanticDeadline: Date?
+    private let queryExecutor: QueryExecutor?
     
     /// The underlying SourceKit service (uses C API)
     private var service: SourceKitDService?
     
     /// Cache of cursor info queries
-    private var cursorCache: [Location: CursorInfo] = [:]
+    private enum CursorCacheEntry: Sendable {
+        case hit(CursorInfo)
+        case miss
+    }
+    private var cursorCache: [Location: CursorCacheEntry] = [:]
+    private var fallbackSourceCache: [String: (text: String, lineStarts: [Int])] = [:]
     
     /// Cache hit/miss statistics
     private var cacheHits: Int = 0
     private var cacheMisses: Int = 0
+    private var consecutiveFailures: Int = 0
+    private var disabledReason: String?
     
     /// Whether SourceKit has been initialized
     private var isInitialized: Bool = false
@@ -152,8 +183,12 @@ public actor SourceKitClient {
         projectRoot: URL,
         compilerArguments: [String] = []
     ) {
-        self.projectRoot = projectRoot
+        self.projectRoot = projectRoot.standardizedFileURL
         self.compilerArguments = compilerArguments
+        self.buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
+        self.sourceFilesByPath = [:]
+        self.semanticDeadline = nil
+        self.queryExecutor = nil
     }
     
     /// Legacy initializer for compatibility
@@ -167,32 +202,103 @@ public actor SourceKitClient {
         projectRoot: URL,
         compilerArguments: [String] = []
     ) {
-        self.projectRoot = projectRoot
+        self.projectRoot = projectRoot.standardizedFileURL
         self.compilerArguments = compilerArguments
+        self.buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
+        self.sourceFilesByPath = [:]
+        self.semanticDeadline = nil
+        self.queryExecutor = nil
+    }
+
+    init(
+        projectRoot: URL,
+        sourceFiles: [SourceFile],
+        buildContext: SwiftPMBuildContext,
+        totalBudget: TimeInterval?,
+        queryExecutor: QueryExecutor? = nil
+    ) {
+        self.projectRoot = projectRoot.standardizedFileURL
+        self.compilerArguments = []
+        self.buildContext = buildContext
+        self.sourceFilesByPath = Dictionary(
+            uniqueKeysWithValues: sourceFiles.map {
+                ($0.url.standardizedFileURL.path, $0)
+            }
+        )
+        self.semanticDeadline = totalBudget.map { Date().addingTimeInterval($0) }
+        self.queryExecutor = queryExecutor
     }
     
     /// Create a SourceKitClient using auto-detected configuration
     public static func create(
         for projectRoot: URL,
-        capabilities: SemanticCapabilities
+        capabilities: SemanticCapabilities,
+        sourceFiles: [SourceFile] = [],
+        totalBudget: TimeInterval? = nil
     ) throws -> SourceKitClient? {
         // Check if SourceKit is available via C API
         guard capabilities.sourceKitAvailable else {
             return nil
         }
         
-        // Build compiler arguments from Package.swift if available
-        let args = buildCompilerArguments(for: projectRoot, capabilities: capabilities)
-        
+        let buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
         return SourceKitClient(
             projectRoot: projectRoot,
-            compilerArguments: args
+            sourceFiles: sourceFiles,
+            buildContext: buildContext,
+            totalBudget: totalBudget
+        )
+    }
+
+    /// Whether an existing SwiftPM build description covers at least one
+    /// admitted source. SourceKit availability alone is not sufficient.
+    public var hasUsableBuildContext: Bool {
+        sourceFilesByPath.keys.contains {
+            buildContext.arguments(for: URL(fileURLWithPath: $0)) != nil
+        }
+    }
+
+    /// Executes one real declaration query before semantic capabilities are
+    /// exposed to rules.
+    public func preflight() async throws {
+        guard disabledReason == nil else {
+            throw SourceKitError.notAvailable(disabledReason ?? "Semantic analysis disabled")
+        }
+        let candidates = sourceFilesByPath.values.sorted { $0.url.path < $1.url.path }
+        guard let candidate = candidates.first(where: {
+            buildContext.arguments(for: $0.url) != nil &&
+                $0.semanticPreflightLocation() != nil
+        }), let location = candidate.semanticPreflightLocation() else {
+            throw SourceKitError.notAvailable(
+                "No existing SwiftPM build context covers an analyzable declaration"
+            )
+        }
+        let info = try await cursorInfo(
+            file: candidate.url.path,
+            line: location.line,
+            column: location.column
+        )
+        guard info != nil else {
+            throw SourceKitError.queryFailed(
+                "SourceKit preflight returned no declaration information"
+            )
+        }
+    }
+
+    public var runtimeHealth: RuntimeHealth {
+        RuntimeHealth(
+            consecutiveFailures: consecutiveFailures,
+            degradationReason: disabledReason
         )
     }
     
     /// Initialize the SourceKit service (lazy initialization)
     private func ensureInitialized() async throws {
         guard !isInitialized else { return }
+        if queryExecutor != nil {
+            isInitialized = true
+            return
+        }
         
         let svc = SourceKitDService()
         try await svc.initialize()
@@ -218,21 +324,28 @@ public actor SourceKitClient {
         // Check cache first
         if let cached = cursorCache[location] {
             cacheHits += 1
-            return cached
+            switch cached {
+            case .hit(let info): return info
+            case .miss: return nil
+            }
         }
         
         cacheMisses += 1
+        try checkRuntimeAvailability()
         
         // Ensure SourceKit is initialized
         try await ensureInitialized()
         
-        // Run cursor info query via C API
-        let result = try await runCursorInfoQuery(location: location)
-        
-        // Cache the result
-        cursorCache[location] = result
-        
-        return result
+        do {
+            let result = try await runCursorInfoQuery(location: location)
+            try checkRuntimeAvailability()
+            cursorCache[location] = result.map(CursorCacheEntry.hit) ?? .miss
+            consecutiveFailures = 0
+            return result
+        } catch {
+            registerFailure(error)
+            throw error
+        }
     }
     
     /// Batch query for multiple locations (more efficient than individual queries)
@@ -245,27 +358,22 @@ public actor SourceKitClient {
         var uncachedLocations: [Location] = []
         for location in locations {
             if let cached = cursorCache[location] {
-                results[location] = cached
                 cacheHits += 1
+                if case .hit(let info) = cached {
+                    results[location] = info
+                }
             } else {
                 uncachedLocations.append(location)
             }
         }
-        
-        // Ensure SourceKit is initialized
-        try await ensureInitialized()
-        
-        // Query uncached locations
-        // Group by file for potential batch optimization
-        let locationsByFile = Dictionary(grouping: uncachedLocations) { $0.file }
-        
-        for (_, fileLocations) in locationsByFile {
-            for location in fileLocations {
-                cacheMisses += 1
-                if let info = try await runCursorInfoQuery(location: location) {
-                    results[location] = info
-                    cursorCache[location] = info
-                }
+
+        for location in uncachedLocations.sorted(by: Self.locationOrdering) {
+            if let info = try await cursorInfo(
+                file: location.file,
+                line: location.line,
+                column: location.column
+            ) {
+                results[location] = info
             }
         }
         
@@ -289,32 +397,31 @@ public actor SourceKitClient {
     // MARK: - Private Query Implementation (C API)
     
     private func runCursorInfoQuery(location: Location) async throws -> CursorInfo? {
-        guard let service = service else {
-            throw SourceKitError.notAvailable("SourceKit service not initialized")
-        }
-        
-        // Convert line/column to byte offset
-        let offset = try await calculateOffset(file: location.file, line: location.line, column: location.column)
-        
-        // Build compiler arguments - source file MUST be first
+        let input = try queryInput(for: location)
         var args = [location.file]
-        args.append(contentsOf: compilerArguments)
-        
-        if let sdkPath = getSDKPath() {
-            args.append(contentsOf: ["-sdk", sdkPath])
+        args.append(contentsOf: input.compilerArguments)
+
+        let result: CursorInfoResult
+        if let queryExecutor {
+            result = try await queryExecutor(
+                Int64(input.offset),
+                location.file,
+                input.sourceText,
+                args,
+                requestTimeout()
+            )
+        } else {
+            guard let service else {
+                throw SourceKitError.notAvailable("SourceKit service not initialized")
+            }
+            result = try await service.cursorInfo(
+                at: Int64(input.offset),
+                in: location.file,
+                sourceText: input.sourceText,
+                compilerArgs: args,
+                timeout: requestTimeout()
+            )
         }
-        
-        // Add target triple (auto-detected from system)
-        let target = Self.detectTargetTriple()
-        args.append(contentsOf: ["-target", target])
-        
-        // Query via C API
-        let result = try await service.cursorInfo(
-            at: Int64(offset),
-            in: location.file,
-            sourceText: nil, // Let SourceKit read the file
-            compilerArgs: args
-        )
         
         // Convert to our CursorInfo type
         return convertToCursorInfo(result)
@@ -335,6 +442,7 @@ public actor SourceKitClient {
         }
         
         return CursorInfo(
+            name: result.name,
             typeName: result.typeName,
             usr: result.usr,
             kind: kind,
@@ -345,19 +453,56 @@ public actor SourceKitClient {
         )
     }
     
-    private func calculateOffset(file: String, line: Int, column: Int) async throws -> Int {
-        let content = try String(contentsOfFile: file, encoding: .utf8)
-        let lines = content.components(separatedBy: .newlines)
-        
-        var offset = 0
-        for i in 0..<(line - 1) {
-            if i < lines.count {
-                offset += lines[i].utf8.count + 1 // +1 for newline
+    private struct QueryInput {
+        let sourceText: String
+        let offset: Int
+        let compilerArguments: [String]
+    }
+
+    private func queryInput(for location: Location) throws -> QueryInput {
+        let standardizedPath = URL(fileURLWithPath: location.file).standardizedFileURL.path
+        if let sourceFile = sourceFilesByPath[standardizedPath] {
+            guard let arguments = buildContext.arguments(for: sourceFile.url) else {
+                throw SourceKitError.notAvailable(
+                    "No existing SwiftPM build context for '\(standardizedPath)'"
+                )
             }
+            guard let offset = sourceFile.utf8Offset(
+                line: location.line,
+                column: location.column
+            ) else {
+                throw SourceKitError.parseError("Invalid source location \(location)")
+            }
+            return QueryInput(
+                sourceText: sourceFile.source(),
+                offset: offset,
+                compilerArguments: arguments.compilerArguments
+            )
         }
-        offset += column - 1
-        
-        return offset
+
+        // Compatibility path for direct public clients. The file and line
+        // table are still loaded once and reused, but Analyzer never uses this
+        // path because it supplies parsed SourceFile values.
+        let snapshot: (text: String, lineStarts: [Int])
+        if let cached = fallbackSourceCache[standardizedPath] {
+            snapshot = cached
+        } else {
+            let text = try String(contentsOfFile: standardizedPath, encoding: .utf8)
+            var starts = [0]
+            for (offset, byte) in text.utf8.enumerated() where byte == 0x0A {
+                starts.append(offset + 1)
+            }
+            snapshot = (text, starts)
+            fallbackSourceCache[standardizedPath] = snapshot
+        }
+        guard location.line > 0, location.line <= snapshot.lineStarts.count else {
+            throw SourceKitError.parseError("Invalid source location \(location)")
+        }
+        return QueryInput(
+            sourceText: snapshot.text,
+            offset: snapshot.lineStarts[location.line - 1] + max(0, location.column - 1),
+            compilerArguments: compilerArguments
+        )
     }
     
     private func isProjectModule(_ moduleName: String) -> Bool {
@@ -382,107 +527,35 @@ public actor SourceKitClient {
         return false
     }
     
-    private func getSDKPath() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments = ["--show-sdk-path"]
-        
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        
-        do {
-            try process.run()
-            process.waitUntilExit()
-            
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch {
-            return nil
+    private func checkRuntimeAvailability() throws {
+        if let disabledReason {
+            throw SourceKitError.notAvailable(disabledReason)
+        }
+        if let semanticDeadline, Date() >= semanticDeadline {
+            let reason = "One-second total semantic budget exhausted"
+            disabledReason = reason
+            throw SourceKitError.timeout
         }
     }
-    
-    /// Detect the target triple from the current system
-    /// Returns format like "arm64-apple-macosx14.0" or "x86_64-apple-macosx14.0"
-    private static func detectTargetTriple() -> String {
-        // Try to get from swift -print-target-info first (most accurate)
-        if let targetFromSwift = getTargetFromSwift() {
-            return targetFromSwift
-        }
-        
-        // Fall back to compile-time detection
-        #if arch(arm64)
-        let arch = "arm64"
-        #elseif arch(x86_64)
-        let arch = "x86_64"
-        #else
-        let arch = "arm64" // Default
-        #endif
-        
-        #if os(macOS)
-        let version = ProcessInfo.processInfo.operatingSystemVersion
-        return "\(arch)-apple-macosx\(version.majorVersion).\(version.minorVersion)"
-        #elseif os(iOS)
-        let version = ProcessInfo.processInfo.operatingSystemVersion
-        return "\(arch)-apple-ios\(version.majorVersion).\(version.minorVersion)"
-        #elseif os(Linux)
-        return "\(arch)-unknown-linux-gnu"
-        #else
-        return "\(arch)-apple-macosx14.0"
-        #endif
+
+    private func requestTimeout() -> TimeInterval {
+        guard let semanticDeadline else { return 1.0 }
+        return max(0.001, min(1.0, semanticDeadline.timeIntervalSinceNow))
     }
-    
-    private static func getTargetFromSwift() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments = ["swift", "-print-target-info"]
-        
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        
-        do {
-            try process.run()
-            process.waitUntilExit()
-            
-            guard process.terminationStatus == 0 else { return nil }
-            
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let output = String(data: data, encoding: .utf8),
-                  let jsonData = output.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
-                  let target = json["target"] as? [String: Any],
-                  let triple = target["unversionedTriple"] as? String else {
-                return nil
-            }
-            
-            // Get versioned triple if available
-            if let versionedTriple = target["triple"] as? String {
-                return versionedTriple
-            }
-            
-            return triple
-        } catch {
-            return nil
+
+    private func registerFailure(_ error: Error) {
+        consecutiveFailures += 1
+        if semanticDeadline.map({ Date() >= $0 }) == true {
+            disabledReason = "One-second total semantic budget exhausted"
+        } else if consecutiveFailures >= 3 {
+            disabledReason = "SourceKit disabled after three consecutive request failures: \(error)"
         }
     }
-    
-    private static func buildCompilerArguments(
-        for projectRoot: URL,
-        capabilities: SemanticCapabilities
-    ) -> [String] {
-        var args: [String] = []
-        
-        // If this is a Swift package, we can derive arguments
-        if capabilities.isSwiftPackage {
-            // Add the build directory for module maps
-            let buildDir = projectRoot.appendingPathComponent(".build")
-            if FileManager.default.fileExists(atPath: buildDir.path) {
-                args.append("-I")
-                args.append(buildDir.path)
-            }
-        }
-        
-        return args
+
+    private static func locationOrdering(_ lhs: Location, _ rhs: Location) -> Bool {
+        if lhs.file != rhs.file { return lhs.file < rhs.file }
+        if lhs.line != rhs.line { return lhs.line < rhs.line }
+        return lhs.column < rhs.column
     }
 }
 

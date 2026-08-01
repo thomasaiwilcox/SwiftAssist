@@ -8,9 +8,9 @@ class NetworkManager {
     
     func fetch() {
         // Force unwrap - MUST be detected
-        let s = session!  // VIOLATION: force_unwrap
+        let s = session!  // VIOLATION: force-unwrap
         let x: String? = "test"
-        print(x!)  // VIOLATION: force_unwrap
+        print(x!)  // VIOLATION: force-unwrap
         print(s)
     }
 }
@@ -18,7 +18,7 @@ class NetworkManager {
 // MARK: - Case 1b: Force try - should be detected
 func riskyOperation() throws -> String { return "ok" }
 func caller() {
-    let result = try! riskyOperation()  // VIOLATION: force_try
+    let result = try! riskyOperation()  // VIOLATION: force-try
     print(result)
 }
 

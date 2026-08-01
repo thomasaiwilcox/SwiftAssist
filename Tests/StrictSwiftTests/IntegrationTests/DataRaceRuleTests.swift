@@ -38,7 +38,7 @@ final class DataRaceRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "data_race")
+            XCTAssertEqual(firstViolation.ruleId, "data-race")
             XCTAssertEqual(firstViolation.category, .concurrency)
             XCTAssertEqual(firstViolation.severity, .error)
         }
@@ -81,7 +81,7 @@ final class DataRaceRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "data_race")
+            XCTAssertEqual(firstViolation.ruleId, "data-race")
             XCTAssertEqual(firstViolation.category, .concurrency)
             XCTAssertEqual(firstViolation.severity, .error)
         }
@@ -120,7 +120,7 @@ final class DataRaceRuleTests: XCTestCase {
         // If violations are found, verify they have correct properties
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "data_race")
+            XCTAssertEqual(firstViolation.ruleId, "data-race")
             XCTAssertEqual(firstViolation.category, .concurrency)
             XCTAssertEqual(firstViolation.severity, .error)
         }
@@ -159,7 +159,7 @@ final class DataRaceRuleTests: XCTestCase {
         // If violations are detected, verify they are correct
         if !violations.isEmpty {
             for violation in violations {
-                XCTAssertEqual(violation.ruleId, "data_race")
+                XCTAssertEqual(violation.ruleId, "data-race")
                 XCTAssertEqual(violation.category, .concurrency)
             }
         }
@@ -201,7 +201,7 @@ final class DataRaceRuleTests: XCTestCase {
         // If violations are detected, verify they are correct
         if !violations.isEmpty {
             let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "data_race")
+            XCTAssertEqual(firstViolation.ruleId, "data-race")
             XCTAssertEqual(firstViolation.category, .concurrency)
         }
     }

@@ -293,11 +293,17 @@ public struct DeadCodeResult: Sendable {
 public final class DeadCodeAnalyzer: Sendable {
     private let graph: GlobalReferenceGraph
     private let configuration: DeadCodeConfiguration
+    private let testSourcePaths: Set<String>
     
-    // strictswift:ignore large_struct_copy -- Config only passed at initialization, not in hot path
-    public init(graph: GlobalReferenceGraph, configuration: DeadCodeConfiguration = .libraryDefault) {
+    // strictswift:ignore large-value-type -- Config only passed at initialization, not in hot path
+    public init(
+        graph: GlobalReferenceGraph,
+        configuration: DeadCodeConfiguration = .libraryDefault,
+        testSourcePaths: Set<String> = []
+    ) {
         self.graph = graph
         self.configuration = configuration
+        self.testSourcePaths = testSourcePaths
     }
     
     /// Perform dead code analysis
@@ -326,10 +332,17 @@ public final class DeadCodeAnalyzer: Sendable {
         
         // Step 2: BFS from entry points AND ignored-but-live symbols to find all reachable symbols
         var visited = Set<SymbolID>()
-        var queue = entryPoints.map { $0.id } + ignoredButLive.map { $0.id }
+        var scheduled = Set<SymbolID>()
+        var queue: [SymbolID] = []
+        queue.reserveCapacity(allSymbols.count)
+        for symbolID in entryPoints.map({ $0.id }) + ignoredButLive.map({ $0.id }) {
+            enqueue(symbolID, visited: visited, scheduled: &scheduled, queue: &queue)
+        }
+        var queueIndex = 0
         
-        while !queue.isEmpty {
-            let current = queue.removeFirst()
+        while queueIndex < queue.count {
+            let current = queue[queueIndex]
+            queueIndex += 1
             
             if visited.contains(current) {
                 continue
@@ -338,19 +351,32 @@ public final class DeadCodeAnalyzer: Sendable {
             
             // Follow outgoing reference edges
             for referenced in graph.getReferences(current) {
-                if !visited.contains(referenced) {
-                    queue.append(referenced)
-                }
+                enqueue(referenced, visited: visited, scheduled: &scheduled, queue: &queue)
             }
             
             // Mark children as live if parent is live
-            markChildrenLive(of: current, visited: &visited, queue: &queue)
+            markChildrenLive(
+                of: current,
+                visited: visited,
+                scheduled: &scheduled,
+                queue: &queue
+            )
             
             // Mark protocol implementations as live
-            markProtocolImplementationsLive(for: current, visited: &visited, queue: &queue)
+            markProtocolImplementationsLive(
+                for: current,
+                visited: visited,
+                scheduled: &scheduled,
+                queue: &queue
+            )
             
             // Mark synthesized members as live for special protocols
-            markSynthesizedMembersLive(for: current, visited: &visited, queue: &queue)
+            markSynthesizedMembersLive(
+                for: current,
+                visited: visited,
+                scheduled: &scheduled,
+                queue: &queue
+            )
         }
         
         // Step 3: Identify dead symbols (not visited and not ignored)
@@ -518,39 +544,56 @@ public final class DeadCodeAnalyzer: Sendable {
     }
     
     // MARK: - Reachability Helpers
+
+    private func enqueue(
+        _ symbolID: SymbolID,
+        visited: Set<SymbolID>,
+        scheduled: inout Set<SymbolID>,
+        queue: inout [SymbolID]
+    ) {
+        guard !visited.contains(symbolID), scheduled.insert(symbolID).inserted else { return }
+        queue.append(symbolID)
+    }
     
     /// Mark children of a symbol as live
-    private func markChildrenLive(of symbolID: SymbolID, visited: inout Set<SymbolID>, queue: inout [SymbolID]) {
+    private func markChildrenLive(
+        of symbolID: SymbolID,
+        visited: Set<SymbolID>,
+        scheduled: inout Set<SymbolID>,
+        queue: inout [SymbolID]
+    ) {
         guard let symbol = graph.symbol(for: symbolID) else { return }
         
-        // If a type is live, its members accessed from within are also potentially live
-        // We traverse the entire scope to find children
-        let children = graph.symbolsInScope(symbol.qualifiedName)
+        let children = graph.directChildren(of: symbolID)
         
         // Check if this type has @main attribute
         let hasMainAttribute = symbol.attributes.contains { $0.name == "main" }
         
-        for child in children where child.id != symbolID {
-            // Check if child's parent is this symbol
-            if child.parentID == symbolID && !visited.contains(child.id) {
+        for child in children {
+            if !visited.contains(child.id) {
                 // Mark initializers as live if type is live (they're implicitly used)
                 if child.kind == .initializer {
-                    queue.append(child.id)
+                    enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                 }
                 // Deinitializers are always live if the type is live
                 if child.kind == .deinitializer {
-                    queue.append(child.id)
+                    enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                 }
                 // If type has @main, mark static main() function as live
                 if hasMainAttribute && child.kind == .function && child.name == "main" {
-                    queue.append(child.id)
+                    enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                 }
             }
         }
     }
     
     /// Mark protocol requirement implementations as live
-    private func markProtocolImplementationsLive(for symbolID: SymbolID, visited: inout Set<SymbolID>, queue: inout [SymbolID]) {
+    private func markProtocolImplementationsLive(
+        for symbolID: SymbolID,
+        visited: Set<SymbolID>,
+        scheduled: inout Set<SymbolID>,
+        queue: inout [SymbolID]
+    ) {
         guard let symbol = graph.symbol(for: symbolID) else { return }
         
         // If this is a type, check its protocol conformances
@@ -569,7 +612,7 @@ public final class DeadCodeAnalyzer: Sendable {
                         if let impl = graph.symbol(for: implID),
                            impl.parentID == symbolID,
                            !visited.contains(implID) {
-                            queue.append(implID)
+                            enqueue(implID, visited: visited, scheduled: &scheduled, queue: &queue)
                         }
                     }
                 }
@@ -583,14 +626,19 @@ public final class DeadCodeAnalyzer: Sendable {
                parent.kind == .protocol {
                 let implementations = graph.getImplementingMethods(symbolID)
                 for implID in implementations where !visited.contains(implID) {
-                    queue.append(implID)
+                    enqueue(implID, visited: visited, scheduled: &scheduled, queue: &queue)
                 }
             }
         }
     }
     
     /// Mark synthesized members as live for special protocols (Codable, Equatable, etc.)
-    private func markSynthesizedMembersLive(for symbolID: SymbolID, visited: inout Set<SymbolID>, queue: inout [SymbolID]) {
+    private func markSynthesizedMembersLive(
+        for symbolID: SymbolID,
+        visited: Set<SymbolID>,
+        scheduled: inout Set<SymbolID>,
+        queue: inout [SymbolID]
+    ) {
         guard let symbol = graph.symbol(for: symbolID) else { return }
         guard isTypeKind(symbol.kind) else { return }
         
@@ -612,13 +660,13 @@ public final class DeadCodeAnalyzer: Sendable {
             // Check if this is a protocol with synthesized members
             if configuration.synthesizedMemberProtocols.contains(protocolName) {
                 // Mark synthesized members as live
-                let children = graph.symbolsInScope(symbol.qualifiedName)
+                let children = graph.directChildren(of: symbolID)
                 
-                for child in children where child.parentID == symbolID {
+                for child in children {
                     // CodingKeys enum for Codable
                     if child.name == "CodingKeys" && child.kind == .enum {
                         if !visited.contains(child.id) {
-                            queue.append(child.id)
+                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                         }
                     }
                     
@@ -627,13 +675,13 @@ public final class DeadCodeAnalyzer: Sendable {
                         // Mark encode/init methods
                         if child.name == "encode" || child.name == "init" {
                             if !visited.contains(child.id) {
-                                queue.append(child.id)
+                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                             }
                         }
                         // Mark stored properties as live (they're encoded/decoded)
                         if child.kind == .variable {
                             if !visited.contains(child.id) {
-                                queue.append(child.id)
+                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                             }
                         }
                     }
@@ -641,14 +689,14 @@ public final class DeadCodeAnalyzer: Sendable {
                     // == operator for Equatable
                     if child.name == "==" && protocolName == "Equatable" {
                         if !visited.contains(child.id) {
-                            queue.append(child.id)
+                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                         }
                     }
                     
                     // hash(into:) for Hashable
                     if child.name == "hash" && protocolName == "Hashable" {
                         if !visited.contains(child.id) {
-                            queue.append(child.id)
+                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                         }
                     }
                     
@@ -656,13 +704,13 @@ public final class DeadCodeAnalyzer: Sendable {
                     if protocolName == "CaseIterable" {
                         if child.name == "allCases" {
                             if !visited.contains(child.id) {
-                                queue.append(child.id)
+                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                             }
                         }
                         // Mark all enum cases as live when CaseIterable is conformed
                         if child.kind == .case {
                             if !visited.contains(child.id) {
-                                queue.append(child.id)
+                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                             }
                         }
                     }
@@ -670,7 +718,7 @@ public final class DeadCodeAnalyzer: Sendable {
                     // rawValue for RawRepresentable
                     if (child.name == "rawValue" || child.name == "init") && protocolName == "RawRepresentable" {
                         if !visited.contains(child.id) {
-                            queue.append(child.id)
+                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
                         }
                     }
                 }
@@ -692,6 +740,10 @@ public final class DeadCodeAnalyzer: Sendable {
     
     /// Check if a symbol is a test (XCTest class or test method)
     private func isTestSymbol(_ symbol: Symbol) -> Bool {
+        guard testSourcePaths.contains(symbol.location.file.standardizedFileURL.path) else {
+            return false
+        }
+
         // Check if it's a test class (ends with Tests or Test)
         if symbol.kind == .class {
             if symbol.name.hasSuffix("Tests") || symbol.name.hasSuffix("Test") {

@@ -1,12 +1,11 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Rule that detects repeated allocations and performance anti-patterns
 /// SAFETY: @unchecked Sendable is safe because allocationTracker is created in init()
 /// and the analyze() method creates fresh analyzers per call for thread safety.
 public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
-    public var id: String { "repeated_allocation" }
+    public var id: String { "repeated-allocation" }
     public var name: String { "Repeated Allocation" }
     public var description: String { "Detects repeated allocations and performance anti-patterns that can impact performance" }
     public var category: RuleCategory { .performance }
@@ -24,8 +23,8 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
         var violations: [Violation] = []
 
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
 
         // Get configuration parameters
@@ -33,8 +32,6 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
         let checkStringConcatenation = ruleConfig.parameter("checkStringConcatenation", defaultValue: true)
         let checkArrayGrowth = ruleConfig.parameter("checkArrayGrowth", defaultValue: true)
         let checkClosureAllocation = ruleConfig.parameter("checkClosureAllocation", defaultValue: true)
-        let performanceThreshold = ruleConfig.parameter("performanceThreshold", defaultValue: "medium")
-
         // Perform allocation analysis
         let analysisResult = allocationTracker.analyze(sourceFile)
 
@@ -98,9 +95,6 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
     ) -> [Violation] {
         var violations: [Violation] = []
 
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-
         let patternAnalyzer = AllocationPatternAnalyzer(
             sourceFile: sourceFile,
             ruleConfig: ruleConfig,
@@ -110,7 +104,7 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
             checkClosureAllocation: checkClosureAllocation,
             annotationTracker: annotationTracker
         )
-        patternAnalyzer.walk(tree)
+        patternAnalyzer.walk(sourceFile.tree)
 
         violations.append(contentsOf: patternAnalyzer.violations)
 
@@ -222,7 +216,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
                     if inLoop && isExpensiveLoopAllocation(calledFunction) {
                         let locationInfo = sourceFile.location(of: node)
                         let violation = ViolationBuilder(
-                            ruleId: "repeated_allocation",
+                            ruleId: "repeated-allocation",
                             category: .performance,
                             location: locationInfo
                         )
@@ -254,7 +248,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
             if inLoop && isExpensiveLoopAllocation(calledFunction) {
                 let locationInfo = sourceFile.location(of: node)
                 let violation = ViolationBuilder(
-                    ruleId: "repeated_allocation",
+                    ruleId: "repeated-allocation",
                     category: .performance,
                     location: locationInfo
                 )
@@ -284,7 +278,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
                     if inLoop {
                         let locationInfo = sourceFile.location(of: node)
                         let violation = ViolationBuilder(
-                            ruleId: "repeated_allocation",
+                            ruleId: "repeated-allocation",
                             category: .performance,
                             location: locationInfo
                         )
@@ -353,7 +347,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
             if loopAllocations > effectiveThreshold {
                 let contextNote = inPerformanceCriticalCode ? " (stricter threshold in @PerformanceCritical/@HotPath code)" : ""
                 let violation = ViolationBuilder(
-                    ruleId: "repeated_allocation",
+                    ruleId: "repeated-allocation",
                     category: .performance,
                     location: locationInfo
                 )
@@ -378,7 +372,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         if isExpensiveAllocation(expressionString) {
             let locationInfo = sourceFile.location(for: location)
             let violation = ViolationBuilder(
-                ruleId: "repeated_allocation",
+                ruleId: "repeated-allocation",
                 category: .performance,
                 location: locationInfo
             )
@@ -399,7 +393,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         if elementCount > maxArrayLiteralSize {
             let locationInfo = sourceFile.location(for: location)
             let violation = ViolationBuilder(
-                ruleId: "repeated_allocation",
+                ruleId: "repeated-allocation",
                 category: .performance,
                 location: locationInfo
             )
@@ -443,7 +437,7 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         if isStringConcatenation(leftString, rightString, operator: operatorText) && inLoop {
             let locationInfo = sourceFile.location(for: binaryExpr.position)
             let violation = ViolationBuilder(
-                ruleId: "repeated_allocation",
+                ruleId: "repeated-allocation",
                 category: .performance,
                 location: locationInfo
             )

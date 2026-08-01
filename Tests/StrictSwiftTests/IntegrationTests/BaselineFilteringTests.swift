@@ -98,8 +98,8 @@ final class BaselineFilteringTests: XCTestCase {
 
     func testBaselineFingerprintStability() throws {
         // Create identical violations and verify fingerprints match
-        let violation1 = createMockViolation(line: 10, ruleId: "force_unwrap", message: "Force unwrap (!) of optional value")
-        let violation2 = createMockViolation(line: 10, ruleId: "force_unwrap", message: "Force unwrap (!) of optional value")
+        let violation1 = createMockViolation(line: 10, ruleId: "force-unwrap", message: "Force unwrap (!) of optional value")
+        let violation2 = createMockViolation(line: 10, ruleId: "force-unwrap", message: "Force unwrap (!) of optional value")
 
         let projectRoot = URL(fileURLWithPath: "/test")
         let fingerprint1 = ViolationFingerprint(violation: violation1, projectRoot: projectRoot)
@@ -148,7 +148,7 @@ final class BaselineFilteringTests: XCTestCase {
         return try SourceFile(url: fileURL)
     }
 
-    private func createMockViolation(line: Int, ruleId: String = "force_unwrap", message: String = "Force unwrap (!) of optional value") -> Violation {
+    private func createMockViolation(line: Int, ruleId: String = "force-unwrap", message: String = "Force unwrap (!) of optional value") -> Violation {
         return Violation(
             ruleId: ruleId,
             category: .safety,

@@ -21,7 +21,7 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = UnimplementedCodeRule()
@@ -50,7 +50,7 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = UnimplementedCodeRule()
@@ -78,7 +78,7 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = UnimplementedCodeRule()
@@ -88,7 +88,7 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         XCTAssertTrue(violations.first?.message.contains("FIXME") ?? false)
     }
     
-    func testSkipsTestFiles() async throws {
+    func testAnalyzesTestFilesUnlessConfigurationExcludesThem() async throws {
         let source = """
         class MyTests {
             func testSomething() {
@@ -109,13 +109,13 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = UnimplementedCodeRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
-        XCTAssertEqual(violations.count, 0, "Should skip unimplemented markers in test files")
+        XCTAssertEqual(violations.count, 2, "Exact placeholders remain incomplete code in test targets")
     }
     
     func testSkipsTestOnlyAnnotatedCode() async throws {
@@ -141,8 +141,8 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
+        let config = Configuration.loadCritical()
+        let context = AnalysisContext(sourceFiles: [sourceFile], workspace: tempDir, configuration: config)
         
         let rule = UnimplementedCodeRule()
         let violations = await rule.analyze(sourceFile, in: context)
@@ -170,12 +170,67 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = UnimplementedCodeRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 0, "Should allow regular fatalError for precondition failures")
+    }
+
+    func testDetectsMarkersInsideStatementsAndBlockComments() async throws {
+        let source = """
+        func work() {
+            print("start")
+            // TODO: finish the next step
+            print("middle")
+            /*
+             * FIXME: remove placeholder
+             */
+            print("end")
+        }
+        """
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sourceFile = SourceFile(url: tempDir.appendingPathComponent("Source.swift"), source: source)
+        let context = AnalysisContext(configuration: Configuration.loadCritical(), projectRoot: tempDir)
+
+        let violations = await UnimplementedCodeRule().analyze(sourceFile, in: context)
+        XCTAssertEqual(violations.count, 2)
+        XCTAssertEqual(violations.map(\.location.line), [3, 6])
+    }
+
+    func testIgnoresMarkerWordsInStringsAndNonMarkerComments() async throws {
+        let source = """
+        func work() {
+            print("TODO: this is user-visible text")
+            // TODO item count is intentionally displayed below
+            // MYTODO: is not an exact marker
+            fatalError("A TODO item was not found")
+        }
+        """
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sourceFile = SourceFile(url: tempDir.appendingPathComponent("Source.swift"), source: source)
+        let context = AnalysisContext(configuration: Configuration.loadCritical(), projectRoot: tempDir)
+
+        let violations = await UnimplementedCodeRule().analyze(sourceFile, in: context)
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testDetectsOnlyStaticExactFatalErrorPlaceholder() async throws {
+        let source = """
+        func first() { fatalError("Not implemented") }
+        func second(_ suffix: String) { fatalError("Not implemented \\(suffix)") }
+        func third() { Swift.fatalError("placeholder") }
+        """
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sourceFile = SourceFile(url: tempDir.appendingPathComponent("Source.swift"), source: source)
+        let context = AnalysisContext(configuration: Configuration.loadCritical(), projectRoot: tempDir)
+
+        let violations = await UnimplementedCodeRule().analyze(sourceFile, in: context)
+        XCTAssertEqual(violations.count, 2)
     }
 }

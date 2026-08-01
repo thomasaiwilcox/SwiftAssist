@@ -18,16 +18,17 @@ final class CopyOnWriteRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         return await rule.analyze(sourceFile, in: context)
     }
     
-    func testDetectsStructWithMutatingMethods() async throws {
+    func testDetectsMutationOfSeveralCopyOnWriteBuffers() async throws {
         let source = """
         struct MyBuffer {
             var data: [Int]
+            var labels: [String]
             var count: Int
             
             mutating func append(_ value: Int) {
@@ -53,6 +54,23 @@ final class CopyOnWriteRuleTests: XCTestCase {
         """
         
         let violations = try await analyze(source)
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testDoesNotSuggestManualCopyOnWriteForOneCollection() async throws {
+        let source = """
+        struct Draft {
+            var values: [Int]
+            var count: Int
+
+            mutating func append(_ value: Int) {
+                values.append(value)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
         XCTAssertEqual(violations.count, 0)
     }
 }

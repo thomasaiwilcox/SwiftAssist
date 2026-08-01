@@ -1,0 +1,10 @@
+[
+  "swiftc",
+  "-typecheck",
+  "Tests/Fixtures/CompilerEvidence/Sources/Fixture.swift",
+  "-debug-diagnostic-names",
+  "-diagnostic-style",
+  "llvm",
+  "-locale",
+  "en"
+]

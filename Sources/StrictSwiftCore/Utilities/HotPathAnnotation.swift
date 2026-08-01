@@ -1,6 +1,5 @@
 import Foundation
 import SwiftSyntax
-import SwiftParser
 
 /// Utility for detecting and working with the @hotPath attribute annotation
 /// Used to mark performance-critical code paths for stricter analysis
@@ -158,7 +157,7 @@ public struct HotPathConfiguration: Codable, Sendable {
 /// Rule that validates @hotPath annotated code meets performance requirements
 /// SAFETY: @unchecked Sendable is safe because this rule has no mutable stored state.
 public final class HotPathValidationRule: Rule, @unchecked Sendable {
-    public var id: String { "hot_path_validation" }
+    public var id: String { "hot-path-validation" }
     public var name: String { "Hot Path Validation" }
     public var description: String { "Validates that @hotPath annotated code meets strict performance requirements" }
     public var category: RuleCategory { .performance }
@@ -171,8 +170,11 @@ public final class HotPathValidationRule: Rule, @unchecked Sendable {
         var violations: [Violation] = []
         
         // Get configuration
-        let ruleConfig = context.configuration.configuration(for: id, file: sourceFile.url.path)
-        guard context.configuration.shouldAnalyze(ruleId: id, file: sourceFile.url.path) else { return [] }
+        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(
+            ruleId: id,
+            sourceFile: sourceFile
+        ) else { return [] }
         guard ruleConfig.enabled else { return [] }
         
         // Get hot path configuration
@@ -182,10 +184,6 @@ public final class HotPathValidationRule: Rule, @unchecked Sendable {
         let maxNesting = ruleConfig.parameter("maxNestingInHotPath", defaultValue: 3)
         let maxLength = ruleConfig.parameter("maxLengthInHotPath", defaultValue: 30)
         
-        // Parse and analyze
-        let source = sourceFile.source()
-        let tree = Parser.parse(source: source)
-        
         let analyzer = HotPathAnalyzer(
             sourceFile: sourceFile,
             flagAsync: flagAsync,
@@ -194,7 +192,7 @@ public final class HotPathValidationRule: Rule, @unchecked Sendable {
             maxNesting: maxNesting,
             maxLength: maxLength
         )
-        analyzer.walk(tree)
+        analyzer.walk(sourceFile.tree)
         
         violations.append(contentsOf: analyzer.violations)
         
@@ -412,7 +410,7 @@ private class HotPathAnalyzer: SyntaxVisitor {
     private func addViolation(at position: AbsolutePosition, message: String, suggestion: String) {
         let location = sourceFile.location(for: position)
         let violation = ViolationBuilder(
-            ruleId: "hot_path_validation",
+            ruleId: "hot-path-validation",
             category: .performance,
             location: location
         )

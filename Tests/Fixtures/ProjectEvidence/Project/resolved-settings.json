@@ -1,0 +1,7 @@
+{
+  "CODE_SIGN_ENTITLEMENTS": "Configuration/App.entitlements",
+  "CONFIGURATION": "Debug",
+  "PRODUCT_BUNDLE_IDENTIFIER": "example.StrictSwiftFixture",
+  "SDKROOT": "iphoneos",
+  "SWIFT_VERSION": "6"
+}

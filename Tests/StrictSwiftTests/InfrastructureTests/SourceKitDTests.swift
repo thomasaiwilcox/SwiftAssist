@@ -28,6 +28,13 @@ final class SourceKitDTests: XCTestCase {
             
             #if os(macOS)
             XCTAssertTrue(path?.contains("sourcekitd") == true, "Path should contain 'sourcekitd'")
+            let activeInProcessLibrary = "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/sourcekitdInProc.framework/sourcekitdInProc"
+            if FileManager.default.fileExists(atPath: activeInProcessLibrary) {
+                XCTAssertTrue(
+                    path?.contains("sourcekitdInProc.framework") == true,
+                    "Modern Xcode must use sourcekitdInProc rather than the out-of-process client framework"
+                )
+            }
             #elseif os(Linux)
             XCTAssertTrue(path?.contains("libsourcekitdInProc") == true, "Path should contain 'libsourcekitdInProc'")
             #endif

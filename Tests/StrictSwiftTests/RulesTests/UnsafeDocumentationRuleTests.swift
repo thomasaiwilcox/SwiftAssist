@@ -21,7 +21,7 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         return await rule.analyze(sourceFile, in: context)
@@ -96,10 +96,6 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
     
     // MARK: - Force Cast Tests
     
-    // NOTE: Force cast (as!) detection is currently not supported due to SwiftSyntax limitations
-    // UnresolvedAsExprSyntax nodes are not reliably visited in the syntax tree
-    // This is a known limitation and will be addressed in a future update
-    
     func testDetectsForceCastWithoutComment() async throws {
         let source = """
         func example() {
@@ -110,8 +106,8 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         
         let violations = try await analyze(source)
         
-        // Currently not detected due to SwiftSyntax limitations
-        XCTAssertEqual(violations.count, 0)
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations.first?.message.contains("as!") ?? false)
     }
     
     func testAllowsForceCastWithSafetyComment() async throws {
@@ -219,6 +215,20 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         
         XCTAssertEqual(violations.count, 0)
     }
+
+    func testSafetyCommentRequiresAnExplanation() async throws {
+        let source = """
+        func example() {
+            let value: Int? = 42
+            // SAFETY:
+            let result = value!
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 1)
+    }
     
     // MARK: - Comment Position Tests
     
@@ -247,6 +257,20 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         let violations = try await analyze(source)
         
         XCTAssertEqual(violations.count, 1, "Comment not immediately before should not be accepted")
+    }
+
+    func testSafetyCommentSeparatedByBlankLineDoesNotCount() async throws {
+        let source = """
+        func example() {
+            let value: Int? = 42
+            // SAFETY: value was initialized above
+
+            let result = value!
+        }
+        """
+
+        let violations = try await analyze(source)
+        XCTAssertEqual(violations.count, 1)
     }
     
     // MARK: - Multiple Operations Tests
@@ -333,10 +357,21 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         
         XCTAssertEqual(violations.count, 0)
     }
+
+    func testDoesNotMatchUserDefinedNameContainingUnsafePointerSpelling() async throws {
+        let source = """
+        func MyUnsafePointerFactory() -> Int { 1 }
+        let value = MyUnsafePointerFactory()
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 0)
+    }
     
     // MARK: - Block Comment Tests
     
-    func testAllowsBlockCommentWithSafety() async throws {
+    func testRequiresExactLineSafetyCommentRatherThanBlockComment() async throws {
         let source = """
         func example() {
             let value: Int? = 42
@@ -347,7 +382,7 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         
         let violations = try await analyze(source)
         
-        XCTAssertEqual(violations.count, 0)
+        XCTAssertEqual(violations.count, 1)
     }
     
     // MARK: - Mixed Unsafe Operations Tests
@@ -369,8 +404,7 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         
         let violations = try await analyze(source)
         
-        // NOTE: as! is not currently detected due to SwiftSyntax limitations
-        XCTAssertEqual(violations.count, 2, "Should detect force unwrap and force try (as! detection not yet supported)")
+        XCTAssertEqual(violations.count, 3, "Should detect force unwrap, force cast, and force try")
     }
     
     func testDoesNotFlagSafeOptionalHandling() async throws {

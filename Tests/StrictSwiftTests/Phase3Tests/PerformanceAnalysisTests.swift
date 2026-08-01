@@ -48,7 +48,7 @@ final class PerformanceAnalysisTests: XCTestCase {
         // Should detect repeated allocations in loop
         XCTAssertFalse(violations.isEmpty, "Should detect repeated allocation violations")
 
-        let allocationViolations = violations.filter { $0.ruleId == "repeated_allocation" }
+        let allocationViolations = violations.filter { $0.ruleId == "repeated-allocation" }
         XCTAssertFalse(allocationViolations.isEmpty, "Should have repeated allocation violations")
 
         // Verify location accuracy
@@ -101,7 +101,7 @@ final class PerformanceAnalysisTests: XCTestCase {
 
         // Should detect repeated allocation violations in loop (string concatenation or general allocations)
         let allocationViolations = violations.filter {
-            $0.ruleId == "repeated_allocation"
+            $0.ruleId == "repeated-allocation"
         }
         // Test passes if we detect ANY allocation-related violations in this code with loops
         XCTAssertFalse(allocationViolations.isEmpty, "Should detect repeated allocation violations")
@@ -152,13 +152,13 @@ final class PerformanceAnalysisTests: XCTestCase {
 
         // Should detect closure allocations or general allocations in loop
         let allocationViolations = violations.filter {
-            $0.ruleId == "repeated_allocation"
+            $0.ruleId == "repeated-allocation"
         }
         // Test passes if we detect ANY allocation-related violations
         XCTAssertFalse(allocationViolations.isEmpty, "Should detect allocation violations in loop")
     }
 
-    // MARK: - LargeStructCopyRule Tests
+    // MARK: - Consolidated LargeValueTypeRule Tests
 
     func testLargeStructCopyDetection() async throws {
         let sourceCode = """
@@ -205,11 +205,13 @@ final class PerformanceAnalysisTests: XCTestCase {
         """
 
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = LargeStructCopyRule()
+        let rule = LargeValueTypeRule()
+        var configuration = Configuration()
+        configuration.setRuleParameter("large-value-type", "maxStructSize", value: 128)
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+            configuration: configuration
         )
 
         let violations = await rule.analyze(sourceFile, in: context)
@@ -217,7 +219,7 @@ final class PerformanceAnalysisTests: XCTestCase {
         // Should detect large struct copies
         XCTAssertFalse(violations.isEmpty, "Should detect large struct copy violations")
 
-        let structViolations = violations.filter { $0.ruleId == "large_struct_copy" }
+        let structViolations = violations.filter { $0.ruleId == "large-value-type" }
         XCTAssertFalse(structViolations.isEmpty, "Should have large struct copy violations")
 
         // Verify location accuracy
@@ -252,14 +254,8 @@ final class PerformanceAnalysisTests: XCTestCase {
         """
 
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = LargeStructCopyRule()
-
-        // Set low threshold to trigger violations for smaller structs
-        var config = Configuration()
-        config.setRuleParameter("large_struct_copy", "maxStructSize", value: 32)  // Very low threshold
-        config.setRuleParameter("large_struct_copy", "checkLoopStructCopies", value: true)
-        config.setRuleParameter("large_struct_copy", "checkParameterStructCopies", value: true)
-        config.enableRule("large_struct_copy", enabled: true)
+        let rule = LargeValueTypeRule()
+        let config = Configuration()
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -269,12 +265,10 @@ final class PerformanceAnalysisTests: XCTestCase {
 
         let violations = await rule.analyze(sourceFile, in: context)
 
-        // Note: Struct copy detection with configurable thresholds depends on heuristic analysis
-        // If violations are detected, they should be from the large_struct_copy rule
+        // The consolidated rule is advisory and best-effort.
         if !violations.isEmpty {
-            XCTAssertTrue(violations.allSatisfy { $0.ruleId == "large_struct_copy" }, "All violations should be from large_struct_copy rule")
+            XCTAssertTrue(violations.allSatisfy { $0.ruleId == "large-value-type" })
         }
-        // Test passes - configurable threshold feature is implemented, detection is best-effort
     }
 
     // MARK: - Location Accuracy Tests
@@ -323,7 +317,7 @@ final class PerformanceAnalysisTests: XCTestCase {
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
 
         let allocationRule = RepeatedAllocationRule()
-        let structRule = LargeStructCopyRule()
+        let structRule = LargeValueTypeRule()
 
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
@@ -374,11 +368,11 @@ final class PerformanceAnalysisTests: XCTestCase {
         for i in 1...30 {
             sourceCode += """
 
-            func method\\(i)(items: [String]) {
+            func method\(i)(items: [String]) {
                 for j in 0..<10 {
                     let data = Data()
                     let array = [String]()
-                    let result = "test\\(i)" + "iteration\\(j)"
+                    let result = "test\(i)" + "iteration\\(j)"
                 }
             }
             """

@@ -52,7 +52,7 @@ final class CyclomaticComplexityRuleTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertFalse(violations.isEmpty, "Should detect high complexity")
-        XCTAssertEqual(violations.first?.ruleId, "cyclomatic_complexity")
+        XCTAssertEqual(violations.first?.ruleId, "cyclomatic-complexity")
     }
     
     func testNoFalsePositiveOnSimpleFunction() async throws {
@@ -73,6 +73,30 @@ final class CyclomaticComplexityRuleTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 0, "Should not flag simple function")
+    }
+
+    func testDoesNotChargeClosureBranchesToEnclosingFunction() async throws {
+        let sourceCode = """
+        func configure() {
+            let callback = { (value: Int) in
+                if value > 0 { print(value) }
+                if value > 1 { print(value) }
+                if value > 2 { print(value) }
+                if value > 3 { print(value) }
+                if value > 4 { print(value) }
+                if value > 5 { print(value) }
+            }
+            callback(1)
+        }
+        """
+
+        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/Source.swift"), source: sourceCode)
+        var configuration = Configuration()
+        configuration.setRuleParameter("cyclomatic-complexity", "maxComplexity", value: 1)
+        let context = AnalysisContext(sourceFiles: [sourceFile], workspace: URL(fileURLWithPath: "/tmp"), configuration: configuration)
+
+        let violations = await CyclomaticComplexityRule().analyze(sourceFile, in: context)
+        XCTAssertEqual(violations.count, 0)
     }
 }
 
@@ -109,7 +133,7 @@ final class NestingDepthRuleTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertFalse(violations.isEmpty, "Should detect deep nesting")
-        XCTAssertEqual(violations.first?.ruleId, "nesting_depth")
+        XCTAssertEqual(violations.first?.ruleId, "nesting-depth")
     }
     
     func testNoFalsePositiveOnShallowNesting() async throws {
@@ -132,6 +156,28 @@ final class NestingDepthRuleTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 0, "Should not flag shallow nesting")
+    }
+
+    func testElseIfDoesNotIncreaseNestingDepth() async throws {
+        let sourceCode = """
+        func classify(_ value: Int) {
+            if value == 0 {
+                print("zero")
+            } else if value == 1 {
+                print("one")
+            } else if value == 2 {
+                print("two")
+            }
+        }
+        """
+
+        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/Source.swift"), source: sourceCode)
+        var configuration = Configuration()
+        configuration.setRuleParameter("nesting-depth", "maxNestingDepth", value: 1)
+        let context = AnalysisContext(sourceFiles: [sourceFile], workspace: URL(fileURLWithPath: "/tmp"), configuration: configuration)
+
+        let violations = await NestingDepthRule().analyze(sourceFile, in: context)
+        XCTAssertEqual(violations.count, 0)
     }
 }
 
@@ -160,7 +206,7 @@ final class FunctionLengthRuleTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertFalse(violations.isEmpty, "Should detect long function")
-        XCTAssertEqual(violations.first?.ruleId, "function_length")
+        XCTAssertEqual(violations.first?.ruleId, "function-length")
     }
     
     func testNoFalsePositiveOnShortFunction() async throws {
@@ -184,5 +230,46 @@ final class FunctionLengthRuleTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertEqual(violations.count, 0, "Should not flag short function")
+    }
+
+    func testProducesOneFindingForOneLongCallable() async throws {
+        let sourceCode = """
+        func measured() {
+            let one = 1
+            let two = 2
+            print(one + two)
+        }
+        """
+        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/Source.swift"), source: sourceCode)
+        var configuration = Configuration()
+        configuration.setRuleParameter("function-length", "maxFunctionLength", value: 2)
+        let context = AnalysisContext(sourceFiles: [sourceFile], workspace: URL(fileURLWithPath: "/tmp"), configuration: configuration)
+
+        let violations = await FunctionLengthRule().analyze(sourceFile, in: context)
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.supportingContext["lineCount"], "5")
+    }
+
+    func testTrailingTriviaDoesNotIncreasePhysicalSpan() async throws {
+        let sourceCode = """
+        func measured() {
+            print("one")
+        }
+
+
+        // This comment belongs after the function.
+        let value = 1
+        """
+        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/Source.swift"), source: sourceCode)
+        var configuration = Configuration()
+        configuration.setRuleParameter("function-length", "maxFunctionLength", value: 3)
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: configuration
+        )
+
+        let violations = await FunctionLengthRule().analyze(sourceFile, in: context)
+        XCTAssertTrue(violations.isEmpty)
     }
 }

@@ -5,11 +5,18 @@ import StrictSwiftCore
 /// Run analysis in CI mode with deterministic output
 struct CICommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
+        commandName: "ci",
         abstract: "Run analysis in CI mode with deterministic output"
     )
 
     @Argument(help: "The directory or files to analyze")
-    var paths: [String] = ["Sources/"]
+    var paths: [String] = ["Sources/", "Tests/"]
+
+    @OptionGroup
+    var analysisScopeOptions: AnalysisScopeCLIOptions
+
+    @Option(name: .long, help: "Target name associated with --source-role")
+    var targetName: String?
 
     @Option(name: .long, help: "Output format (json|json-detailed|sarif|xcode)")
     var format: String = "json"
@@ -18,7 +25,7 @@ struct CICommand: AsyncParsableCommand {
     var failOnError: Bool = true
 
     @Option(name: .long, help: "Configuration profile to use")
-    var profile: String = "critical-core"
+    var profile: String?
 
     @Option(name: .long, help: "Path to configuration file")
     var config: String?
@@ -33,31 +40,81 @@ struct CICommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Fail if requested semantic mode is unavailable")
     var semanticStrict: Bool = false
 
+    @Option(name: .long, help: "Comma-separated capabilities required for this CI run")
+    var requireCapabilities: String?
+
+    @Option(name: .long, help: "Path to a schema-v2 compiler evidence manifest")
+    var compilerEvidence: String?
+
+    @Option(name: .long, help: "Path to a schema-v2 Apple project evidence manifest")
+    var projectEvidence: String?
+
     func run() async throws {
-        // Load configuration
-        let profileEnum = Profile(rawValue: profile) ?? .criticalCore
+        let resolvedScopeOptions = try analysisScopeOptions.resolve()
+        try validateFormat()
+        let configuration = try loadConfiguration(scopeOptions: resolvedScopeOptions)
+        let analysis = try await runAnalysis(
+            configuration: configuration,
+            scopeOptions: resolvedScopeOptions
+        )
+        let report = try renderReport(for: analysis)
+        print(report, terminator: "")
+        try enforceExitPolicy(for: analysis.violations)
+    }
+
+    private func validateFormat() throws {
+        guard ["json", "json-detailed", "sarif", "xcode"].contains(format.lowercased()) else {
+            throw ValidationError("Unknown format '\(format)'. Expected json, json-detailed, sarif, or xcode.")
+        }
+    }
+
+    private func loadConfiguration(
+        scopeOptions: ResolvedAnalysisScopeCLIOptions
+    ) throws -> Configuration {
+        let profileEnum: Profile
+        if let profile {
+            guard let parsed = Profile(rawValue: profile) else {
+                throw ValidationError("Unknown profile '\(profile)'. Expected a v2 profile.")
+            }
+            profileEnum = parsed
+        } else {
+            profileEnum = .critical
+        }
         let configURL = config.map { URL(fileURLWithPath: $0) }
         let baselineURL = baseline.map { URL(fileURLWithPath: $0) }
 
-        // Apply any config file overrides and include baseline
-        let finalConfiguration = Configuration.load(from: configURL, profile: profileEnum)
+        let finalConfiguration = try Configuration.load(
+            from: configURL,
+            profile: profileEnum,
+            overrideProfile: profile != nil
+        )
 
-        // Load baseline from CLI flag if provided, otherwise use baseline from config file
         var baselineConfig: BaselineConfiguration?
         if let baselineURL = baselineURL,
            FileManager.default.fileExists(atPath: baselineURL.path) {
-            // CLI flag overrides config file baseline
             baselineConfig = try BaselineConfiguration.load(from: baselineURL)
         } else if finalConfiguration.baseline != nil {
-            // Use baseline from config file if no CLI flag provided
             baselineConfig = finalConfiguration.baseline
         }
 
-        // Parse semantic mode from CLI
-        let cliSemanticMode: SemanticMode? = semantic.flatMap { SemanticMode(rawValue: $0.lowercased()) }
+        let cliSemanticMode: SemanticMode?
+        if let semantic {
+            guard let parsed = SemanticMode(rawValue: semantic.lowercased()) else {
+                throw ValidationError("Unknown semantic mode '\(semantic)'. Expected off, hybrid, full, or auto.")
+            }
+            cliSemanticMode = parsed
+        } else {
+            cliSemanticMode = nil
+        }
         
-        // Create final configuration with proper baseline handling
-        let configurationWithBaseline = Configuration(
+        let cliRequiredCapabilities = try parseRequiredCapabilities(requireCapabilities)
+        let requiredCapabilities = finalConfiguration.requiredCapabilities.union(cliRequiredCapabilities)
+        let requiredSemanticMode: SemanticMode? = requiredCapabilities.contains(.index)
+            ? .full
+            : (requiredCapabilities.contains(.semantic) ? .hybrid : nil)
+
+        return Configuration(
+            schema: finalConfiguration.schema,
             profile: finalConfiguration.profile,
             rules: finalConfiguration.rules,
             baseline: baselineConfig,
@@ -66,19 +123,42 @@ struct CICommand: AsyncParsableCommand {
             maxJobs: finalConfiguration.maxJobs,
             advanced: finalConfiguration.advanced,
             useEnhancedRules: finalConfiguration.useEnhancedRules,
-            semanticMode: cliSemanticMode ?? finalConfiguration.semanticMode,
-            semanticStrict: semanticStrict ? true : finalConfiguration.semanticStrict,
+            semanticMode: cliSemanticMode ?? requiredSemanticMode ?? finalConfiguration.semanticMode,
+            semanticStrict: semanticStrict || requiredSemanticMode != nil ? true : finalConfiguration.semanticStrict,
             perRuleSemanticModes: finalConfiguration.perRuleSemanticModes,
-            perRuleSemanticStrict: finalConfiguration.perRuleSemanticStrict
+            perRuleSemanticStrict: finalConfiguration.perRuleSemanticStrict,
+            requiredCapabilities: requiredCapabilities,
+            compilerEvidence: compilerEvidence ?? finalConfiguration.compilerEvidence,
+            projectEvidence: projectEvidence ?? finalConfiguration.projectEvidence,
+            recomposition: finalConfiguration.recomposition
+        ).withAnalysisScope(
+            scopeOptions.scope,
+            testPolicy: scopeOptions.testPolicy
         )
+    }
 
-        // Create analyzer
-        let analyzer = Analyzer(configuration: configurationWithBaseline)
+    private func runAnalysis(
+        configuration: Configuration,
+        scopeOptions: ResolvedAnalysisScopeCLIOptions
+    ) async throws -> AnalyzerResult {
+        let analyzer = Analyzer(
+            configuration: configuration,
+            sourceRole: scopeOptions.sourceRole,
+            targetName: targetName
+        )
+        return try await analyzer.analyzeDetailed(paths: paths)
+    }
 
-        // Analyze files
-        let violations = try await analyzer.analyze(paths: paths)
-
-        // Select reporter based on format
+    private func renderReport(for analysis: AnalyzerResult) throws -> String {
+        let metadata = AnalysisMetadata(
+            semanticStatus: analysis.semanticStatus,
+            semanticStatuses: analysis.semanticStatuses,
+            capabilities: analysis.capabilities,
+            skippedRules: analysis.skippedRules,
+            analysisScope: analysis.analysisScope,
+            sourceCounts: analysis.groups.mapValues(\.sourceCount),
+            classificationWarnings: analysis.classificationWarnings
+        )
         let reporter: Reporter
         switch format.lowercased() {
         case "json":
@@ -90,17 +170,28 @@ struct CICommand: AsyncParsableCommand {
         case "xcode":
             reporter = XcodeReporter()
         default:
-            reporter = JSONReporter(pretty: false)
+            throw ValidationError("Unknown format '\(format)'.")
         }
+        return try reporter.generateReport(analysis.violations, metadata: metadata)
+    }
 
-        // Output results
-        let report = try reporter.generateReport(violations)
-        print(report, terminator: "")
-
-        // Exit with error code if configured to do so
-        let errors = violations.filter { $0.severity == .error }
+    private func enforceExitPolicy(for violations: [Violation]) throws {
+        let errors = violations.filter { $0.gateable && $0.severity == .error }
         if failOnError && !errors.isEmpty {
             throw ExitCode.failure
         }
+    }
+
+    private func parseRequiredCapabilities(_ value: String?) throws -> Set<AnalysisCapability> {
+        guard let value, !value.isEmpty else { return [] }
+        var result = Set<AnalysisCapability>()
+        for component in value.split(separator: ",") {
+            let name = component.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let capability = AnalysisCapability(rawValue: name) else {
+                throw ValidationError("Unknown capability '\(name)'.")
+            }
+            result.insert(capability)
+        }
+        return result
     }
 }

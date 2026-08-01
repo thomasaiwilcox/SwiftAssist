@@ -23,7 +23,7 @@ final class LearningSystemTests: XCTestCase {
         
         let entry = await corrections.recordFeedback(
             violationId: "test-123",
-            ruleId: "force_unwrap",
+            ruleId: "force-unwrap",
             filePath: "/test/file.swift",
             line: 42,
             feedback: .used,
@@ -32,7 +32,7 @@ final class LearningSystemTests: XCTestCase {
         )
         
         XCTAssertEqual(entry.violationId, "test-123")
-        XCTAssertEqual(entry.ruleId, "force_unwrap")
+        XCTAssertEqual(entry.ruleId, "force-unwrap")
         XCTAssertEqual(entry.feedback, .used)
         XCTAssertEqual(entry.note, "Valid finding")
         
@@ -204,8 +204,8 @@ final class LearningSystemTests: XCTestCase {
         let learning = LearningSystem(corrections: corrections, statistics: statistics)
         
         // 1. Record feedback entries (2 rules, 5 entries)
-        let violation1 = createTestViolation(ruleId: "force_unwrap", line: 1)
-        let violation2 = createTestViolation(ruleId: "data_race", line: 2)
+        let violation1 = createTestViolation(ruleId: "force-unwrap", line: 1)
+        let violation2 = createTestViolation(ruleId: "data-race", line: 2)
         
         await learning.recordFeedback(for: violation1, feedback: .used)
         await learning.recordFeedback(for: violation1, feedback: .used)
@@ -241,7 +241,7 @@ final class LearningSystemTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(summary.overallAccuracy, 0.0)
         XCTAssertLessThanOrEqual(summary.overallAccuracy, 1.0)
         
-        // Field 4: rulesWithFeedback - should be 2 (force_unwrap, data_race)
+        // Field 4: rulesWithFeedback - should be 2 (force-unwrap, data-race)
         XCTAssertEqual(summary.rulesWithFeedback, 2, "Should have 2 rules with feedback")
         
         // Field 5: patternsTracked - should be >= 1
@@ -259,7 +259,7 @@ final class LearningSystemTests: XCTestCase {
         let learning = LearningSystem(projectRoot: tempDir)
         try await learning.load()
         
-        let violation = createTestViolation(ruleId: "force_unwrap", line: 10)
+        let violation = createTestViolation(ruleId: "force-unwrap", line: 10)
         
         await learning.recordFeedback(for: violation, feedback: .used, source: "test")
         
@@ -301,6 +301,30 @@ final class LearningSystemTests: XCTestCase {
         // Apply learning should pass through all violations
         let filtered = await learning.applyLearning(to: [violation])
         XCTAssertEqual(filtered.count, 1)
+    }
+
+    func testLearningCannotSuppressDeterministicGateableFindings() async throws {
+        let corrections = LearnedCorrections(projectRoot: tempDir)
+        let statistics = PatternStatistics(projectRoot: tempDir)
+        let learning = LearningSystem(corrections: corrections, statistics: statistics)
+        let advisory = createTestViolation(ruleId: "force-unwrap", line: 1)
+        let deterministic = Violation(
+            ruleId: advisory.ruleId,
+            category: advisory.category,
+            severity: .error,
+            message: advisory.message,
+            location: advisory.location,
+            evidence: .deterministic,
+            provenance: .syntax,
+            gateable: true
+        )
+
+        for _ in 0..<5 {
+            await learning.recordFeedback(for: deterministic, feedback: .unused)
+        }
+
+        let filtered = await learning.applyLearning(to: [deterministic])
+        XCTAssertEqual(filtered, [deterministic])
     }
     
     // MARK: - Helper Methods

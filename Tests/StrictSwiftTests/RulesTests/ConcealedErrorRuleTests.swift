@@ -4,8 +4,8 @@ import Foundation
 
 final class ConcealedErrorRuleTests: XCTestCase {
     
-    /// Test that the rule detects empty catch blocks
-    func testDetectsEmptyCatch() async throws {
+    /// Exact empty catches belong to swallowed-error in schema v2.
+    func testDoesNotDuplicateEmptyCatch() async throws {
         let source = """
         class MyClass {
             func process() {
@@ -28,18 +28,17 @@ final class ConcealedErrorRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ConcealedErrorRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
-        XCTAssertGreaterThan(violations.count, 0, "Should detect empty catch block")
-        XCTAssertTrue(violations.contains { $0.message.contains("concealed") || $0.message.contains("not properly handled") })
+        XCTAssertEqual(violations.count, 0)
     }
     
-    /// Test that the rule detects logging-only catch blocks
-    func testDetectsLoggingOnlyCatch() async throws {
+    /// Exact logging-only catches belong to swallowed-error in schema v2.
+    func testDoesNotDuplicateLoggingOnlyCatch() async throws {
         let source = """
         class MyClass {
             func process() {
@@ -62,13 +61,65 @@ final class ConcealedErrorRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ConcealedErrorRule()
         let violations = await rule.analyze(sourceFile, in: context)
         
-        XCTAssertGreaterThan(violations.count, 0, "Should detect logging-only catch block")
+        XCTAssertEqual(violations.count, 0)
+    }
+
+    func testDetectsMinimalStateResetThatMayConcealFailure() async throws {
+        let source = """
+        class MyClass {
+            var value: Int?
+
+            func process() {
+                do {
+                    try performWork()
+                } catch {
+                    value = nil
+                }
+            }
+
+            func performWork() throws {}
+        }
+        """
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("test.swift")
+        try source.write(to: fileURL, atomically: true, encoding: .utf8)
+        let sourceFile = try SourceFile(url: fileURL)
+        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: tempDir)
+
+        let violations = await ConcealedErrorRule().analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testAllowsCatchThatCallsAnErrorPresenter() async throws {
+        let source = """
+        func process() async {
+            do {
+                try await performWork()
+            } catch {
+                await show(error)
+            }
+        }
+        """
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("test.swift")
+        try source.write(to: fileURL, atomically: true, encoding: .utf8)
+        let sourceFile = try SourceFile(url: fileURL)
+        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: tempDir)
+
+        let violations = await ConcealedErrorRule().analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.count, 0)
     }
     
     /// Test that the rule allows proper error propagation
@@ -95,7 +146,7 @@ final class ConcealedErrorRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ConcealedErrorRule()
@@ -129,7 +180,7 @@ final class ConcealedErrorRuleTests: XCTestCase {
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
         
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCriticalCore()
+        let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
         
         let rule = ConcealedErrorRule()

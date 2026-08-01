@@ -29,33 +29,30 @@ actor LSPServer {
     
     // Human-readable rule display names
     private static let ruleDisplayNames: [String: String] = [
-        "force_unwrap": "Force Unwrap",
-        "force_try": "Force Try",
-        "fatal_error": "Fatal Error Usage",
-        "print_in_production": "Print in Production",
-        "mutable_static": "Mutable Static Property",
-        "non_sendable_capture": "Non-Sendable Capture",
-        "unstructured_task": "Unstructured Task",
-        "actor_isolation": "Actor Isolation",
-        "data_race": "Potential Data Race",
-        "layered_dependencies": "Layer Dependency Violation",
-        "circular_dependency": "Circular Dependency",
-        "god_class": "God Class",
-        "global_state": "Global State Access",
-        "escaping_reference": "Escaping Reference",
-        "exclusive_access": "Exclusive Access Violation",
-        "cyclomatic_complexity": "High Cyclomatic Complexity",
-        "nesting_depth": "Excessive Nesting",
-        "function_length": "Function Too Long",
-        "module_boundary": "Module Boundary Violation",
-        "import_direction": "Import Direction Violation",
-        "repeated_allocation": "Repeated Allocation",
-        "large_struct_copy": "Large Struct Copy",
-        "arc_churn": "ARC Churn",
-        "hot_path_validation": "Hot Path Issue",
-        "enhanced_god_class": "God Class",
-        "enhanced_layered_dependencies": "Layer Violation",
-        "architectural_health": "Architectural Health"
+        "force-unwrap": "Force Unwrap",
+        "force-try": "Force Try",
+        "fatal-error": "Fatal Error Usage",
+        "print-in-production": "Print in Production",
+        "mutable-static": "Mutable Static Property",
+        "non-sendable-capture": "Non-Sendable Capture",
+        "unstructured-task": "Unstructured Task",
+        "actor-isolation": "Actor Isolation",
+        "data-race": "Potential Data Race",
+        "layered-dependencies": "Layer Dependency Violation",
+        "circular-dependency": "Circular Dependency",
+        "god-class": "God Class",
+        "global-state": "Global State Access",
+        "escaping-reference": "Escaping Reference",
+        "exclusive-access": "Exclusive Access Violation",
+        "cyclomatic-complexity": "High Cyclomatic Complexity",
+        "nesting-depth": "Excessive Nesting",
+        "function-length": "Function Too Long",
+        "module-boundary": "Module Boundary Violation",
+        "import-direction": "Import Direction Violation",
+        "repeated-allocation": "Repeated Allocation",
+        "large-value-type": "Large Value Type",
+        "arc-churn": "ARC Churn",
+        "hot-path-validation": "Hot Path Issue"
     ]
     
     // Human-readable category display names
@@ -77,9 +74,12 @@ actor LSPServer {
     
     // Analysis engine
     private var analyzer: Analyzer?
+    private var workspaceRoot = URL(
+        fileURLWithPath: FileManager.default.currentDirectoryPath
+    ).standardizedFileURL
     /// LSP configuration - no include filters since editor explicitly opens files
     private var configuration: Configuration = Configuration(
-        profile: .criticalCore,
+        profile: .critical,
         rules: RulesConfiguration(
             memory: RuleConfiguration(severity: .error),
             concurrency: RuleConfiguration(severity: .error),
@@ -98,15 +98,15 @@ actor LSPServer {
     private func applyConfiguration(_ settings: [String: JSON]) {
         log("Applying configuration from VS Code settings")
         
-        // Parse profile - map VS Code names to actual enum cases
-        var profile: Profile = .criticalCore
+        // Parse only schema-v2 profile names.
+        var profile: Profile = .critical
         if case .string(let profileStr) = settings["profile"] {
             switch profileStr {
-            case "criticalCore": profile = .criticalCore
-            case "teamDefault", "serverDefault": profile = .serverDefault
-            case "legacy", "appRelaxed": profile = .appRelaxed
-            case "newProject", "libraryStrict": profile = .libraryStrict
-            case "enterprise", "rustEquivalent", "rustInspired": profile = .rustInspired
+            case "standard": profile = .standard
+            case "apple-app": profile = .appleApp
+            case "server": profile = .server
+            case "library": profile = .library
+            case "critical": profile = .critical
             default: break
             }
         }
@@ -154,6 +154,8 @@ actor LSPServer {
         var maxFileLines = 200
         var maxFunctionLines = 50
         var maxCyclomaticComplexity = 10
+        var analysisScope: AnalysisScope = .production
+        var testPolicy: TestAnalysisPolicy = .relaxed
         
         if case .object(let thresholds) = settings["thresholds"] {
             if case .number(let val) = thresholds["maxFileLines"] {
@@ -177,6 +179,14 @@ actor LSPServer {
         if case .number(let val) = settings["maxCyclomaticComplexity"] {
             maxCyclomaticComplexity = Int(val)
         }
+        if case .string(let value) = settings["analysisScope"],
+           let parsed = AnalysisScope(rawValue: value) {
+            analysisScope = parsed
+        }
+        if case .string(let value) = settings["testPolicy"],
+           let parsed = TestAnalysisPolicy(rawValue: value) {
+            testPolicy = parsed
+        }
         
         // Create threshold configuration
         let thresholdConfig = ThresholdConfiguration(
@@ -195,7 +205,10 @@ actor LSPServer {
             conditionalSettings: [],
             thresholds: thresholdConfig,
             performanceSettings: PerformanceConfiguration(),
-            scopeSettings: ScopeConfiguration()
+            scopeSettings: ScopeConfiguration(
+                scope: analysisScope,
+                testPolicy: testPolicy
+            )
         )
         
         configuration = Configuration(
@@ -217,7 +230,7 @@ actor LSPServer {
         )
         
         // Recreate analyzer with new configuration
-        analyzer = Analyzer(configuration: configuration)
+        analyzer = Analyzer(configuration: configuration, projectRoot: workspaceRoot)
         log("Configuration applied: profile=\(profile), safety=\(safetyConfig.severity), useEnhancedRules=\(useEnhancedRules), maxFileLines=\(maxFileLines), maxFunctionLines=\(maxFunctionLines), maxCyclomaticComplexity=\(maxCyclomaticComplexity)")
     }
     
@@ -344,11 +357,18 @@ actor LSPServer {
         
         isInitialized = true
         
-        // Parse initialization options for configuration
-        if let params = params,
-           case .object(let paramsObj) = params,
-           case .object(let initOptions) = paramsObj["initializationOptions"] {
-            applyConfiguration(initOptions)
+        // Parse workspace identity and initialization options.
+        if let params = params, case .object(let paramsObj) = params {
+            if case .string(let rootURI) = paramsObj["rootUri"],
+               let rootURL = URL(string: rootURI),
+               rootURL.isFileURL {
+                workspaceRoot = rootURL.standardizedFileURL
+            } else if case .string(let rootPath) = paramsObj["rootPath"] {
+                workspaceRoot = URL(fileURLWithPath: rootPath).standardizedFileURL
+            }
+            if case .object(let initOptions) = paramsObj["initializationOptions"] {
+                applyConfiguration(initOptions)
+            }
         }
         
         // Return server capabilities
@@ -380,7 +400,7 @@ actor LSPServer {
         log("Server initialized successfully")
         
         // Initialize the analyzer
-        analyzer = Analyzer(configuration: configuration)
+        analyzer = Analyzer(configuration: configuration, projectRoot: workspaceRoot)
     }
     
     private func handleShutdown() -> JSON {
@@ -508,7 +528,7 @@ actor LSPServer {
             return .array([])
         }
         
-        guard let document = openDocuments[uri] else {
+        guard openDocuments[uri] != nil else {
             log("Code action: document not found")
             return .array([])
         }
@@ -645,9 +665,10 @@ actor LSPServer {
             markdown += "\n"
         }
         
-        // Add structured fix info
+        // Structured fixes are review-required suggestions in the initial v2
+        // release. They must not be presented as executable LSP code actions.
         if !violation.structuredFixes.isEmpty {
-            markdown += "### Quick Fixes Available\n\n"
+            markdown += "### Review-Required Suggestions\n\n"
             for fix in violation.structuredFixes {
                 markdown += "- **\(fix.title)**"
                 if let description = fix.description {
@@ -656,7 +677,7 @@ actor LSPServer {
                 markdown += "\n"
             }
             markdown += "\n"
-            markdown += "_Click the 💡 lightbulb to apply a fix_\n"
+            markdown += "_StrictSwift v2 does not automatically apply these suggestions._\n"
         }
         
         // Add context info if available
@@ -678,7 +699,7 @@ actor LSPServer {
     // MARK: - Analysis
     
     private func analyzeAndPublishDiagnostics(for document: OpenDocument) async {
-        guard let analyzer = analyzer else { 
+        guard analyzer != nil else {
             // No analyzer available
             return 
         }
@@ -697,8 +718,18 @@ actor LSPServer {
             try document.content.write(to: tempFile, atomically: true, encoding: .utf8)
             defer { try? FileManager.default.removeItem(at: tempFile) }
             
-            // Analyze the file
-            let violations = try await analyzer.analyze(paths: [tempFile.path])
+            // Classify using the real document path, then analyze the unsaved
+            // bytes with that authoritative role.
+            let classification = try SourceRoleClassifier(
+                projectRoot: workspaceRoot,
+                mappings: configuration.advanced.scopeSettings.roleMappings
+            ).classify(url)
+            let documentAnalyzer = Analyzer(
+                configuration: configuration,
+                projectRoot: workspaceRoot,
+                sourceRole: classification.role
+            )
+            let violations = try await documentAnalyzer.analyze(paths: [tempFile.path])
             
             // Convert violations to LSP diagnostics
             var diagnostics: [JSON] = []
@@ -726,9 +757,11 @@ actor LSPServer {
         case .info: severity = 3
         }
         
-        // Convert fixes to JSON for code actions
+        // Expose only behavior-equivalent fixes that are explicitly allowlisted.
+        // The initial v2 allowlist is empty, so review-required suggestions never
+        // become executable editor actions.
         var fixesArray: [JSON] = []
-        for fix in violation.structuredFixes {
+        for fix in violation.structuredFixes.filter(AutomaticFixPolicy.canApply) {
             var editsArray: [JSON] = []
             for edit in fix.edits {
                 let editJSON: JSON = .object([

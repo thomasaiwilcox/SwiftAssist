@@ -11,8 +11,9 @@ struct StrictSwiftPlugin: BuildToolPlugin {
             return []
         }
         
-        // Get the path to the swift-strict executable
-        let strictSwiftTool = try context.tool(named: "swift-strict")
+        // The executable target and public product deliberately share this
+        // name. Both SwiftPM and Xcode must materialize the same tool path.
+        let strictSwiftTool = try context.tool(named: "strictswift")
         
         // Find all Swift files in the target
         let swiftFiles = sourceTarget.sourceFiles(withSuffix: "swift").map(\.url)
@@ -24,11 +25,20 @@ struct StrictSwiftPlugin: BuildToolPlugin {
         // Look for configuration file
         let configPath = findConfigurationFile(in: context.package.directoryURL)
         
-        // Create output directory for reports
         let outputDir = context.pluginWorkDirectoryURL.appendingPathComponent("strictswift-reports")
+        let report = outputDir.appendingPathComponent("\(target.name).xcode.txt")
+        let stamp = outputDir.appendingPathComponent("\(target.name).stamp")
         
         // Build the command arguments
-        var arguments: [String] = ["check"]
+        var arguments: [String] = [
+            "check", "--profile", "standard", "--semantic", "off",
+            "--format", "xcode", "--fail-on-error", "false",
+            "--no-cache", "--no-violation-cache",
+            "--output", report.path, "--stamp", stamp.path,
+            "--scope", sourceTarget.kind == .test ? "tests" : "production",
+            "--source-role", sourceTarget.kind == .test ? "test" : "production",
+            "--target-name", target.name
+        ]
         
         // Add configuration file if found
         if let config = configPath {
@@ -36,27 +46,23 @@ struct StrictSwiftPlugin: BuildToolPlugin {
             arguments.append(config.path)
         }
         
-        // Use xcode format for inline warnings in Xcode/SwiftPM
-        arguments.append("--format")
-        arguments.append("xcode")
-        
-        // Don't fail on errors during build - just emit warnings
-        arguments.append("--fail-on-error")
-        arguments.append("false")
-        
         // Add all Swift source files for analysis
         for file in swiftFiles {
             arguments.append(file.path)
         }
         
-        // Create a prebuild command that runs analysis
-        // Using prebuildCommand so it runs before compilation and can emit diagnostics
+        var inputFiles = swiftFiles
+        if let configPath {
+            inputFiles.append(configPath)
+        }
+
         return [
-            .prebuildCommand(
+            .buildCommand(
                 displayName: "StrictSwift: Analyzing \(target.name)",
                 executable: strictSwiftTool.url,
                 arguments: arguments,
-                outputFilesDirectory: outputDir
+                inputFiles: inputFiles,
+                outputFiles: [report, stamp]
             )
         ]
     }
@@ -88,8 +94,7 @@ import XcodeProjectPlugin
 
 extension StrictSwiftPlugin: XcodeBuildToolPlugin {
     func createBuildCommands(context: XcodePluginContext, target: XcodeTarget) throws -> [Command] {
-        // Get the path to the swift-strict executable
-        let strictSwiftTool = try context.tool(named: "swift-strict")
+        let strictSwiftTool = try context.tool(named: "strictswift")
         
         // Find Swift files in the target
         let swiftFiles = target.inputFiles.filter { $0.type == .source && $0.url.pathExtension == "swift" }
@@ -101,11 +106,24 @@ extension StrictSwiftPlugin: XcodeBuildToolPlugin {
         // Look for configuration file
         let configPath = findConfigurationFile(in: context.xcodeProject.directoryURL)
         
-        // Create output directory for reports
         let outputDir = context.pluginWorkDirectoryURL.appendingPathComponent("strictswift-reports")
+        let report = outputDir.appendingPathComponent("\(target.displayName).xcode.txt")
+        let stamp = outputDir.appendingPathComponent("\(target.displayName).stamp")
+        let sourceClassification = xcodeSourceClassification(for: target)
+        if let warning = sourceClassification.warning {
+            Diagnostics.warning(warning)
+        }
         
         // Build the command arguments
-        var arguments: [String] = ["check"]
+        var arguments: [String] = [
+            "check", "--profile", "standard", "--semantic", "off",
+            "--format", "xcode", "--fail-on-error", "false",
+            "--no-cache", "--no-violation-cache",
+            "--output", report.path, "--stamp", stamp.path,
+            "--scope", sourceClassification.role == "test" ? "tests" : "production",
+            "--source-role", sourceClassification.role,
+            "--target-name", target.displayName
+        ]
         
         // Add configuration file if found
         if let config = configPath {
@@ -113,27 +131,51 @@ extension StrictSwiftPlugin: XcodeBuildToolPlugin {
             arguments.append(config.path)
         }
         
-        // Use xcode format for inline warnings in Xcode
-        arguments.append("--format")
-        arguments.append("xcode")
-        
-        // Don't fail on errors during build - just emit warnings
-        arguments.append("--fail-on-error")
-        arguments.append("false")
-        
         // Add all Swift files
         for file in swiftFiles {
             arguments.append(file.url.path)
         }
         
+        var inputFiles = swiftFiles.map(\.url)
+        if let configPath {
+            inputFiles.append(configPath)
+        }
+
         return [
-            .prebuildCommand(
+            .buildCommand(
                 displayName: "StrictSwift: Analyzing \(target.displayName)",
                 executable: strictSwiftTool.url,
                 arguments: arguments,
-                outputFilesDirectory: outputDir
+                inputFiles: inputFiles,
+                outputFiles: [report, stamp]
             )
         ]
+    }
+
+    private func xcodeSourceClassification(
+        for target: XcodeTarget
+    ) -> (role: String, warning: String?) {
+        guard let productKind = target.product?.kind else {
+            return (
+                "production",
+                "StrictSwift could not determine the product kind for '\(target.displayName)'; " +
+                    "treating the target as production."
+            )
+        }
+        guard case .other(let productIdentifier) = productKind else {
+            return ("production", nil)
+        }
+        let normalized = productIdentifier.lowercased()
+        if normalized.contains("unit-test") ||
+            normalized.contains("ui-testing") ||
+            normalized.contains("xctest") {
+            return ("test", nil)
+        }
+        return (
+            "production",
+            "StrictSwift does not recognize Xcode product identifier '\(productIdentifier)' " +
+                "for '\(target.displayName)'; treating the target as production."
+        )
     }
 }
 #endif
