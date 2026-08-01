@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 import Foundation
 
 /// Snapshot tests for ForceUnwrapRule to provide regression protection

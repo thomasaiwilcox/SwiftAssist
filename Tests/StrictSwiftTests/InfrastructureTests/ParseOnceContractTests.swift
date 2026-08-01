@@ -11,6 +11,8 @@ final class ParseOnceContractTests: XCTestCase {
             "Cohesion/RecompositionTopology.swift",
             // Verification parses newly rendered shadow-workspace output.
             "Cohesion/RecompositionVerification.swift",
+            // Transformation verification parses newly rendered candidate output.
+            "Transformation/TransformationEngine.swift",
             "Infrastructure/FixApplier.swift",
             "Infrastructure/SuppressionParser.swift",
         ])

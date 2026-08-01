@@ -1,13 +1,13 @@
 # Apple-platform deterministic surface census
 
-This census defines what StrictSwift may honestly prove for an Apple-platform
+This census defines what SwiftAssist may honestly prove for an Apple-platform
 Swift project. It is an admission policy, not a wish list: a rule is gateable
 only when its complete evidence source is present and bound to the exact source
 and project inputs being analyzed.
 
 ## Evidence classes
 
-| Evidence | What it can prove | StrictSwift behavior |
+| Evidence | What it can prove | SwiftAssist behavior |
 | --- | --- | --- |
 | Swift syntax | Exact written constructs and exact structural metrics | Analyze directly. |
 | Swift semantic/index data | The declaration or type a construct resolves to | Analyze only after authoritative resolution; otherwise abstain. |
@@ -144,7 +144,7 @@ repository.
 
 ## Producer status and later adapters
 
-StrictSwift now implements the evidence-normalization half of the first two
+SwiftAssist now implements the evidence-normalization half of the first two
 producer families:
 
 - exported Xcode/build settings, effective plists, privacy declarations,
@@ -154,7 +154,7 @@ producer families:
 - deterministic validation and merge for independently exported targets or
   invocations.
 
-StrictSwift intentionally does not acquire these exports by launching Xcode,
+SwiftAssist intentionally does not acquire these exports by launching Xcode,
 SwiftPM, the compiler, signing tools, or an Apple service. Consumer CI owns the
 authorized build and feeds its outputs to the producer.
 
@@ -166,5 +166,5 @@ and adapters, not more lexical rules:
 - archive signing/provisioning evidence;
 - test, sanitizer, accessibility-audit, and measured-performance evidence.
 
-Until those producers attest complete coverage, StrictSwift reports the
+Until those producers attest complete coverage, SwiftAssist reports the
 corresponding rules under `skippedRules` and does not gate.

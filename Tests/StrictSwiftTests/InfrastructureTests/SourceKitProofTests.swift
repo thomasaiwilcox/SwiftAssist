@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 /// Test that PROVES SourceKit C API is working by making a real cursor info query
 final class SourceKitProofTests: XCTestCase {

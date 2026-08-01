@@ -61,6 +61,8 @@ public final class Analyzer: Sendable {
 
     /// Analyze paths and return findings plus capability and abstention metadata.
     public func analyzeDetailed(paths: [String]) async throws -> AnalyzerResult {
+        try configuration.validate()
+        let snapshot = try await loadWorkspace(paths: paths)
         let scope = configuration.advanced.scopeSettings.scope
         let roles: [SourceRole] = scope == .all
             ? [.production, .test]
@@ -68,7 +70,7 @@ public final class Analyzer: Sendable {
         var groups: [SourceRole: RoleAnalysisResult] = [:]
         var warnings: Set<String> = []
         for role in roles {
-            let result = try await analyzeDetailed(paths: paths, role: role)
+            let result = try await analyzeDetailed(snapshot: snapshot, role: role)
             groups[role] = RoleAnalysisResult(
                 role: role,
                 violations: result.violations,
@@ -101,16 +103,11 @@ public final class Analyzer: Sendable {
         )
     }
 
-    private func analyzeDetailed(paths: [String], role: SourceRole) async throws -> AnalyzerResult {
-        // Programmatic callers receive the same schema-v2 contract enforcement
-        // as YAML callers; an invalid configuration never reaches file IO.
-        try configuration.validate()
-
-        // Find all Swift files
-        let selection = try selectSwiftFiles(in: paths, role: role)
-
-        // Parse source files
-        let sourceFiles = try await parseFiles(selection.files)
+    private func analyzeDetailed(
+        snapshot: WorkspaceSnapshot,
+        role: SourceRole
+    ) async throws -> AnalyzerResult {
+        let sourceFiles = snapshot.sourceFiles.filter { $0.sourceRole == role }
 
         // Analyze with rule engine
         let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
@@ -164,7 +161,7 @@ public final class Analyzer: Sendable {
             skippedRules: context.skippedRules,
             analysisScope: role == .test ? .tests : .production,
             groups: [:],
-            classificationWarnings: selection.warnings,
+            classificationWarnings: classificationWarnings(for: sourceFiles),
             sourceCount: filteredFiles.count,
             semanticStatus: semanticStatus,
             semanticStatuses: [role: semanticStatus]
@@ -174,6 +171,8 @@ public final class Analyzer: Sendable {
     /// Analyze with incremental caching support
     /// Returns violations and statistics about cache hits/misses
     public func analyzeIncremental(paths: [String]) async throws -> IncrementalAnalysisResult {
+        try configuration.validate()
+        let snapshot = try await loadWorkspace(paths: paths)
         let scope = configuration.advanced.scopeSettings.scope
         let roles: [SourceRole] = scope == .all
             ? [.production, .test]
@@ -183,7 +182,7 @@ public final class Analyzer: Sendable {
         var cachedCount = 0
         var analyzedCount = 0
         for role in roles {
-            let result = try await analyzeIncremental(paths: paths, role: role)
+            let result = try await analyzeIncremental(snapshot: snapshot, role: role)
             cachedCount += result.cachedFileCount
             analyzedCount += result.analyzedFileCount
             warnings.formUnion(result.classificationWarnings)
@@ -222,14 +221,12 @@ public final class Analyzer: Sendable {
     }
 
     private func analyzeIncremental(
-        paths: [String],
+        snapshot: WorkspaceSnapshot,
         role: SourceRole
     ) async throws -> IncrementalAnalysisResult {
-        try configuration.validate()
-
         guard let cache = cache else {
             // Fall back to regular analysis if no cache
-            let result = try await analyzeDetailed(paths: paths, role: role)
+            let result = try await analyzeDetailed(snapshot: snapshot, role: role)
             return IncrementalAnalysisResult(
                 violations: result.violations,
                 cachedFileCount: 0,
@@ -248,11 +245,7 @@ public final class Analyzer: Sendable {
         // Load cache from disk
         try await cache.load()
         
-        // Find all Swift files
-        let selection = try selectSwiftFiles(in: paths, role: role)
-        
-        // Parse source files
-        let sourceFiles = try await parseFiles(selection.files)
+        let sourceFiles = snapshot.sourceFiles.filter { $0.sourceRole == role }
         
         let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
         
@@ -378,7 +371,7 @@ public final class Analyzer: Sendable {
             capabilities: context.capabilities,
             skippedRules: context.skippedRules,
             analysisScope: role == .test ? .tests : .production,
-            classificationWarnings: selection.warnings,
+            classificationWarnings: classificationWarnings(for: filteredFiles),
             semanticStatus: semanticStatus,
             semanticStatuses: [role: semanticStatus]
         )
@@ -429,129 +422,45 @@ public final class Analyzer: Sendable {
         return await crossFileEngine.analyze(files, in: context, configuration: configuration)
     }
 
-    /// Find all Swift files in the given paths
-    private func findSwiftFiles(in paths: [String]) throws -> [URL] {
-        var allFiles: [URL] = []
-
-        for path in paths {
-            let url = URL(fileURLWithPath: path)
-            var isDirectory: ObjCBool = false
-
-            if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) {
-                if isDirectory.boolValue {
-                    // Recursively find Swift files
-                    allFiles.append(contentsOf: try findSwiftFilesInDirectory(url))
-                } else if url.pathExtension == "swift" {
-                    allFiles.append(url)
-                }
-            }
+    private func loadWorkspace(paths: [String]) async throws -> WorkspaceSnapshot {
+        let urls = paths.map {
+            URL(fileURLWithPath: $0, relativeTo: projectRoot).standardizedFileURL
         }
-
-        return allFiles.removingDuplicates()
-    }
-
-    private struct ClassifiedSource: Sendable {
-        let url: URL
-        let classification: SourceClassification
-    }
-
-    private struct SourceSelection: Sendable {
-        let files: [ClassifiedSource]
-        let warnings: [String]
-    }
-
-    private func selectSwiftFiles(in paths: [String], role: SourceRole) throws -> SourceSelection {
-        let urls = try findSwiftFiles(in: paths)
-        let classifier = SourceRoleClassifier(
-            projectRoot: projectRoot,
-            mappings: configuration.advanced.scopeSettings.roleMappings,
-            authoritativeRole: authoritativeSourceRole,
-            targetName: targetName
-        )
-        let pathContext = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
-        var files: [ClassifiedSource] = []
-        var warnings: Set<String> = []
-        for url in urls {
-            guard pathContext.isIncluded(url.path) else { continue }
-            let classification = try classifier.classify(url)
-            if classification.source == .assumedProduction {
-                warnings.insert(
-                    "Assumed production role for unclassified source '\(url.path)'."
-                )
-            }
-            guard classification.role == role else { continue }
-            files.append(ClassifiedSource(url: url, classification: classification))
-        }
-        return SourceSelection(
-            files: files.sorted { $0.url.path < $1.url.path },
-            warnings: warnings.sorted()
+        let workspaceRoot = analysisWorkspaceRoot(for: urls)
+        return try await WorkspaceLoader().load(
+            paths: urls,
+            projectRoot: workspaceRoot,
+            configuration: configuration,
+            authoritativeTarget: targetName,
+            authoritativeRole: authoritativeSourceRole
         )
     }
 
-    /// Find all Swift files in a directory recursively
-    private func findSwiftFilesInDirectory(_ directory: URL) throws -> [URL] {
-        var files: [URL] = []
-
-        let resourceKeys: [URLResourceKey] = [.isDirectoryKey, .nameKey]
-        guard let directoryEnumerator = FileManager.default.enumerator(
-            at: directory,
-            includingPropertiesForKeys: resourceKeys
-        ) else {
-            return files
+    private func analysisWorkspaceRoot(for urls: [URL]) -> URL {
+        let rootPath = projectRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolved = urls.map { $0.resolvingSymlinksInPath().standardizedFileURL }
+        if resolved.allSatisfy({ $0.path == rootPath || $0.path.hasPrefix(rootPath + "/") }) {
+            return projectRoot
         }
-
-        for case let fileURL as URL in directoryEnumerator {
-            let resourceValues = try fileURL.resourceValues(forKeys: Set(resourceKeys))
-
-            if resourceValues.isDirectory == true {
-                // Skip .build and other hidden directories
-                let name = resourceValues.name ?? ""
-                if name.hasPrefix(".") || name == "build" || name == "DerivedData" {
-                    directoryEnumerator.skipDescendants()
-                }
-            } else if fileURL.pathExtension == "swift" {
-                files.append(fileURL)
-            }
+        let roots = resolved.map { url -> URL in
+            var directory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) && directory.boolValue
+                ? url
+                : url.deletingLastPathComponent()
         }
-
-        return files
+        guard var components = roots.first?.pathComponents else { return projectRoot }
+        for root in roots.dropFirst() {
+            let candidate = root.pathComponents
+            components = Array(zip(components, candidate).prefix { $0 == $1 }.map(\.0))
+        }
+        return URL(fileURLWithPath: NSString.path(withComponents: components), isDirectory: true)
     }
 
-    /// Parse Swift files into SourceFile objects
-    private func parseFiles(_ sources: [ClassifiedSource]) async throws -> [SourceFile] {
-        return try await withThrowingTaskGroup(of: SourceFile.self, returning: [SourceFile].self) { group in
-            let orderedSources = sources.sorted { $0.url.path < $1.url.path }
-            let maximumConcurrency = max(1, configuration.maxJobs)
-            var files: [SourceFile] = []
-            var nextIndex = 0
-
-            while nextIndex < orderedSources.count && nextIndex < maximumConcurrency {
-                let source = orderedSources[nextIndex]
-                group.addTask {
-                    return try SourceFile(
-                        url: source.url,
-                        classification: source.classification
-                    )
-                }
-                nextIndex += 1
-            }
-
-            while let file = try await group.next() {
-                files.append(file)
-                if nextIndex < orderedSources.count {
-                    let source = orderedSources[nextIndex]
-                    group.addTask {
-                        return try SourceFile(
-                            url: source.url,
-                            classification: source.classification
-                        )
-                    }
-                    nextIndex += 1
-                }
-            }
-
-            return files.sorted { $0.url.path < $1.url.path }
-        }
+    private func classificationWarnings(for sourceFiles: [SourceFile]) -> [String] {
+        sourceFiles.compactMap { file in
+            guard file.classification.source == .assumedProduction else { return nil }
+            return "Assumed production role for unclassified source '\(file.path)'."
+        }.sorted()
     }
 
     /// Filter violations using baseline

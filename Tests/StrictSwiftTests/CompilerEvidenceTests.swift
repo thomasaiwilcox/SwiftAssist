@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class CompilerEvidenceTests: XCTestCase {
     func testSHA256UsesStandardDigest() {

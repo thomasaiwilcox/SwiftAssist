@@ -7,7 +7,7 @@ struct RecompositionProcessResult {
     let timedOut: Bool
 }
 
-enum RecompositionProcessRunner {
+enum CampaignProcessRunner {
     static func run(
         executable: String,
         arguments: [String],
@@ -121,7 +121,7 @@ enum RecompositionProcessRunner {
     }
 }
 
-final class RecompositionShadowWorkspace {
+final class CampaignShadowWorkspace {
     enum Mode: String {
         case gitWorktree = "git-worktree-with-overlay"
         case contentCopy = "content-copy"
@@ -147,7 +147,7 @@ final class RecompositionShadowWorkspace {
         self.worktreeRoot = worktreeRoot
     }
 
-    static func create(projectRoot: URL) throws -> RecompositionShadowWorkspace {
+    static func create(projectRoot: URL) throws -> CampaignShadowWorkspace {
         let container = FileManager.default.temporaryDirectory
             .appendingPathComponent("strictswift-recompose-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
@@ -157,7 +157,7 @@ final class RecompositionShadowWorkspace {
 
         if let repositoryRoot = gitRepositoryRoot(containing: projectRoot) {
             let worktree = container.appendingPathComponent("worktree")
-            let add = RecompositionProcessRunner.run(
+            let add = CampaignProcessRunner.run(
                 executable: "git",
                 arguments: [
                     "-C", repositoryRoot.path, "worktree", "add", "--detach",
@@ -180,7 +180,7 @@ final class RecompositionShadowWorkspace {
                         to: shadowRoot,
                         removeExtraneous: true
                     )
-                    return RecompositionShadowWorkspace(
+                    return CampaignShadowWorkspace(
                         root: shadowRoot,
                         mode: .gitWorktree,
                         container: container,
@@ -188,7 +188,7 @@ final class RecompositionShadowWorkspace {
                         worktreeRoot: worktree
                     )
                 } catch {
-                    _ = RecompositionProcessRunner.run(
+                    _ = CampaignProcessRunner.run(
                         executable: "git",
                         arguments: [
                             "-C", repositoryRoot.path, "worktree", "remove",
@@ -206,7 +206,7 @@ final class RecompositionShadowWorkspace {
         let copy = container.appendingPathComponent("workspace")
         try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
         try synchronizeContent(from: projectRoot, to: copy, removeExtraneous: false)
-        return RecompositionShadowWorkspace(
+        return CampaignShadowWorkspace(
             root: copy,
             mode: .contentCopy,
             container: container
@@ -215,7 +215,7 @@ final class RecompositionShadowWorkspace {
 
     func cleanup() {
         if let repositoryRoot, let worktreeRoot {
-            _ = RecompositionProcessRunner.run(
+            _ = CampaignProcessRunner.run(
                 executable: "git",
                 arguments: [
                     "-C", repositoryRoot.path, "worktree", "remove",
@@ -326,7 +326,7 @@ final class RecompositionShadowWorkspace {
     }
 
     private static func gitRepositoryRoot(containing projectRoot: URL) -> URL? {
-        let result = RecompositionProcessRunner.run(
+        let result = CampaignProcessRunner.run(
             executable: "git",
             arguments: ["-C", projectRoot.path, "rev-parse", "--show-toplevel"],
             workingDirectory: projectRoot,

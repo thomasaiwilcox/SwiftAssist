@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 /// Tests for graph-enhanced rules
 final class GraphEnhancedRulesTests: XCTestCase {

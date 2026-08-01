@@ -35,10 +35,12 @@ struct RecompositionTopologyResolver: Sendable {
     func resolve(_ inventory: SourceDocumentInventory) -> RecompositionResolvedTopology {
         let sourceFile = inventory.sourceFile
         if let target = sourceFile.targetName, !target.isEmpty {
-            let provenance: RecompositionTopologyProvenance =
-                sourceFile.classification.source == .configuredMapping
-                ? .configured
-                : .explicitTarget
+            let provenance: RecompositionTopologyProvenance
+            switch sourceFile.classification.source {
+            case .configuredMapping: provenance = .configured
+            case .swiftPackage: provenance = .swiftPM
+            default: provenance = .explicitTarget
+            }
             return RecompositionResolvedTopology(
                 target: target,
                 role: sourceFile.sourceRole,
@@ -157,7 +159,7 @@ struct RecompositionTopologyResolver: Sendable {
     }
 }
 
-private struct SwiftPackageTargetMembership {
+struct SwiftPackageTargetMembership: Sendable {
     let target: String
     let role: SourceRole
     let sourceRoots: [String]
@@ -173,7 +175,7 @@ private struct SwiftPackageTargetMembership {
     }
 }
 
-private enum SwiftPackageTopologyLoader {
+enum SwiftPackageTopologyLoader {
     static func load(projectRoot: URL) -> [SwiftPackageTargetMembership] {
         let manifestURL = projectRoot.appendingPathComponent("Package.swift")
         guard let source = try? String(contentsOf: manifestURL, encoding: .utf8) else {

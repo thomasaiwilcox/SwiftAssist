@@ -1,6 +1,6 @@
-# Contributing to StrictSwift
+# Contributing to SwiftAssist
 
-Thank you for your interest in contributing to StrictSwift! This document provides guidelines and information for contributors.
+Thank you for contributing to SwiftAssist.
 
 ## Development Setup
 
@@ -15,8 +15,8 @@ Thank you for your interest in contributing to StrictSwift! This document provid
 1. Fork the repository
 2. Clone your fork locally
    ```bash
-   git clone https://github.com/your-username/StrictSwift.git
-   cd StrictSwift
+   git clone https://github.com/your-username/SwiftAssist.git
+   cd SwiftAssist
    ```
 
 3. Create a feature branch
@@ -26,29 +26,33 @@ Thank you for your interest in contributing to StrictSwift! This document provid
 
 4. Build the project
    ```bash
-   swift build
+   swift build -c release --scratch-path /tmp/swiftassist-build
    ```
 
 5. Run tests to ensure everything works
    ```bash
-   swift test
+   Scripts/run-tests.sh
    ```
 
 ## Project Structure
 
 ```
-StrictSwift/
+SwiftAssist/
 ├── Sources/
-│   ├── StrictSwiftCLI/          # Command-line interface
-│   └── StrictSwiftCore/        # Core analysis engine
-│       ├── AST/                 # SwiftSyntax abstractions
-│       ├── Configuration/        # Configuration management
-│       ├── Reporting/          # Output formatting
-│       └── Rules/               # Analysis rules
+│   ├── StrictSwiftCLI/          # SwiftAssist command-line source path
+│   ├── StrictSwiftCore/         # SwiftAssistCore implementation source path
+│   │   ├── AST/                 # SwiftSyntax abstractions
+│   │   ├── Configuration/       # Configuration management
+│   │   ├── Reporting/           # Output formatting
+│   │   ├── Rules/               # Analysis rules
+│   │   ├── Workspace/           # Shared repository snapshot and queries
+│   │   └── Transformation/      # Recipes and campaign runtime
+│   ├── StrictSwiftCoreCompatibility/ # Legacy module re-export
+│   └── StrictSwiftLSP/          # Language server source path
 ├── Tests/
 │   ├── Fixtures/               # Test files for analysis
 │   └── StrictSwiftTests/       # Test suite
-└── .github/                    # GitHub workflows and templates
+└── .github/                    # Issue, pull-request, and coding-agent guidance
 ```
 
 ## Adding New Rules
@@ -112,17 +116,17 @@ private final class YourRuleVisitor: SyntaxAnyVisitor {
 
 ### Run All Tests
 ```bash
-swift test
+Scripts/run-tests.sh
 ```
 
 ### Run Specific Test Suite
 ```bash
-swift test --filter YourRuleTests
+Scripts/run-tests.sh --filter YourRuleTests
 ```
 
 ### Run Tests with Verbose Output
 ```bash
-swift test --verbose
+Scripts/run-tests.sh --verbose
 ```
 
 ## Code Style
@@ -166,18 +170,17 @@ Examples:
 
 ## Release Process
 
-Releases are handled automatically through GitHub Actions when a tag is pushed:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
+GitHub-hosted release and CI automation is intentionally absent. Before a
+release, run the complete test suite, an isolated release build, generated
+documentation comparisons, the plugin-consumer checks, and
+`Scripts/run-performance-gates.sh`. Release publication will be documented when
+the replacement automation is designed.
 
 ## Getting Help
 
-- Check existing [Issues](https://github.com/thomasaiwilcox/StrictSwift/issues)
-- Read the [Documentation](https://github.com/thomasaiwilcox/StrictSwift)
-- Join discussions in [Discussions](https://github.com/thomasaiwilcox/StrictSwift/discussions)
+- Check existing [Issues](https://github.com/thomasaiwilcox/SwiftAssist/issues)
+- Read the [Documentation](https://github.com/thomasaiwilcox/SwiftAssist)
+- Join discussions in [Discussions](https://github.com/thomasaiwilcox/SwiftAssist/discussions)
 
 ## License
 

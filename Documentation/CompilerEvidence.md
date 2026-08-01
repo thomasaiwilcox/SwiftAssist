@@ -1,13 +1,13 @@
 # Compiler evidence schema v2
 
-StrictSwift does not invoke a project compiler during ordinary syntax analysis.
+SwiftAssist does not invoke a project compiler during ordinary syntax analysis.
 Compiler-aware CI supplies a separate JSON manifest produced alongside the
 project's authoritative Swift or Xcode build. This keeps local/plugin analysis
 fast while preventing lexical guesses from becoming deterministic findings.
 
 ## Trust boundary
 
-StrictSwift accepts compiler evidence only when all of these conditions hold:
+SwiftAssist accepts compiler evidence only when all of these conditions hold:
 
 - `schema` is exactly `2` and `format` is `strictswift-compiler-evidence`;
 - every invocation has a unique ID, compiler version, module name, SHA-256 of
@@ -80,7 +80,7 @@ sources or captured artifacts.
 
 ## Built-in producer
 
-StrictSwift can normalize an already captured compiler invocation. It still
+SwiftAssist can normalize an already captured compiler invocation. It still
 does not run the compiler: the consumer build owns compilation and writes an
 argument-vector JSON file plus the complete UTF-8 diagnostic stream.
 
@@ -111,8 +111,8 @@ registered compiler-provenance rules explicitly:
       "id": "compile-App",
       "moduleName": "App",
       "compilerVersion": "Swift version 6.3",
-      "arguments": ".strictswift/exports/app-arguments.json",
-      "diagnostics": ".strictswift/exports/app-diagnostics.txt",
+      "arguments": ".swiftassist/exports/app-arguments.json",
+      "diagnostics": ".swiftassist/exports/app-diagnostics.txt",
       "exitStatus": 0,
       "diagnosticsComplete": true,
       "sources": ["Sources/App/App.swift"],
@@ -125,16 +125,16 @@ registered compiler-provenance rules explicitly:
 Generate and validate the manifest:
 
 ```bash
-strictswift evidence generate-compiler .strictswift/compiler-evidence-spec.json \
+swiftassist evidence generate-compiler .swiftassist/compiler-evidence-spec.json \
   --project-root . \
-  --output .strictswift/compiler-evidence.json
+  --output .swiftassist/compiler-evidence.json
 ```
 
 Generation fails if a primary warning/error lacks a stable diagnostic ID, a
 covered rule has no explicit mapping, a mapped location is outside its declared
 source, required compiler flags are absent, or any path escapes the project
 root. Unmapped diagnostic IDs remain compiler output but do not become
-StrictSwift findings. Diagnostic message text never selects a rule.
+SwiftAssist findings. Diagnostic message text never selects a rule.
 
 ## Fact kinds
 
@@ -148,7 +148,7 @@ StrictSwift findings. Diagnostic message text never selects a rule.
 `isMainActorIsolated: "true"` and `knownBlockingAPI: "true"`.
 `critical-section-await` resolved calls must provide `lockDeclarationUSR` and
 `lockScope`. These facts allow the producer to prove declaration identity and
-context without asking StrictSwift to guess from a method spelling.
+context without asking SwiftAssist to guess from a method spelling.
 
 `api-availability` and `app-extension-api` accept only
 `compiler-diagnostic` facts from the effective target or extension build.
@@ -158,7 +158,7 @@ context without asking StrictSwift to guess from a method spelling.
 Validate an adapter output without running analysis:
 
 ```bash
-strictswift evidence validate .strictswift/compiler-evidence.json \
+swiftassist evidence validate .swiftassist/compiler-evidence.json \
   --kind compiler \
   --project-root .
 ```
@@ -166,10 +166,10 @@ strictswift evidence validate .strictswift/compiler-evidence.json \
 Independently generated target manifests can be combined after validation:
 
 ```bash
-strictswift evidence merge .strictswift/App.json .strictswift/Widget.json \
+swiftassist evidence merge .swiftassist/App.json .swiftassist/Widget.json \
   --kind compiler \
   --project-root . \
-  --output .strictswift/compiler-evidence.json
+  --output .swiftassist/compiler-evidence.json
 ```
 
 Merge rejects duplicate invocation IDs, combines coverage deterministically,
@@ -178,8 +178,8 @@ and removes exact duplicate findings.
 Use either the configuration key or the CLI override:
 
 ```bash
-strictswift ci Sources \
-  --compiler-evidence .strictswift/compiler-evidence.json \
+swiftassist ci Sources \
+  --compiler-evidence .swiftassist/compiler-evidence.json \
   --require-capabilities compiler \
   --format sarif
 ```

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class ProductionScopeTests: XCTestCase {
     func testLegacyAnalyzeTestsDecodesAndConflictsAreRejected() throws {

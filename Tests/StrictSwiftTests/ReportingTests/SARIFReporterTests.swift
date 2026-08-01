@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class SARIFReporterTests: XCTestCase {
     
@@ -66,7 +66,7 @@ final class SARIFReporterTests: XCTestCase {
         let tool = runs?.first?["tool"] as? [String: Any]
         let driver = tool?["driver"] as? [String: Any]
         
-        XCTAssertEqual(driver?["name"] as? String, "StrictSwift")
+        XCTAssertEqual(driver?["name"] as? String, "SwiftAssist")
         XCTAssertNotNil(driver?["version"])
     }
     

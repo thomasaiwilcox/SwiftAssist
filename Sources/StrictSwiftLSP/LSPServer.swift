@@ -1,10 +1,10 @@
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 // MARK: - LSP Server Entry Point
 
 @main
-struct StrictSwiftLSP {
+struct SwiftAssistLSP {
     static func main() async {
         let server = LSPServer()
         await server.run()
@@ -13,7 +13,7 @@ struct StrictSwiftLSP {
 
 // MARK: - LSP Server
 
-/// Language Server Protocol implementation for StrictSwift
+/// Language Server Protocol implementation for SwiftAssist.
 actor LSPServer {
     private var transport: JSONRPCTransport
     private var isRunning = true
@@ -239,11 +239,11 @@ actor LSPServer {
         guard let params = params,
               case .object(let obj) = params,
               case .object(let settings) = obj["settings"],
-              case .object(let strictswift) = settings["strictswift"] else {
+              case .object(let swiftassist) = settings["swiftassist"] ?? settings["strictswift"] else {
             return
         }
         
-        applyConfiguration(strictswift)
+        applyConfiguration(swiftassist)
         
         // Re-analyze all open documents
         for (_, document) in openDocuments {
@@ -259,7 +259,7 @@ actor LSPServer {
     }
     
     func run() async {
-        log("StrictSwift LSP Server starting...")
+        log("SwiftAssist LSP Server starting...")
         
         while isRunning {
             do {
@@ -281,7 +281,7 @@ actor LSPServer {
             }
         }
         
-        log("StrictSwift LSP Server stopped.")
+        log("SwiftAssist LSP Server stopped.")
     }
     
     // MARK: - Message Handling
@@ -390,8 +390,8 @@ actor LSPServer {
                 "hoverProvider": .bool(true)
             ]),
             "serverInfo": .object([
-                "name": .string("StrictSwift LSP"),
-                "version": .string("0.11.0")
+                "name": .string("SwiftAssist LSP"),
+                "version": .string(SwiftAssistVersion.current)
             ])
         ])
     }
@@ -665,8 +665,8 @@ actor LSPServer {
             markdown += "\n"
         }
         
-        // Structured fixes are review-required suggestions in the initial v2
-        // release. They must not be presented as executable LSP code actions.
+        // Structured fixes are review-required suggestions. They must not be
+        // presented as executable LSP code actions.
         if !violation.structuredFixes.isEmpty {
             markdown += "### Review-Required Suggestions\n\n"
             for fix in violation.structuredFixes {
@@ -677,7 +677,7 @@ actor LSPServer {
                 markdown += "\n"
             }
             markdown += "\n"
-            markdown += "_StrictSwift v2 does not automatically apply these suggestions._\n"
+            markdown += "_SwiftAssist does not automatically apply these suggestions._\n"
         }
         
         // Add context info if available
@@ -758,8 +758,8 @@ actor LSPServer {
         }
         
         // Expose only behavior-equivalent fixes that are explicitly allowlisted.
-        // The initial v2 allowlist is empty, so review-required suggestions never
-        // become executable editor actions.
+        // The v3 allowlist is empty, so review-required suggestions never become
+        // executable editor actions.
         var fixesArray: [JSON] = []
         for fix in violation.structuredFixes.filter(AutomaticFixPolicy.canApply) {
             var editsArray: [JSON] = []
@@ -801,7 +801,7 @@ actor LSPServer {
         return .object([
             "range": rangeJSON,
             "severity": .number(Double(severity)),
-            "source": .string("strictswift"),
+            "source": .string("swiftassist"),
             "code": .string(violation.ruleId),
             "message": .string(violation.message),
             "data": .object([

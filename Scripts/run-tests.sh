@@ -17,7 +17,7 @@ readonly SCRATCH_PATH="$(cd "$scratch_path" && pwd -P)"
 
 case "$SCRATCH_PATH/" in
     "$REPOSITORY_ROOT/"*)
-        echo "StrictSwift tests require scratch data outside the repository." >&2
+        echo "SwiftAssist tests require scratch data outside the repository." >&2
         echo "resolved_repository=$REPOSITORY_ROOT" >&2
         echo "resolved_scratch=$SCRATCH_PATH" >&2
         exit 64

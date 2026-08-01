@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 /// Run analysis in CI mode with deterministic output
 struct CICommand: AsyncParsableCommand {

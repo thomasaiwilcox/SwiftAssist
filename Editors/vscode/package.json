@@ -1,8 +1,8 @@
 {
-    "name": "strictswift",
-    "displayName": "StrictSwift",
+    "name": "swiftassist",
+    "displayName": "SwiftAssist",
     "description": "Evidence-tiered Swift analysis with deterministic diagnostics and review-required advisory findings.",
-    "version": "0.12.6",
+    "version": "3.0.0",
     "publisher": "strictswift",
     "license": "MIT",
     "icon": "images/icon.png",
@@ -35,24 +35,19 @@
     "main": "./out/extension.js",
     "contributes": {
         "configuration": {
-            "title": "StrictSwift",
+            "title": "SwiftAssist",
             "properties": {
-                "strictswift.enable": {
+                "swiftassist.enable": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Enable StrictSwift linting"
+                    "description": "Enable SwiftAssist linting"
                 },
-                "strictswift.serverPath": {
+                "swiftassist.serverPath": {
                     "type": "string",
                     "default": "",
-                    "description": "Path to the strictswift-lsp executable. If empty, will search in PATH and common locations."
+                    "description": "Path to the swiftassist-lsp executable. If empty, will search in PATH and common locations."
                 },
-                "strictswift.configPath": {
-                    "type": "string",
-                    "default": "",
-                    "description": "Path to the StrictSwift configuration file (.strictswift.yml). If empty, will search in workspace root."
-                },
-                "strictswift.profile": {
+                "swiftassist.profile": {
                     "type": "string",
                     "enum": [
                         "standard",
@@ -71,17 +66,17 @@
                     "default": "standard",
                     "description": "Analysis profile preset"
                 },
-                "strictswift.useEnhancedRules": {
+                "swiftassist.useEnhancedRules": {
                     "type": "boolean",
                     "default": false,
                     "description": "Enable graph-enhanced rules for cross-file analysis. Provides coupling metrics, dead code detection, and more accurate circular dependency detection. Requires more memory but catches more issues."
                 },
-                "strictswift.rules.safety.enabled": {
+                "swiftassist.rules.safety.enabled": {
                     "type": "boolean",
                     "default": true,
                     "description": "Enable safety rules (force unwrap, force try, fatal error)"
                 },
-                "strictswift.rules.safety.severity": {
+                "swiftassist.rules.safety.severity": {
                     "type": "string",
                     "enum": [
                         "error",
@@ -92,12 +87,12 @@
                     "default": "error",
                     "description": "Severity level for safety rule violations"
                 },
-                "strictswift.rules.concurrency.enabled": {
+                "swiftassist.rules.concurrency.enabled": {
                     "type": "boolean",
                     "default": true,
                     "description": "Enable concurrency rules (actor isolation, data races, sendable)"
                 },
-                "strictswift.rules.concurrency.severity": {
+                "swiftassist.rules.concurrency.severity": {
                     "type": "string",
                     "enum": [
                         "error",
@@ -108,12 +103,12 @@
                     "default": "error",
                     "description": "Severity level for concurrency rule violations"
                 },
-                "strictswift.rules.memory.enabled": {
+                "swiftassist.rules.memory.enabled": {
                     "type": "boolean",
                     "default": true,
                     "description": "Enable memory rules (retain cycles, escaping references)"
                 },
-                "strictswift.rules.memory.severity": {
+                "swiftassist.rules.memory.severity": {
                     "type": "string",
                     "enum": [
                         "error",
@@ -124,12 +119,12 @@
                     "default": "error",
                     "description": "Severity level for memory rule violations"
                 },
-                "strictswift.rules.architecture.enabled": {
+                "swiftassist.rules.architecture.enabled": {
                     "type": "boolean",
                     "default": true,
                     "description": "Enable architecture rules (god classes, circular dependencies)"
                 },
-                "strictswift.rules.architecture.severity": {
+                "swiftassist.rules.architecture.severity": {
                     "type": "string",
                     "enum": [
                         "error",
@@ -140,12 +135,12 @@
                     "default": "warning",
                     "description": "Severity level for architecture rule violations"
                 },
-                "strictswift.rules.complexity.enabled": {
+                "swiftassist.rules.complexity.enabled": {
                     "type": "boolean",
                     "default": true,
                     "description": "Enable complexity rules (cyclomatic complexity, nesting depth, function length)"
                 },
-                "strictswift.rules.complexity.severity": {
+                "swiftassist.rules.complexity.severity": {
                     "type": "string",
                     "enum": [
                         "error",
@@ -156,33 +151,33 @@
                     "default": "warning",
                     "description": "Severity level for complexity rule violations"
                 },
-                "strictswift.maxFileLines": {
+                "swiftassist.maxFileLines": {
                     "type": "integer",
                     "default": 200,
                     "minimum": 50,
                     "maximum": 2000,
                     "description": "Maximum number of lines per file before triggering a warning. Set higher for more tolerance, lower for stricter enforcement."
                 },
-                "strictswift.maxFunctionLines": {
+                "swiftassist.maxFunctionLines": {
                     "type": "integer",
                     "default": 50,
                     "minimum": 10,
                     "maximum": 500,
                     "description": "Maximum number of lines per function before triggering a warning."
                 },
-                "strictswift.maxCyclomaticComplexity": {
+                "swiftassist.maxCyclomaticComplexity": {
                     "type": "integer",
                     "default": 10,
                     "minimum": 3,
                     "maximum": 50,
                     "description": "Maximum cyclomatic complexity per function before triggering a warning."
                 },
-                "strictswift.rules.performance.enabled": {
+                "swiftassist.rules.performance.enabled": {
                     "type": "boolean",
                     "default": true,
                     "description": "Enable performance rules (ARC churn, repeated allocations)"
                 },
-                "strictswift.rules.performance.severity": {
+                "swiftassist.rules.performance.severity": {
                     "type": "string",
                     "enum": [
                         "error",
@@ -193,7 +188,7 @@
                     "default": "hint",
                     "description": "Severity level for performance rule violations"
                 },
-                "strictswift.excludePaths": {
+                "swiftassist.excludePaths": {
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -206,7 +201,7 @@
                     ],
                     "description": "Glob patterns for files/folders to exclude from analysis"
                 },
-                "strictswift.includePaths": {
+                "swiftassist.includePaths": {
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -214,7 +209,7 @@
                     "default": [],
                     "description": "Glob patterns for files/folders to include. Empty means include all Swift files."
                 },
-                "strictswift.analysisScope": {
+                "swiftassist.analysisScope": {
                     "type": "string",
                     "enum": [
                         "production",
@@ -224,7 +219,7 @@
                     "default": "production",
                     "description": "Select production sources, test sources, or both."
                 },
-                "strictswift.testPolicy": {
+                "swiftassist.testPolicy": {
                     "type": "string",
                     "enum": [
                         "relaxed",
@@ -234,7 +229,7 @@
                     "default": "relaxed",
                     "description": "Rule policy used when test sources are explicitly analyzed."
                 },
-                "strictswift.trace.server": {
+                "swiftassist.trace.server": {
                     "type": "string",
                     "enum": [
                         "off",
@@ -242,34 +237,26 @@
                         "verbose"
                     ],
                     "default": "off",
-                    "description": "Traces the communication between VS Code and the StrictSwift language server"
+                    "description": "Traces the communication between VS Code and the SwiftAssist language server"
                 }
             }
         },
         "commands": [
             {
-                "command": "strictswift.restart",
-                "title": "StrictSwift: Restart Language Server"
+                "command": "swiftassist.restart",
+                "title": "SwiftAssist: Restart Language Server"
             },
             {
-                "command": "strictswift.analyze",
-                "title": "StrictSwift: Analyze Current File"
+                "command": "swiftassist.analyze",
+                "title": "SwiftAssist: Analyze Current File"
             },
             {
-                "command": "strictswift.analyzeWorkspace",
-                "title": "StrictSwift: Analyze Workspace"
+                "command": "swiftassist.showProfile",
+                "title": "SwiftAssist: Show Current Profile"
             },
             {
-                "command": "strictswift.fixAll",
-                "title": "StrictSwift: Show Autofix Status"
-            },
-            {
-                "command": "strictswift.showProfile",
-                "title": "StrictSwift: Show Current Profile"
-            },
-            {
-                "command": "strictswift.generateConfig",
-                "title": "StrictSwift: Generate Configuration File"
+                "command": "swiftassist.generateConfig",
+                "title": "SwiftAssist: Generate Configuration File"
             }
         ]
     },
@@ -290,10 +277,10 @@
     },
     "repository": {
         "type": "git",
-        "url": "https://github.com/strictswift/strictswift"
+        "url": "https://github.com/thomasaiwilcox/SwiftAssist"
     },
     "bugs": {
-        "url": "https://github.com/strictswift/strictswift/issues"
+        "url": "https://github.com/thomasaiwilcox/SwiftAssist/issues"
     },
-    "homepage": "https://github.com/strictswift/strictswift#readme"
+    "homepage": "https://github.com/thomasaiwilcox/SwiftAssist#readme"
 }

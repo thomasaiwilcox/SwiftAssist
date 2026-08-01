@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -ne 1 || ! -x "$1" ]]; then
-    echo "usage: $0 /absolute/path/to/strictswift" >&2
+    echo "usage: $0 /absolute/path/to/swiftassist" >&2
     exit 64
 fi
 
@@ -11,18 +11,18 @@ if command -v realpath >/dev/null 2>&1; then
 else
     resolved_binary="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
 fi
-readonly STRICTSWIFT_BINARY="$resolved_binary"
+readonly SWIFTASSIST_BINARY="$resolved_binary"
 
-case "$STRICTSWIFT_BINARY" in
+case "$SWIFTASSIST_BINARY" in
     */debug/*)
         echo "Refusing to apply release performance limits to a debug executable." >&2
-        echo "resolved_binary=$STRICTSWIFT_BINARY" >&2
-        echo "Build with: swift build -c release --scratch-path /absolute/external/strictswift-build" >&2
+        echo "resolved_binary=$SWIFTASSIST_BINARY" >&2
+        echo "Build with: swift build -c release --scratch-path /absolute/external/swiftassist-build" >&2
         exit 65
         ;;
 esac
 
-readonly PERFORMANCE_ROOT="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/strictswift-performance.XXXXXX")"
+readonly PERFORMANCE_ROOT="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/swiftassist-performance.XXXXXX")"
 readonly SYNTHETIC_ROOT="$PERFORMANCE_ROOT/synthetic"
 readonly INCREMENTAL_ROOT="$PERFORMANCE_ROOT/incremental"
 readonly MAX_SYNTAX_SECONDS="8.0"
@@ -49,8 +49,8 @@ write_configuration() {
         > "$destination"
 }
 
-write_configuration "$SYNTHETIC_ROOT/.strictswift.yml"
-write_configuration "$INCREMENTAL_ROOT/.strictswift.yml"
+write_configuration "$SYNTHETIC_ROOT/.swiftassist.yml"
+write_configuration "$INCREMENTAL_ROOT/.swiftassist.yml"
 
 # Exactly 100,000 valid Swift source lines. Unique declarations prevent the
 # parser or analyzer from treating the fixture as repeated identical text.
@@ -91,8 +91,8 @@ measure() {
     PERFORMANCE_RSS="$rss"
 }
 
-echo "strictswift_binary=$STRICTSWIFT_BINARY"
-echo "strictswift_version=$("$STRICTSWIFT_BINARY" --version)"
+echo "swiftassist_binary=$SWIFTASSIST_BINARY"
+echo "swiftassist_version=$("$SWIFTASSIST_BINARY" --version)"
 echo "hardware_os=$(uname -a)"
 echo "hardware_arch=$(uname -m)"
 if command -v sysctl >/dev/null 2>&1; then
@@ -100,8 +100,8 @@ if command -v sysctl >/dev/null 2>&1; then
 fi
 
 measure synthetic "$SYNTHETIC_ROOT" \
-    "$STRICTSWIFT_BINARY" check Sources \
-    --config .strictswift.yml --semantic off --format json \
+    "$SWIFTASSIST_BINARY" check Sources \
+    --config .swiftassist.yml --semantic off --format json \
     --fail-on-error false --no-cache --no-violation-cache
 
 awk -v actual="$PERFORMANCE_ELAPSED" -v limit="$MAX_SYNTAX_SECONDS" \
@@ -115,19 +115,19 @@ fi
 # subsequent whole-project command.
 (
     cd "$INCREMENTAL_ROOT"
-    "$STRICTSWIFT_BINARY" check Sources \
-        --config .strictswift.yml --semantic off --format json \
+    "$SWIFTASSIST_BINARY" check Sources \
+        --config .swiftassist.yml --semantic off --format json \
         --fail-on-error false --no-violation-cache \
         > "$PERFORMANCE_ROOT/incremental-seed.stdout"
 )
 printf '%s\n' 'let one_file_change: Int = 1' >> "$INCREMENTAL_ROOT/Sources/File1.swift"
 
 measure incremental "$INCREMENTAL_ROOT" \
-    "$STRICTSWIFT_BINARY" check Sources \
-    --config .strictswift.yml --semantic off --format json \
+    "$SWIFTASSIST_BINARY" check Sources \
+    --config .swiftassist.yml --semantic off --format json \
     --fail-on-error false --no-violation-cache
 
 awk -v actual="$PERFORMANCE_ELAPSED" -v limit="$MAX_INCREMENTAL_SECONDS" \
     'BEGIN { if (actual > limit) { printf "incremental time %.3fs exceeds %.3fs\n", actual, limit > "/dev/stderr"; exit 1 } }'
 
-echo "StrictSwift performance gates passed."
+echo "SwiftAssist performance gates passed."

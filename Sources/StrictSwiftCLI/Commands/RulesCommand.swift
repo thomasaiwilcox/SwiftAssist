@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 /// Emit the canonical v2 rule registry for documentation and integrations.
 struct RulesCommand: ParsableCommand {
@@ -41,7 +41,7 @@ struct RulesCommand: ParsableCommand {
 
     private func renderMarkdown(_ descriptors: [RuleDescriptor]) -> String {
         var lines = [
-            "# StrictSwift v2 Rule Registry",
+            "# SwiftAssist v3 Rule Registry (analysis schema 2)",
             "",
             "Generated from the executable registry. Do not edit rule counts by hand.",
             "",

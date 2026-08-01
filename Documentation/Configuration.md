@@ -1,6 +1,6 @@
-# StrictSwift schema-v2 configuration
+# SwiftAssist schema-v2 configuration
 
-Every persisted configuration must declare `schema: 2`. Missing and older schemas are rejected; StrictSwift does not silently translate v1 files.
+Every persisted configuration must declare `schema: 2`. Missing and older schemas are rejected; SwiftAssist does not silently translate v1 files.
 
 ## Minimal configuration
 
@@ -16,7 +16,7 @@ profile before category defaults are merged.
 
 ## Production and test source scopes
 
-StrictSwift classifies sources before parsing or building project graphs, so
+SwiftAssist classifies sources before parsing or building project graphs, so
 test-only references cannot change production dead-code, dependency, ownership,
 or evidence-coverage results.
 
@@ -148,10 +148,10 @@ advanced:
 ```
 
 Mapping values use `pattern=name`; dependency edges use `source->destination`.
-StrictSwift never infers a layer or Xcode module from type names. Malformed
+SwiftAssist never infers a layer or Xcode module from type names. Malformed
 mappings and edges are rejected while loading the configuration.
 
-Unknown schema keys, rule IDs, option names, and option value types are actionable configuration errors. Misspelled keys never silently fall back to defaults. The options declared by `strictswift rules --format json` are authoritative.
+Unknown schema keys, rule IDs, option names, and option value types are actionable configuration errors. Misspelled keys never silently fall back to defaults. The options declared by `swiftassist rules --format json` are authoritative.
 The legacy `rules.<category>.options` dictionaries are rejected in v2 because they were untyped and unused; typed rule parameters belong under `advanced.ruleSettings`.
 
 ## Evidence and severity
@@ -160,11 +160,11 @@ Severity controls presentation. It does not change evidence strength.
 
 - A deterministic finding is gateable only when its descriptor’s required capabilities were present.
 - An advisory finding always has `gateable: false`, including when configured with `severity: error`.
-- A rule whose required evidence is unavailable appears in `skippedRules`; StrictSwift does not run a weaker lexical substitute.
+- A rule whose required evidence is unavailable appears in `skippedRules`; SwiftAssist does not run a weaker lexical substitute.
 - Learned false-positive feedback may suppress advisory review leads only; it
   cannot suppress a deterministic gateable finding.
 
-Advisory rules are opt-in in the initial v2 beta. Enable the review families a
+Advisory rules are opt-in. Enable the review families a
 team wants under `advanced.ruleSettings`; this keeps the default and build-tool
 plugin pass bounded to deterministic checks while preventing advice from being
 mistaken for a default quality gate.
@@ -218,8 +218,8 @@ Supported capability names are:
 Use configuration or the CLI to make missing infrastructure a hard analysis error:
 
 ```bash
-strictswift ci Sources \
-  --config .strictswift.yml \
+swiftassist ci Sources \
+  --config .swiftassist.yml \
   --require-capabilities syntax,project-graph
 ```
 
@@ -238,7 +238,7 @@ Compiler-backed rules require a separate schema-v2 JSON manifest:
 ```yaml
 schema: 2
 profile: critical
-compilerEvidence: .strictswift/compiler-evidence.json
+compilerEvidence: .swiftassist/compiler-evidence.json
 requiredCapabilities:
   - syntax
   - project-graph
@@ -246,7 +246,7 @@ requiredCapabilities:
 ```
 
 The CLI may override the path with `--compiler-evidence`. Relative paths are
-resolved from the analysis project root. StrictSwift rejects stale source
+resolved from the analysis project root. SwiftAssist rejects stale source
 hashes, incomplete invocations, unknown compiler rule IDs, undeclared
 invocations, invalid locations, old schemas, and unknown manifest keys.
 
@@ -263,7 +263,7 @@ Apple target contracts use a separate schema-v2 project evidence manifest:
 ```yaml
 schema: 2
 profile: apple-app
-projectEvidence: .strictswift/project-evidence.json
+projectEvidence: .swiftassist/project-evidence.json
 requiredCapabilities:
   - project-evidence
 
@@ -287,7 +287,7 @@ advanced:
 ```
 
 The CLI may override the path with `--project-evidence`. Relative paths resolve
-from the analysis project root. StrictSwift rejects old schemas, unknown keys,
+from the analysis project root. SwiftAssist rejects old schemas, unknown keys,
 incomplete target extraction, stale sources or project inputs, unknown targets,
 incorrect fact families, partial shared-source coverage, and invalid
 locations. Direct programmatic attempts to add `project-evidence` without a
@@ -363,7 +363,7 @@ Cache invalidation includes configuration schema, the complete registry fingerpr
 
 ## Automatic fixes
 
-There is no configuration that promotes review-required suggestions into automatic fixes. The initial v2 automatic allowlist is empty and `strictswift fix` does not rewrite source.
+There is no configuration that promotes review-required suggestions into automatic fixes. The SwiftAssist v3 automatic allowlist is empty and `swiftassist fix` does not rewrite source.
 
 ## Migration
 

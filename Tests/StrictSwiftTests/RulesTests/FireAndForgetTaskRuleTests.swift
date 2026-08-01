@@ -1,6 +1,6 @@
 import XCTest
 import Foundation
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class FireAndForgetTaskRuleTests: XCTestCase {
     

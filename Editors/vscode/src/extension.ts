@@ -11,31 +11,43 @@ let client: LanguageClient | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
 let traceChannel: vscode.OutputChannel | undefined;
 
+function setting<T>(key: string, fallback: T): T {
+    const primary = vscode.workspace.getConfiguration('swiftassist');
+    const inspection = primary.inspect<T>(key);
+    const explicitlyConfigured = inspection?.workspaceFolderValue ??
+        inspection?.workspaceValue ?? inspection?.globalValue;
+    if (explicitlyConfigured !== undefined) {
+        return explicitlyConfigured;
+    }
+    return vscode.workspace.getConfiguration('strictswift').get<T>(
+        key,
+        primary.get<T>(key, fallback)
+    );
+}
+
 export async function activate(context: vscode.ExtensionContext) {
-    console.log('StrictSwift extension is activating...');
+    console.log('SwiftAssist extension is activating...');
     
     // Store context for restart functionality
     extensionContext = context;
     
-    // Show activation message
-    vscode.window.showInformationMessage('StrictSwift extension activated!');
-    
     // Create output channels once (reused across restarts)
     if (!outputChannel) {
-        outputChannel = vscode.window.createOutputChannel('StrictSwift');
+        outputChannel = vscode.window.createOutputChannel('SwiftAssist');
     }
     if (!traceChannel) {
-        traceChannel = vscode.window.createOutputChannel('StrictSwift Trace');
+        traceChannel = vscode.window.createOutputChannel('SwiftAssist Trace');
     }
-    outputChannel.appendLine('StrictSwift extension starting...');
-    outputChannel.show();
+    outputChannel.appendLine('SwiftAssist extension starting...');
 
     // Register commands
     context.subscriptions.push(
+        vscode.commands.registerCommand('swiftassist.restart', restartServer),
+        vscode.commands.registerCommand('swiftassist.analyze', analyzeCurrentFile),
+        vscode.commands.registerCommand('swiftassist.showProfile', showCurrentProfile),
+        vscode.commands.registerCommand('swiftassist.generateConfig', generateConfigFile),
         vscode.commands.registerCommand('strictswift.restart', restartServer),
         vscode.commands.registerCommand('strictswift.analyze', analyzeCurrentFile),
-        vscode.commands.registerCommand('strictswift.analyzeWorkspace', analyzeWorkspace),
-        vscode.commands.registerCommand('strictswift.fixAll', fixAllInCurrentFile),
         vscode.commands.registerCommand('strictswift.showProfile', showCurrentProfile),
         vscode.commands.registerCommand('strictswift.generateConfig', generateConfigFile)
     );
@@ -43,9 +55,9 @@ export async function activate(context: vscode.ExtensionContext) {
     // Watch for configuration changes
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(e => {
-            if (e.affectsConfiguration('strictswift')) {
+            if (e.affectsConfiguration('swiftassist') || e.affectsConfiguration('strictswift')) {
                 vscode.window.showInformationMessage(
-                    'StrictSwift configuration changed. Restart the language server for changes to take effect.',
+                    'SwiftAssist configuration changed. Restart the language server for changes to take effect.',
                     'Restart'
                 ).then(selection => {
                     if (selection === 'Restart') {
@@ -68,15 +80,13 @@ export function deactivate(): Thenable<void> | undefined {
 }
 
 async function startServer(context: vscode.ExtensionContext): Promise<void> {
-    const config = vscode.workspace.getConfiguration('strictswift');
-    
-    if (!config.get<boolean>('enable', true)) {
-        console.log('StrictSwift is disabled');
+    if (!setting<boolean>('enable', true)) {
+        console.log('SwiftAssist is disabled');
         return;
     }
 
     // Find the server executable
-    let serverPath: string | undefined = config.get<string>('serverPath', '');
+    let serverPath: string | undefined = setting<string>('serverPath', '');
     if (!serverPath) {
         // Try to find in PATH or common locations
         serverPath = await findServerExecutable();
@@ -86,31 +96,26 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
         const installAction = 'Show Installation Instructions';
         const settingsAction = 'Open Settings';
         const result = await vscode.window.showWarningMessage(
-            'StrictSwift language server not found.',
+            'SwiftAssist language server not found.',
             installAction,
             settingsAction
         );
         
         if (result === installAction) {
-            const instructions = `# StrictSwift LSP Installation
+            const instructions = `# SwiftAssist LSP Installation
 
-## Option 1: Install via Homebrew (coming soon)
+## Option 1: Build from source
 \`\`\`bash
-brew install strictswift
+git clone https://github.com/thomasaiwilcox/SwiftAssist.git
+cd SwiftAssist
+swift build --product swiftassist-lsp -c release
+sudo cp .build/release/swiftassist-lsp /usr/local/bin/
 \`\`\`
 
-## Option 2: Build from source
-\`\`\`bash
-git clone https://github.com/thomasaiwilcox/StrictSwift.git
-cd StrictSwift
-swift build --product strictswift-lsp -c release
-sudo cp .build/release/strictswift-lsp /usr/local/bin/
-\`\`\`
-
-## Option 3: Set path manually
+## Option 2: Set path manually
 1. Open VS Code Settings (Cmd+,)
-2. Search for "strictswift.serverPath"
-3. Set the full path to your strictswift-lsp binary
+2. Search for "swiftassist.serverPath"
+3. Set the full path to your swiftassist-lsp binary
 `;
             const doc = await vscode.workspace.openTextDocument({
                 content: instructions,
@@ -118,7 +123,7 @@ sudo cp .build/release/strictswift-lsp /usr/local/bin/
             });
             await vscode.window.showTextDocument(doc);
         } else if (result === settingsAction) {
-            await vscode.commands.executeCommand('workbench.action.openSettings', 'strictswift.serverPath');
+            await vscode.commands.executeCommand('workbench.action.openSettings', 'swiftassist.serverPath');
         }
         return;
     }
@@ -137,48 +142,48 @@ sudo cp .build/release/strictswift-lsp /usr/local/bin/
 
     // Build initialization options from VS Code settings
     const initializationOptions = {
-        profile: config.get<string>('profile', 'standard'),
-        useEnhancedRules: config.get<boolean>('useEnhancedRules', false),
-        analysisScope: config.get<string>('analysisScope', 'production'),
-        testPolicy: config.get<string>('testPolicy', 'relaxed'),
+        profile: setting<string>('profile', 'standard'),
+        useEnhancedRules: setting<boolean>('useEnhancedRules', false),
+        analysisScope: setting<string>('analysisScope', 'production'),
+        testPolicy: setting<string>('testPolicy', 'relaxed'),
         rules: {
             safety: {
-                enabled: config.get<boolean>('rules.safety.enabled', true),
-                severity: config.get<string>('rules.safety.severity', 'error')
+                enabled: setting<boolean>('rules.safety.enabled', true),
+                severity: setting<string>('rules.safety.severity', 'error')
             },
             concurrency: {
-                enabled: config.get<boolean>('rules.concurrency.enabled', true),
-                severity: config.get<string>('rules.concurrency.severity', 'error')
+                enabled: setting<boolean>('rules.concurrency.enabled', true),
+                severity: setting<string>('rules.concurrency.severity', 'error')
             },
             memory: {
-                enabled: config.get<boolean>('rules.memory.enabled', true),
-                severity: config.get<string>('rules.memory.severity', 'error')
+                enabled: setting<boolean>('rules.memory.enabled', true),
+                severity: setting<string>('rules.memory.severity', 'error')
             },
             architecture: {
-                enabled: config.get<boolean>('rules.architecture.enabled', true),
-                severity: config.get<string>('rules.architecture.severity', 'warning')
+                enabled: setting<boolean>('rules.architecture.enabled', true),
+                severity: setting<string>('rules.architecture.severity', 'warning')
             },
             complexity: {
-                enabled: config.get<boolean>('rules.complexity.enabled', true),
-                severity: config.get<string>('rules.complexity.severity', 'warning')
+                enabled: setting<boolean>('rules.complexity.enabled', true),
+                severity: setting<string>('rules.complexity.severity', 'warning')
             },
             performance: {
-                enabled: config.get<boolean>('rules.performance.enabled', true),
-                severity: config.get<string>('rules.performance.severity', 'hint')
+                enabled: setting<boolean>('rules.performance.enabled', true),
+                severity: setting<string>('rules.performance.severity', 'hint')
             }
         },
-        excludePaths: config.get<string[]>('excludePaths', []),
-        includePaths: config.get<string[]>('includePaths', []),
+        excludePaths: setting<string[]>('excludePaths', []),
+        includePaths: setting<string[]>('includePaths', []),
         // Threshold settings - passed as both nested and flat for compatibility
         thresholds: {
-            maxFileLines: config.get<number>('maxFileLines', 200),
-            maxFunctionLines: config.get<number>('maxFunctionLines', 50),
-            maxCyclomaticComplexity: config.get<number>('maxCyclomaticComplexity', 10)
+            maxFileLines: setting<number>('maxFileLines', 200),
+            maxFunctionLines: setting<number>('maxFunctionLines', 50),
+            maxCyclomaticComplexity: setting<number>('maxCyclomaticComplexity', 10)
         },
         // Also pass as flat settings for simpler LSP parsing
-        maxFileLines: config.get<number>('maxFileLines', 200),
-        maxFunctionLines: config.get<number>('maxFunctionLines', 50),
-        maxCyclomaticComplexity: config.get<number>('maxCyclomaticComplexity', 10)
+        maxFileLines: setting<number>('maxFileLines', 200),
+        maxFunctionLines: setting<number>('maxFunctionLines', 50),
+        maxCyclomaticComplexity: setting<number>('maxCyclomaticComplexity', 10)
     };
 
     // Client options
@@ -186,7 +191,7 @@ sudo cp .build/release/strictswift-lsp /usr/local/bin/
         documentSelector: [{ scheme: 'file', language: 'swift' }],
         synchronize: {
             fileEvents: vscode.workspace.createFileSystemWatcher('**/*.swift'),
-            configurationSection: 'strictswift'
+            configurationSection: 'swiftassist'
         },
         initializationOptions,
         outputChannel: outputChannel,
@@ -195,18 +200,18 @@ sudo cp .build/release/strictswift-lsp /usr/local/bin/
 
     // Create and start the client
     client = new LanguageClient(
-        'strictswift',
-        'StrictSwift Language Server',
+        'swiftassist',
+        'SwiftAssist Language Server',
         serverOptions,
         clientOptions
     );
 
     try {
         await client.start();
-        console.log('StrictSwift language server started successfully');
+        console.log('SwiftAssist language server started successfully');
     } catch (error) {
-        console.error('Failed to start StrictSwift language server:', error);
-        vscode.window.showErrorMessage(`Failed to start StrictSwift: ${error}`);
+        console.error('Failed to start SwiftAssist language server:', error);
+        vscode.window.showErrorMessage(`Failed to start SwiftAssist: ${error}`);
     }
 }
 
@@ -214,12 +219,17 @@ async function findServerExecutable(): Promise<string | undefined> {
     // Common locations to check
     const possiblePaths = [
         // From Swift build
+        '.build/debug/swiftassist-lsp',
+        '.build/release/swiftassist-lsp',
         '.build/debug/strictswift-lsp',
         '.build/release/strictswift-lsp',
         // Installed globally
+        '/usr/local/bin/swiftassist-lsp',
+        '/opt/homebrew/bin/swiftassist-lsp',
         '/usr/local/bin/strictswift-lsp',
         '/opt/homebrew/bin/strictswift-lsp',
         // In workspace
+        'swiftassist-lsp',
         'strictswift-lsp'
     ];
 
@@ -244,17 +254,19 @@ async function findServerExecutable(): Promise<string | undefined> {
     }
 
     // Try to find using 'which' command
-    try {
-        const { exec } = require('child_process');
-        const result = await new Promise<string>((resolve, reject) => {
-            exec('which strictswift-lsp', (error: Error | null, stdout: string) => {
-                if (error) reject(error);
-                else resolve(stdout.trim());
+    for (const executable of ['swiftassist-lsp', 'strictswift-lsp']) {
+        try {
+            const { execFile } = require('child_process');
+            const result = await new Promise<string>((resolve, reject) => {
+                execFile('which', [executable], (error: Error | null, stdout: string) => {
+                    if (error) reject(error);
+                    else resolve(stdout.trim());
+                });
             });
-        });
-        if (result) return result;
-    } catch {
-        // Ignore errors
+            if (result) return result;
+        } catch {
+            // Try the compatibility executable next.
+        }
     }
 
     return undefined;
@@ -273,8 +285,8 @@ async function fileExists(filePath: string): Promise<boolean> {
 let extensionContext: vscode.ExtensionContext | undefined;
 
 async function restartServer(): Promise<void> {
-    outputChannel?.appendLine('Restarting StrictSwift language server...');
-    vscode.window.showInformationMessage('Restarting StrictSwift language server...');
+    outputChannel?.appendLine('Restarting SwiftAssist language server...');
+    vscode.window.showInformationMessage('Restarting SwiftAssist language server...');
     
     if (client) {
         try {
@@ -298,11 +310,11 @@ async function restartServer(): Promise<void> {
             outputChannel?.appendLine('Starting new server instance...');
             await startServer(extensionContext);
             outputChannel?.appendLine('Server restarted successfully');
-            vscode.window.showInformationMessage('StrictSwift language server restarted successfully');
+            vscode.window.showInformationMessage('SwiftAssist language server restarted successfully');
         } catch (error) {
             console.error('Error restarting server:', error);
             outputChannel?.appendLine(`Error restarting server: ${error}`);
-            vscode.window.showErrorMessage(`Failed to restart StrictSwift language server: ${error}`);
+            vscode.window.showErrorMessage(`Failed to restart SwiftAssist language server: ${error}`);
         }
     } else {
         vscode.window.showErrorMessage('Cannot restart: extension context not available');
@@ -318,23 +330,11 @@ async function analyzeCurrentFile(): Promise<void> {
 
     // Trigger a save to get fresh diagnostics
     await editor.document.save();
-    vscode.window.showInformationMessage('StrictSwift analysis triggered');
-}
-
-async function analyzeWorkspace(): Promise<void> {
-    vscode.window.showInformationMessage('Analyzing workspace... (not yet implemented)');
-    // TODO: Implement workspace analysis
-}
-
-async function fixAllInCurrentFile(): Promise<void> {
-    vscode.window.showInformationMessage(
-        'StrictSwift v2 has no allowlisted automatic fixes. Review suggestions manually.'
-    );
+    vscode.window.showInformationMessage('SwiftAssist analysis triggered');
 }
 
 async function showCurrentProfile(): Promise<void> {
-    const config = vscode.workspace.getConfiguration('strictswift');
-    const profile = config.get<string>('profile', 'standard');
+    const profile = setting<string>('profile', 'standard');
     
     const profileDescriptions: { [key: string]: string } = {
         'standard': 'Standard - Balanced deterministic checks and advisory review leads',
@@ -349,8 +349,8 @@ async function showCurrentProfile(): Promise<void> {
     details += '### Rule Categories\n\n';
     
     for (const cat of categories) {
-        const enabled = config.get<boolean>(`rules.${cat}.enabled`, true);
-        const severity = config.get<string>(`rules.${cat}.severity`, 'warning');
+        const enabled = setting<boolean>(`rules.${cat}.enabled`, true);
+        const severity = setting<string>(`rules.${cat}.severity`, 'warning');
         const emoji = enabled ? '✅' : '❌';
         details += `${emoji} **${cat.charAt(0).toUpperCase() + cat.slice(1)}**: ${enabled ? severity : 'disabled'}\n`;
     }
@@ -363,10 +363,9 @@ async function showCurrentProfile(): Promise<void> {
 }
 
 async function generateConfigFile(): Promise<void> {
-    const config = vscode.workspace.getConfiguration('strictswift');
-    const profile = config.get<string>('profile', 'standard');
+    const profile = setting<string>('profile', 'standard');
     
-    const configContent = `# StrictSwift Configuration
+    const configContent = `# SwiftAssist Configuration
 # Generated from VS Code settings
 
 schema: 2
@@ -374,31 +373,31 @@ profile: ${profile}
 
 rules:
   safety:
-    enabled: ${config.get<boolean>('rules.safety.enabled', true)}
-    severity: ${config.get<string>('rules.safety.severity', 'error')}
+    enabled: ${setting<boolean>('rules.safety.enabled', true)}
+    severity: ${setting<string>('rules.safety.severity', 'error')}
   
   concurrency:
-    enabled: ${config.get<boolean>('rules.concurrency.enabled', true)}
-    severity: ${config.get<string>('rules.concurrency.severity', 'error')}
+    enabled: ${setting<boolean>('rules.concurrency.enabled', true)}
+    severity: ${setting<string>('rules.concurrency.severity', 'error')}
   
   memory:
-    enabled: ${config.get<boolean>('rules.memory.enabled', true)}
-    severity: ${config.get<string>('rules.memory.severity', 'error')}
+    enabled: ${setting<boolean>('rules.memory.enabled', true)}
+    severity: ${setting<string>('rules.memory.severity', 'error')}
   
   architecture:
-    enabled: ${config.get<boolean>('rules.architecture.enabled', true)}
-    severity: ${config.get<string>('rules.architecture.severity', 'warning')}
+    enabled: ${setting<boolean>('rules.architecture.enabled', true)}
+    severity: ${setting<string>('rules.architecture.severity', 'warning')}
   
   complexity:
-    enabled: ${config.get<boolean>('rules.complexity.enabled', true)}
-    severity: ${config.get<string>('rules.complexity.severity', 'warning')}
+    enabled: ${setting<boolean>('rules.complexity.enabled', true)}
+    severity: ${setting<string>('rules.complexity.severity', 'warning')}
   
   performance:
-    enabled: ${config.get<boolean>('rules.performance.enabled', true)}
-    severity: ${config.get<string>('rules.performance.severity', 'hint')}
+    enabled: ${setting<boolean>('rules.performance.enabled', true)}
+    severity: ${setting<string>('rules.performance.severity', 'hint')}
 
 exclude:
-${(config.get<string[]>('excludePaths', []) || []).map(p => `  - "${p}"`).join('\n')}
+${(setting<string[]>('excludePaths', []) || []).map(p => `  - "${p}"`).join('\n')}
 
 # Uncomment to include only specific paths
 # include:
@@ -417,13 +416,13 @@ ${(config.get<string[]>('excludePaths', []) || []).map(p => `  - "${p}"`).join('
         return;
     }
 
-    const configPath = vscode.Uri.joinPath(workspaceFolders[0].uri, '.strictswift.yml');
+    const configPath = vscode.Uri.joinPath(workspaceFolders[0].uri, '.swiftassist.yml');
     
     try {
         await vscode.workspace.fs.stat(configPath);
         // File exists, ask to overwrite
         const overwrite = await vscode.window.showWarningMessage(
-            '.strictswift.yml already exists. Overwrite?',
+            '.swiftassist.yml already exists. Overwrite?',
             'Overwrite',
             'Cancel'
         );
@@ -437,5 +436,5 @@ ${(config.get<string[]>('excludePaths', []) || []).map(p => `  - "${p}"`).join('
     await vscode.workspace.fs.writeFile(configPath, Buffer.from(configContent, 'utf8'));
     const doc = await vscode.workspace.openTextDocument(configPath);
     await vscode.window.showTextDocument(doc);
-    vscode.window.showInformationMessage('Created .strictswift.yml configuration file');
+    vscode.window.showInformationMessage('Created .swiftassist.yml configuration file');
 }

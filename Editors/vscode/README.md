@@ -1,6 +1,6 @@
-# StrictSwift for VS Code
+# SwiftAssist for VS Code
 
-**StrictSwift** is a powerful static analysis tool for Swift that enforces memory safety, concurrency correctness, and architectural best practices. This VS Code extension provides real-time diagnostics and quick fixes as you code.
+**SwiftAssist** provides evidence-tiered Swift analysis directly in VS Code, with deterministic diagnostics separated from advisory review leads.
 
 ## Features
 
@@ -11,12 +11,8 @@ Get instant feedback on potential issues in your Swift code:
 - **Architecture**: Circular dependencies, god classes, layer violations
 - **Code Quality**: Function length, nesting depth, complexity
 
-### 💡 Quick Fixes
-One-click fixes for common issues:
-- Convert force unwrap `x!` to optional binding `if let`
-- Replace `try!` with proper error handling
-- Remove debug print statements
-- And more...
+### 💡 Review Guidance
+Diagnostics include rule explanations and suggested remediation. Review-required suggestions are never applied as automatic editor actions.
 
 ### 📊 Rich Hover Information
 Hover over any diagnostic to see:
@@ -28,31 +24,31 @@ Hover over any diagnostic to see:
 ## Requirements
 
 - **VS Code** 1.85.0 or later
-- **Swift** 5.9 or later (for the LSP server)
-- **StrictSwift LSP Server** - See installation instructions below
+- **Swift** 6.0 or later (for the LSP server)
+- **SwiftAssist LSP Server** - See installation instructions below
 
 ## Installation
 
 ### From VS Code Marketplace
 1. Open VS Code
 2. Go to Extensions (⇧⌘X)
-3. Search for "StrictSwift"
+3. Search for "SwiftAssist"
 4. Click Install
 
 ### Install the LSP Server
 
-The extension requires the StrictSwift LSP server to be installed:
+The extension requires the SwiftAssist LSP server to be installed:
 
 ```bash
 # Clone the repository
-git clone https://github.com/thomasaiwilcox/StrictSwift.git
-cd StrictSwift
+git clone https://github.com/thomasaiwilcox/SwiftAssist.git
+cd SwiftAssist
 
 # Build the LSP server
-swift build -c release --product strictswift-lsp
+swift build -c release --product swiftassist-lsp
 
 # Copy to a location in your PATH (optional)
-cp .build/release/strictswift-lsp /usr/local/bin/
+cp .build/release/swiftassist-lsp /usr/local/bin/
 ```
 
 ### Configure the Extension
@@ -60,29 +56,26 @@ cp .build/release/strictswift-lsp /usr/local/bin/
 If the LSP server is not in your PATH, configure its location:
 
 1. Open Settings (⌘,)
-2. Search for "StrictSwift"
-3. Set `strictswift.serverPath` to the full path of the `strictswift-lsp` executable
+2. Search for "SwiftAssist"
+3. Set `swiftassist.serverPath` to the full path of the `swiftassist-lsp` executable
 
 ## Configuration
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| `strictswift.enable` | Enable/disable StrictSwift | `true` |
-| `strictswift.serverPath` | Path to LSP server executable | `""` (searches PATH) |
-| `strictswift.configPath` | Path to `.strictswift.yml` | `""` (auto-detect) |
-| `strictswift.profile` | Analysis profile (`standard`, `apple-app`, `server`, `library`, `critical`) | `"standard"` |
-| `strictswift.trace.server` | LSP trace level | `"off"` |
+| `swiftassist.enable` | Enable/disable SwiftAssist | `true` |
+| `swiftassist.serverPath` | Path to LSP server executable | `""` (searches PATH) |
+| `swiftassist.profile` | Analysis profile (`standard`, `apple-app`, `server`, `library`, `critical`) | `"standard"` |
+| `swiftassist.trace.server` | LSP trace level | `"off"` |
 
 ## Commands
 
-- **StrictSwift: Restart Language Server** - Restart the LSP server
-- **StrictSwift: Analyze Current File** - Run analysis on the current file
-- **StrictSwift: Analyze Workspace** - Run analysis on all Swift files
-- **StrictSwift: Show Autofix Status** - Explain that the v2 automatic allowlist is empty
+- **SwiftAssist: Restart Language Server** - Restart the LSP server
+- **SwiftAssist: Analyze Current File** - Run analysis on the current file
 
 ## Rules
 
-StrictSwift includes 43+ rules across multiple categories:
+SwiftAssist includes 73 rules across multiple categories. The generated [rule registry](../../Documentation/RuleReference.generated.md) is the canonical list.
 
 ### Safety
 - `force-unwrap` - Avoid force unwrapping optionals
@@ -100,14 +93,14 @@ StrictSwift includes 43+ rules across multiple categories:
 
 ### Architecture
 - `circular-dependency` - Detect circular module dependencies
-- `god-class` / `god-class` - Detect overly large classes
+- `god-class` - Detect overly large classes
 - `layered-dependencies` - Enforce architectural layers
-- `dead_code` - Detect unused code across files
+- `dead-code` - Detect unused code across files
 - `module-boundary` - Enforce module boundaries
 - `import-direction` - Enforce import direction rules
 
 ### Memory
-- `retain_cycle` - Detect potential retain cycles
+- `combine-retain-cycle` - Detect potential Combine retain cycles
 - `escaping-reference` - Unsafe escaping references
 - `exclusive-access` - Potential exclusive access violations
 
@@ -115,7 +108,7 @@ StrictSwift includes 43+ rules across multiple categories:
 - `cyclomatic-complexity` - Function complexity thresholds
 - `function-length` - Maximum function length
 - `nesting-depth` - Maximum nesting depth
-- `file_length` - Maximum file length
+- `file-fragmentation` - Detect source families split too finely
 
 ### Performance
 - `arc-churn` - Detect excessive ARC operations
@@ -124,7 +117,7 @@ StrictSwift includes 43+ rules across multiple categories:
 - `hot-path-validation` - Performance-critical path checks
 
 ### Graph-Enhanced Rules (opt-in)
-Enable with `useEnhancedRules: true` in `.strictswift.yml`:
+Enable with `swiftassist.useEnhancedRules` in VS Code settings:
 - `god-class` - Cross-file coupling analysis
 - `coupling-metrics` - Afferent/efferent coupling metrics
 - `circular-dependency` - DFS-based cycle detection
@@ -132,14 +125,14 @@ Enable with `useEnhancedRules: true` in `.strictswift.yml`:
 
 ## Contributing
 
-Contributions are welcome! Please see our [Contributing Guide](https://github.com/thomasaiwilcox/StrictSwift/blob/main/CONTRIBUTING.md).
+Contributions are welcome! Please see our [Contributing Guide](https://github.com/thomasaiwilcox/SwiftAssist/blob/main/CONTRIBUTING.md).
 
 ## License
 
-MIT License - see [LICENSE](https://github.com/thomasaiwilcox/StrictSwift/blob/main/LICENSE)
+MIT License - see [LICENSE](https://github.com/thomasaiwilcox/SwiftAssist/blob/main/LICENSE)
 
 ## Links
 
-- [GitHub Repository](https://github.com/thomasaiwilcox/StrictSwift)
-- [Issue Tracker](https://github.com/thomasaiwilcox/StrictSwift/issues)
-- [Changelog](https://github.com/thomasaiwilcox/StrictSwift/blob/main/Editors/vscode/CHANGELOG.md)
+- [GitHub Repository](https://github.com/thomasaiwilcox/SwiftAssist)
+- [Issue Tracker](https://github.com/thomasaiwilcox/SwiftAssist/issues)
+- [Changelog](https://github.com/thomasaiwilcox/SwiftAssist/blob/main/Editors/vscode/CHANGELOG.md)

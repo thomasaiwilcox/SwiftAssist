@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 import Foundation
 
 /// End-to-end integration tests for StrictSwift Phase 0 functionality

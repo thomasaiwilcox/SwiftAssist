@@ -1,5 +1,5 @@
 import Foundation
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 import XCTest
 
 final class V2ContractTests: XCTestCase {

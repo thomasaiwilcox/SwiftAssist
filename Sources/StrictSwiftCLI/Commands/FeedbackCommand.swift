@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 /// Record feedback on violations to improve future analysis
 struct FeedbackCommand: AsyncParsableCommand {

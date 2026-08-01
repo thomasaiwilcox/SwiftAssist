@@ -1,6 +1,6 @@
 # Deterministic file recomposition
 
-StrictSwift recomposition repairs physical over-decomposition without
+SwiftAssist recomposition repairs physical over-decomposition without
 redesigning a program. It moves complete top-level declarations and extension
 blocks between files. It does not inline functions, remove protocols, rewrite
 APIs, alter declaration bodies, or collapse target and source-role boundaries.
@@ -18,16 +18,16 @@ create/replace/delete operations.
 Planning is read-only unless `--output` is supplied:
 
 ```bash
-strictswift recompose plan Sources Tests --format human
-strictswift recompose plan Sources Tests --format json --output plan.json
-strictswift recompose explain FAMILY_ID --plan plan.json
+swiftassist recompose plan Sources Tests --format human
+swiftassist recompose plan Sources Tests --format json --output plan.json
+swiftassist recompose explain FAMILY_ID --plan plan.json
 ```
 
 Automatic families satisfy every structural predicate. Review families need an
 explicit, repeatable approval:
 
 ```bash
-strictswift recompose apply plan.json \
+swiftassist recompose apply plan.json \
   --approve REVIEW_FAMILY_ID \
   --proof-output proof.json
 ```
@@ -41,13 +41,13 @@ Package resolution is disabled and every verification command runs inside the
 host OS network sandbox unless `--allow-network-package-resolution` is
 supplied. If the host cannot provide network isolation, verification abstains.
 Built-in SwiftPM commands disable SwiftPM's inner subprocess sandbox while they
-run inside StrictSwift's outer network-denial sandbox. This avoids unsupported
+run inside SwiftAssist's outer network-denial sandbox. This avoids unsupported
 nested sandboxing on macOS without relaxing the campaign's network boundary.
 
 If the process is interrupted while publishing verified files, run:
 
 ```bash
-strictswift recompose recover
+swiftassist recompose recover
 ```
 
 The recovery journal contains the exact original bytes, hashes, and file
@@ -104,7 +104,7 @@ Moved top-level items follow in normalized project-relative path order.
 
 `apply` is one campaign. Any selected-family failure publishes nothing.
 
-StrictSwift binds the plan to the tool version, configuration, project root,
+SwiftAssist binds the plan to the tool version, configuration, project root,
 topology, every planned source hash, declaration ranges, operations, and output
 hashes. It then:
 
@@ -119,7 +119,7 @@ hashes. It then:
 8. compares public SwiftPM symbol graphs while ignoring source locations, or
    compares configured API-command output;
 9. requires an external semantic-reference fingerprint when imports differ;
-10. reruns StrictSwift when required;
+10. reruns SwiftAssist when required;
 11. checks the complete workspace diff and replans to prove idempotence;
 12. revalidates real-workspace hashes; and
 13. publishes atomic file replacements under a persistent rollback journal.
@@ -220,4 +220,4 @@ SwiftPM and Xcode build-tool plugin runs may report these findings. They never
 invoke `recompose apply` or mutate source during a build.
 
 The ordinary `fix` command remains a separate single-file system with the
-initial v2 automatic allowlist unchanged and empty.
+SwiftAssist v3 automatic allowlist unchanged and empty.

@@ -1,10 +1,10 @@
 import PackagePlugin
 import Foundation
 
-/// StrictSwift build tool plugin for SwiftPM
-/// This plugin runs StrictSwift analysis during the build process
+/// SwiftAssist build tool plugin for SwiftPM. It is deliberately read-only:
+/// build integration analyses source and never runs transformations.
 @main
-struct StrictSwiftPlugin: BuildToolPlugin {
+struct SwiftAssistPlugin: BuildToolPlugin {
     func createBuildCommands(context: PluginContext, target: Target) async throws -> [Command] {
         // Only process Swift source targets
         guard let sourceTarget = target as? SourceModuleTarget else {
@@ -13,7 +13,7 @@ struct StrictSwiftPlugin: BuildToolPlugin {
         
         // The executable target and public product deliberately share this
         // name. Both SwiftPM and Xcode must materialize the same tool path.
-        let strictSwiftTool = try context.tool(named: "strictswift")
+        let swiftAssistTool = try context.tool(named: "swiftassist")
         
         // Find all Swift files in the target
         let swiftFiles = sourceTarget.sourceFiles(withSuffix: "swift").map(\.url)
@@ -25,7 +25,7 @@ struct StrictSwiftPlugin: BuildToolPlugin {
         // Look for configuration file
         let configPath = findConfigurationFile(in: context.package.directoryURL)
         
-        let outputDir = context.pluginWorkDirectoryURL.appendingPathComponent("strictswift-reports")
+        let outputDir = context.pluginWorkDirectoryURL.appendingPathComponent("swiftassist-reports")
         let report = outputDir.appendingPathComponent("\(target.name).xcode.txt")
         let stamp = outputDir.appendingPathComponent("\(target.name).stamp")
         
@@ -58,8 +58,8 @@ struct StrictSwiftPlugin: BuildToolPlugin {
 
         return [
             .buildCommand(
-                displayName: "StrictSwift: Analyzing \(target.name)",
-                executable: strictSwiftTool.url,
+                displayName: "SwiftAssist: Analyzing \(target.name)",
+                executable: swiftAssistTool.url,
                 arguments: arguments,
                 inputFiles: inputFiles,
                 outputFiles: [report, stamp]
@@ -70,6 +70,12 @@ struct StrictSwiftPlugin: BuildToolPlugin {
     /// Find configuration file in the package directory
     private func findConfigurationFile(in directory: URL) -> URL? {
         let configNames = [
+            ".swiftassist.yml",
+            ".swiftassist.yaml",
+            "swiftassist.yml",
+            "swiftassist.yaml",
+            ".swiftassist/config.yml",
+            ".swiftassist/config.yaml",
             ".strictswift.yml",
             ".strictswift.yaml",
             "strictswift.yml",
@@ -92,9 +98,9 @@ struct StrictSwiftPlugin: BuildToolPlugin {
 #if canImport(XcodeProjectPlugin)
 import XcodeProjectPlugin
 
-extension StrictSwiftPlugin: XcodeBuildToolPlugin {
+extension SwiftAssistPlugin: XcodeBuildToolPlugin {
     func createBuildCommands(context: XcodePluginContext, target: XcodeTarget) throws -> [Command] {
-        let strictSwiftTool = try context.tool(named: "strictswift")
+        let swiftAssistTool = try context.tool(named: "swiftassist")
         
         // Find Swift files in the target
         let swiftFiles = target.inputFiles.filter { $0.type == .source && $0.url.pathExtension == "swift" }
@@ -106,7 +112,7 @@ extension StrictSwiftPlugin: XcodeBuildToolPlugin {
         // Look for configuration file
         let configPath = findConfigurationFile(in: context.xcodeProject.directoryURL)
         
-        let outputDir = context.pluginWorkDirectoryURL.appendingPathComponent("strictswift-reports")
+        let outputDir = context.pluginWorkDirectoryURL.appendingPathComponent("swiftassist-reports")
         let report = outputDir.appendingPathComponent("\(target.displayName).xcode.txt")
         let stamp = outputDir.appendingPathComponent("\(target.displayName).stamp")
         let sourceClassification = xcodeSourceClassification(for: target)
@@ -143,8 +149,8 @@ extension StrictSwiftPlugin: XcodeBuildToolPlugin {
 
         return [
             .buildCommand(
-                displayName: "StrictSwift: Analyzing \(target.displayName)",
-                executable: strictSwiftTool.url,
+                displayName: "SwiftAssist: Analyzing \(target.displayName)",
+                executable: swiftAssistTool.url,
                 arguments: arguments,
                 inputFiles: inputFiles,
                 outputFiles: [report, stamp]
@@ -158,7 +164,7 @@ extension StrictSwiftPlugin: XcodeBuildToolPlugin {
         guard let productKind = target.product?.kind else {
             return (
                 "production",
-                "StrictSwift could not determine the product kind for '\(target.displayName)'; " +
+                "SwiftAssist could not determine the product kind for '\(target.displayName)'; " +
                     "treating the target as production."
             )
         }
@@ -173,7 +179,7 @@ extension StrictSwiftPlugin: XcodeBuildToolPlugin {
         }
         return (
             "production",
-            "StrictSwift does not recognize Xcode product identifier '\(productIdentifier)' " +
+            "SwiftAssist does not recognize Xcode product identifier '\(productIdentifier)' " +
                 "for '\(target.displayName)'; treating the target as production."
         )
     }

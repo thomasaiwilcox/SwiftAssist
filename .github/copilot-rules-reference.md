@@ -1,22 +1,1132 @@
-# StrictSwift v2 rules for coding agents
+# SwiftAssist v3 Rule Registry (analysis schema 2)
 
-Use [the generated rule registry](../Documentation/RuleReference.generated.md) as the only current rule catalog. Use [the v2 migration table](../Documentation/RuleMigration-v2.md) only when translating an old ID.
+Generated from the executable registry. Do not edit rule counts by hand.
 
-Do not copy rule counts, defaults, or option names into this file. CI regenerates and verifies the authoritative catalog from the executable registry.
+| Rule ID | Category | Roles | Evidence | Provenance | Required capabilities | Fix policy |
+| --- | --- | --- | --- | --- | --- | --- |
+| `actor-isolation` | concurrency | production, test | deterministic | compiler | compiler | none |
+| `actor-reentrancy-issue` | concurrency | production, test | advisory | syntax | syntax | review-only |
+| `api-availability` | safety | production, test | deterministic | compiler | compiler | none |
+| `app-extension-api` | safety | production, test | deterministic | compiler | compiler | none |
+| `apple-build-configuration` | architecture | production, test | deterministic | project-graph | project-evidence | none |
+| `apple-bundle-resource` | safety | production, test | deterministic | project-graph | project-evidence | none |
+| `apple-persistence-configuration` | safety | production, test | deterministic | project-graph | project-evidence | none |
+| `apple-privacy-metadata` | security | production, test | deterministic | project-graph | project-evidence | none |
+| `apple-target-capability` | safety | production, test | deterministic | project-graph | project-evidence | none |
+| `arc-churn` | performance | production, test | advisory | syntax | syntax | none |
+| `assertion-coverage` | testing | test | advisory | syntax | syntax | none |
+| `async-test-timeout` | testing | test | deterministic | syntax | syntax | none |
+| `circular-dependency` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
+| `code-duplication` | duplication | production, test | advisory | project-graph | project-graph, syntax | none |
+| `combine-retain-cycle` | memory | production, test | advisory | syntax | syntax | review-only |
+| `concealed-error` | safety | production, test | advisory | syntax | syntax | none |
+| `container-in-loop` | performance | production, test | advisory | syntax | syntax | none |
+| `copy-on-write` | performance | production, test | advisory | syntax | syntax | none |
+| `coupling-metrics` | architecture | production, test | advisory | project-graph | project-graph, syntax | none |
+| `critical-section-await` | concurrency | production, test | deterministic | compiler | compiler | none |
+| `cyclomatic-complexity` | complexity | production, test | deterministic | syntax | syntax | none |
+| `data-race` | concurrency | production, test | deterministic | compiler | compiler | none |
+| `dead-code` | architecture | production, test | advisory | project-graph | project-graph, syntax | review-only |
+| `deprecated-api` | safety | production, test | deterministic | compiler | compiler | none |
+| `deterministic-code` | testing | test | advisory | syntax | syntax | none |
+| `dynamic-cast` | safety | production, test | advisory | syntax | syntax | none |
+| `escaping-reference` | memory | production, test | advisory | syntax | syntax | none |
+| `exclusive-access` | memory | production, test | deterministic | compiler | compiler | none |
+| `fatal-error` | safety | production, test | deterministic | syntax | syntax | none |
+| `file-family-drift` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
+| `file-fragmentation` | architecture | production, test | advisory | project-graph | project-graph, syntax | none |
+| `fire-and-forget-task` | concurrency | production, test | advisory | syntax | syntax | review-only |
+| `flaky-test-pattern` | testing | test | advisory | syntax | syntax | none |
+| `force-cast` | safety | production, test | deterministic | syntax | syntax | review-only |
+| `force-try` | safety | production, test | deterministic | syntax | syntax | review-only |
+| `force-unwrap` | safety | production, test | deterministic | syntax | syntax | review-only |
+| `foundation-in-core` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
+| `function-length` | complexity | production, test | deterministic | syntax | syntax | none |
+| `global-state` | architecture | production, test | deterministic | compiler | compiler | none |
+| `god-class` | architecture | production, test | advisory | syntax | syntax | none |
+| `hardcoded-secrets` | security | production, test | advisory | syntax | syntax | none |
+| `hot-path-validation` | performance | production, test | advisory | syntax | syntax | none |
+| `import-direction` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
+| `insecure-crypto` | security | production, test | deterministic | semantic | semantic | none |
+| `large-value-type` | performance | production, test | advisory | syntax | syntax | none |
+| `layered-dependencies` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
+| `main-actor-blocking` | concurrency | production, test | deterministic | compiler | compiler | none |
+| `main-thread-ui` | concurrency | production, test | deterministic | compiler | compiler | none |
+| `module-boundary` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
+| `mutable-static` | safety | production, test | deterministic | compiler | compiler | none |
+| `nesting-depth` | complexity | production, test | deterministic | syntax | syntax | none |
+| `non-sendable-capture` | concurrency | production, test | deterministic | compiler | compiler | none |
+| `optional-chaining-depth` | complexity | production, test | deterministic | syntax | syntax | none |
+| `print-in-production` | safety | production | deterministic | syntax | syntax | review-only |
+| `protocol-existential` | performance | production, test | advisory | syntax | syntax | none |
+| `regex-compilation-in-loop` | performance | production, test | advisory | syntax | syntax | none |
+| `repeated-allocation` | performance | production, test | advisory | syntax | syntax | none |
+| `resource-leak` | safety | production, test | advisory | syntax | syntax | review-only |
+| `sensitive-logging` | security | production, test | advisory | syntax | syntax | none |
+| `sql-injection-pattern` | security | production, test | advisory | syntax | syntax | none |
+| `string-concatenation-loop` | performance | production, test | advisory | syntax | syntax | review-only |
+| `swallowed-error` | safety | production, test | advisory | syntax | syntax | review-only |
+| `swiftui-view-body-complexity` | complexity | production, test | advisory | syntax | syntax | none |
+| `task-detached` | concurrency | production, test | advisory | syntax | syntax | none |
+| `test-isolation` | testing | test | advisory | syntax | syntax | none |
+| `try-optional-usage` | safety | production, test | advisory | syntax | syntax | none |
+| `unimplemented-code` | safety | production, test | deterministic | syntax | syntax | none |
+| `unowned-async` | concurrency | production, test | advisory | syntax | syntax | review-only |
+| `unowned-capture` | safety | production, test | advisory | syntax | syntax | none |
+| `unsafe-documentation` | safety | production, test | deterministic | syntax | syntax | none |
+| `unstructured-task` | concurrency | production, test | advisory | syntax | syntax | none |
+| `weak-delegate` | memory | production, test | advisory | syntax | syntax | review-only |
+| `weak-self-capture` | memory | production, test | advisory | syntax | syntax | review-only |
 
-## Evidence contract
+Total registered rules: 73
 
-- A deterministic, gateable finding is a proven policy match and may fail CI at the configured severity.
-- An advisory finding is a review lead. It cannot fail CI and must not be presented as proof of a defect.
-- A skipped rule abstained because required evidence was unavailable. Do not infer that it passed or reconstruct its result with text matching.
-- User-defined declarations whose names resemble standard-library or framework APIs are not equivalent to those APIs without resolution evidence.
+## `actor-isolation`
 
-## Edit contract
+Detects potential actor isolation violations
 
-The v2 beta automatic allowlist is empty. Never apply a source change merely because a finding carries a structured suggestion. Ownership, weak/unowned capture, concurrency, error handling, lifecycle, resource, dead-code, security, and performance changes require human review and behavior-specific verification.
+- Category: `concurrency`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
 
-Run analysis with the lowercase executable:
+## `actor-reentrancy-issue`
 
-```bash
-strictswift check Sources --format agent
-```
+Detects reentrancy issues in actor-isolated code where mutable state is modified around suspension points
+
+- Category: `concurrency`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+## `api-availability`
+
+Reports compiler-proven API use unavailable for the target's effective deployment platform and version
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+## `app-extension-api`
+
+Reports compiler-proven use of APIs unavailable to the effective app-extension target
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+## `apple-build-configuration`
+
+Validates resolved language, concurrency, deployment, optimization, and build settings against explicit project policy
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-evidence`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requiredBuildSettings` | `string-array` | [] | — |
+
+## `apple-bundle-resource`
+
+Validates asset, localization, privacy, icon, and declared resource membership from authoritative project evidence
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-evidence`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requiredResources` | `string-array` | [] | — |
+
+## `apple-persistence-configuration`
+
+Validates persistence, CloudKit, iCloud, schema, and multi-target storage contracts from authoritative project evidence
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-evidence`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requiredPersistenceFacts` | `string-array` | [] | — |
+
+## `apple-privacy-metadata`
+
+Validates purpose strings and privacy-manifest requirements from authoritative target and SDK evidence
+
+- Category: `security`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-evidence`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requiredNonEmptyInfoPlistKeys` | `string-array` | [] | — |
+| `requiredPrivacyAccessedAPITypes` | `string-array` | [] | — |
+
+## `apple-target-capability`
+
+Validates target capabilities, entitlements, background modes, and shared-container alignment from authoritative project evidence
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-evidence`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requiredAppGroups` | `string-array` | [] | — |
+| `requiredBackgroundModes` | `string-array` | [] | — |
+| `requiredEntitlements` | `string-array` | [] | — |
+| `requiredICloudContainers` | `string-array` | [] | — |
+| `requiredInfoPlistValues` | `string-array` | [] | — |
+
+## `arc-churn`
+
+Detects excessive retain/release patterns and ARC churn in loop bodies. Iterator expressions (e.g., for x in items.sorted()) are excluded as they execute once, not per iteration.
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `checkArrayOperations` | `boolean` | true | — |
+| `checkClosureCaptures` | `boolean` | false | — |
+| `checkHigherOrderFunctions` | `boolean` | false | — |
+| `checkHotPaths` | `boolean` | true | — |
+| `checkOptionalChaining` | `boolean` | true | — |
+| `checkPropertyAccess` | `boolean` | true | — |
+| `maxRetainsInLoop` | `integer` | 10 | — |
+
+## `assertion-coverage`
+
+Detects test methods without any assertions, which may indicate incomplete tests
+
+- Category: `testing`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `async-test-timeout`
+
+Detects excessive timeouts and sleep calls in test code that slow down test suites
+
+- Category: `testing`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `maxSleepSeconds` | `double` | 5.0 | — |
+| `maxTimeoutSeconds` | `double` | 30.0 | — |
+
+## `circular-dependency`
+
+Detects cycles in the configured source-module import graph
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `sourceModuleMappings` | `string-array` | [] | — |
+
+## `code-duplication`
+
+Finds repeated implementation regions that may benefit from a shared abstraction
+
+- Category: `duplication`
+- Evidence: `advisory`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `analyzeTests` | `boolean` | true | — |
+| `compareAcrossModules` | `boolean` | false | — |
+| `excludeGenerated` | `boolean` | true | — |
+| `maxCandidatesPerRegion` | `integer` | 64 | — |
+| `minimumBehavioralSimilarity` | `double` | 0.8 | — |
+| `minimumStatements` | `integer` | 6 | — |
+| `minimumStructuralSimilarity` | `double` | 0.82 | — |
+| `minimumTokens` | `integer` | 50 | — |
+
+## `combine-retain-cycle`
+
+Detects potential retain cycles in Combine publisher subscriptions
+
+- Category: `memory`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+## `concealed-error`
+
+Detects errors that are caught but not properly handled; encourages explicit error propagation or recovery
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `container-in-loop`
+
+Detects array, dictionary, or set initialization inside loops that can cause repeated allocations
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `copy-on-write`
+
+Identifies value types whose mutations may detach several copy-on-write buffers
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `info` severity
+- Fix policy: `none`
+
+## `coupling-metrics`
+
+Detects types with problematic coupling characteristics
+
+- Category: `architecture`
+- Evidence: `advisory`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `instabilityThreshold` | `double` | 0.8 | — |
+| `maxAfferentCoupling` | `integer` | 15 | — |
+| `maxEfferentCoupling` | `integer` | 12 | — |
+
+## `critical-section-await`
+
+Detects await calls inside critical sections (locks, semaphores) that can cause deadlocks or performance issues
+
+- Category: `concurrency`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `none`
+
+## `cyclomatic-complexity`
+
+Enforces an exact per-callable cyclomatic complexity limit
+
+- Category: `complexity`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `checkAccessors` | `boolean` | false | — |
+| `checkInitializers` | `boolean` | true | — |
+| `excludeGenerated` | `boolean` | true | — |
+| `excludeTestFunctions` | `boolean` | true | — |
+| `maxComplexity` | `integer` | 10 | — |
+
+## `data-race`
+
+Detects patterns that could lead to data races
+
+- Category: `concurrency`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `none`
+
+## `dead-code`
+
+Identifies unused functions, types, and properties across the codebase
+
+- Category: `architecture`
+- Evidence: `advisory`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `entryPointAttributes` | `string-array` | — | — |
+| `entryPointFilePatterns` | `string-array` | — | — |
+| `ignoredPatterns` | `string-array` | — | — |
+| `ignoredPrefixes` | `string-array` | — | — |
+| `minimumConfidence` | `string` | high | high, low, medium |
+| `mode` | `string` | — | executable, hybrid, library |
+| `treatOpenAsEntryPoint` | `boolean` | — | — |
+| `treatPublicAsEntryPoint` | `boolean` | — | — |
+
+## `deprecated-api`
+
+Detects calls to deprecated APIs; encourages migration to recommended alternatives
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `info` severity
+- Fix policy: `none`
+
+## `deterministic-code`
+
+Advises on implicit clocks and randomness in tests
+
+- Category: `testing`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `dynamic-cast`
+
+Identifies files with repeated runtime casts and reports each cast boundary for review
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `info` severity
+- Fix policy: `none`
+
+## `escaping-reference`
+
+Identifies capture and pointer-lifetime patterns whose ownership should be reviewed
+
+- Category: `memory`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `allowCapturingSelf` | `boolean` | false | — |
+| `allowWeakReferences` | `boolean` | true | — |
+| `maxClosureCaptureCount` | `integer` | 5 | — |
+
+## `exclusive-access`
+
+Detects overlapping mutable accesses to stored properties and variables that could cause data races. Only flags true concurrent access patterns, not sequential mutations.
+
+- Category: `memory`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `checkInOutParameters` | `boolean` | true | — |
+| `checkMutableGlobalState` | `boolean` | true | — |
+| `maxConcurrentAccess` | `integer` | 1 | — |
+
+## `fatal-error`
+
+Reports unqualified or Swift-qualified fatalError, preconditionFailure, and assertionFailure call spellings
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `none`
+
+## `file-family-drift`
+
+Enforces explicitly configured source-family layout without inferring architecture
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `none`
+
+## `file-fragmentation`
+
+Reports cohesive source families whose physical split increases navigation cost
+
+- Category: `architecture`
+- Evidence: `advisory`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+## `fire-and-forget-task`
+
+Detects unhandled Task {} expressions that may fail silently; tasks should be stored or awaited
+
+- Category: `concurrency`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+## `flaky-test-pattern`
+
+Detects patterns that commonly cause flaky or non-deterministic tests
+
+- Category: `testing`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `force-cast`
+
+Detects force casts (as!) that can crash at runtime; use conditional casting (as?) or guard let instead
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `review-only`
+
+## `force-try`
+
+Detects force try statements which can crash the application
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `review-only`
+
+## `force-unwrap`
+
+Detects force unwrapping of optional values
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `review-only`
+
+## `foundation-in-core`
+
+Enforces configured forbidden modules in configured path components
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `forbiddenModules` | `string-array` | [] | — |
+| `restrictedPathComponents` | `string-array` | [] | — |
+
+## `function-length`
+
+Enforces an exact physical source-line span for each callable
+
+- Category: `complexity`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `checkAccessors` | `boolean` | false | — |
+| `checkInitializers` | `boolean` | true | — |
+| `excludeGenerated` | `boolean` | true | — |
+| `excludeTestFunctions` | `boolean` | true | — |
+| `maxFunctionLength` | `integer` | 50 | — |
+
+## `global-state`
+
+Detects use of global mutable state
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+## `god-class`
+
+Advises on classes with unusually many methods, stored properties, dependency type spellings, or source lines
+
+- Category: `architecture`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `maxDependencies` | `integer` | 10 | — |
+| `maxLines` | `integer` | 200 | — |
+| `maxMethods` | `integer` | 15 | — |
+| `maxProperties` | `integer` | 15 | — |
+
+## `hardcoded-secrets`
+
+Detects hardcoded secrets, API keys, and sensitive credentials in source code
+
+- Category: `security`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+## `hot-path-validation`
+
+Validates that @hotPath annotated code meets strict performance requirements
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `flagAsyncInHotPath` | `boolean` | true | — |
+| `flagHeapAllocations` | `boolean` | true | — |
+| `maxComplexityInHotPath` | `integer` | 5 | — |
+| `maxLengthInHotPath` | `integer` | 30 | — |
+| `maxNestingInHotPath` | `integer` | 3 | — |
+
+## `import-direction`
+
+Enforces configured forbidden modules, anchored module globs, test imports, and import-count limits
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `allowTestImports` | `boolean` | true | — |
+| `forbiddenImportPatterns` | `string-array` | [] | — |
+| `forbiddenImports` | `string-array` | [] | — |
+| `maxImportsPerFile` | `integer` | — | — |
+
+## `insecure-crypto`
+
+Reports semantically resolved references to explicitly prohibited cryptographic APIs
+
+- Category: `security`
+- Evidence: `deterministic`
+- Provenance: `semantic`
+- Required capabilities: `semantic`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `prohibitedCryptoAPIs` | `string-array` | [] | — |
+
+## `large-value-type`
+
+Estimates stored value-type layout and identifies large values passed or returned by value for measurement
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `info` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `maxStructSize` | `integer` | 256 | — |
+
+## `layered-dependencies`
+
+Enforces configured forbidden dependencies between explicitly mapped layers
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `forbiddenLayerDependencies` | `string-array` | [] | — |
+| `moduleLayerMappings` | `string-array` | [] | — |
+| `sourceLayerMappings` | `string-array` | [] | — |
+
+## `main-actor-blocking`
+
+Detects blocking calls (sync I/O, sleep, etc.) on the main actor/thread
+
+- Category: `concurrency`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+## `main-thread-ui`
+
+Detects UI mutations from non-main contexts; requires @MainActor or explicit main dispatch
+
+- Category: `concurrency`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `none`
+
+## `module-boundary`
+
+Enforces configured forbidden modules and directed module import boundaries
+
+- Category: `architecture`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-graph`, `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `forbiddenModuleDependencies` | `string-array` | [] | — |
+| `forbiddenModules` | `string-array` | [] | — |
+| `maxModuleDependencies` | `integer` | — | — |
+| `sourceModuleMappings` | `string-array` | [] | — |
+
+## `mutable-static`
+
+Detects mutable static variables which can cause data races and global state issues
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+## `nesting-depth`
+
+Enforces an exact maximum control-flow nesting depth per callable
+
+- Category: `complexity`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `countClosureNesting` | `boolean` | false | — |
+| `countSwitchCases` | `boolean` | false | — |
+| `excludeTestFunctions` | `boolean` | true | — |
+| `maxNestingDepth` | `integer` | 5 | — |
+
+## `non-sendable-capture`
+
+Detects non-Sendable types captured in asynchronous contexts which can cause data races
+
+- Category: `concurrency`
+- Evidence: `deterministic`
+- Provenance: `compiler`
+- Required capabilities: `compiler`
+- Source roles: `production`, `test`
+- Default: enabled at `error` severity
+- Fix policy: `none`
+
+## `optional-chaining-depth`
+
+Enforces an exact optional-chaining depth per postfix expression
+
+- Category: `complexity`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `maxDepth` | `integer` | 4 | — |
+
+## `print-in-production`
+
+Reports unqualified or Swift-qualified print, dump, and debugPrint calls in non-test source outside exact #if DEBUG clauses
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`
+- Default: enabled at `warning` severity
+- Fix policy: `review-only`
+
+## `protocol-existential`
+
+Flags existential types (any Protocol) that can impact performance; suggests using generics when possible
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `info` severity
+- Fix policy: `none`
+
+## `regex-compilation-in-loop`
+
+Detects regex compilation inside loops which is expensive
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `repeated-allocation`
+
+Detects repeated allocations and performance anti-patterns that can impact performance
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `checkArrayGrowth` | `boolean` | true | — |
+| `checkClosureAllocation` | `boolean` | true | — |
+| `checkStringConcatenation` | `boolean` | true | — |
+| `maxArrayLiteralSize` | `integer` | 10 | — |
+| `maxLoopAllocations` | `integer` | 3 | — |
+
+## `resource-leak`
+
+Enforces the use of defer blocks for resource cleanup to prevent leaks
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+## `sensitive-logging`
+
+Detects logging of sensitive data like passwords, tokens, API keys, and PII
+
+- Category: `security`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+## `sql-injection-pattern`
+
+Detects string interpolation in SQL queries. Requires SQL structure (keyword + clause like SELECT...FROM, UPDATE...SET) to avoid false positives on Swift keywords
+
+- Category: `security`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
+## `string-concatenation-loop`
+
+Detects string concatenation inside loops which has O(n²) complexity
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+## `swallowed-error`
+
+Detects empty catch blocks or catch blocks that only log errors without handling them
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+## `swiftui-view-body-complexity`
+
+Detects overly complex SwiftUI View body properties that should be extracted
+
+- Category: `complexity`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `maxComplexity` | `integer` | 10 | — |
+
+## `task-detached`
+
+Discourages Task.detached unless explicitly documented; prefer structured concurrency
+
+- Category: `concurrency`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `test-isolation`
+
+Detects shared mutable state between tests that can cause flaky or order-dependent tests
+
+- Category: `testing`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `try-optional-usage`
+
+Warns when try? results are unused or immediately discarded, suggesting proper error handling
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `unimplemented-code`
+
+Detects exact TODO:/FIXME: comment markers and exact fatalError placeholder messages
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+## `unowned-async`
+
+Detects dangerous use of [unowned self] in async closures that may outlive the object
+
+- Category: `concurrency`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `review-only`
+
+## `unowned-capture`
+
+Flags [unowned self] in escaping closures as potentially unsafe; prefer [weak self]
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `unsafe-documentation`
+
+Requires documentation for unsafe operations explaining why they are safe
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `operations` | `string-array` | [force-cast, force-try, force-unwrap, unsafe-bit-cast, unsafe-pointer, unsafely-unwrapped] | force-cast, force-try, force-unwrap, unsafe-bit-cast, unsafe-pointer, unsafely-unwrapped |
+
+## `unstructured-task`
+
+Detects unstructured Task creation that should use structured concurrency
+
+- Category: `concurrency`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `weak-delegate`
+
+Detects delegate properties that should be weak to avoid retain cycles
+
+- Category: `memory`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`
+
+## `weak-self-capture`
+
+Detects closures that capture self without [weak self] in escaping contexts; prevents retain cycles
+
+- Category: `memory`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `review-only`

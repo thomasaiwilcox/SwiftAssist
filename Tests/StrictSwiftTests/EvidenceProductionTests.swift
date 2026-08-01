@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class EvidenceProductionTests: XCTestCase {
     func testProjectProducerExtractsAndBindsEverySupportedFactFamily() throws {

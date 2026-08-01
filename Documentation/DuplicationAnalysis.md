@@ -24,7 +24,7 @@ sources are excluded by default.
 ## Semantic degradation
 
 Syntax-only analysis is always available. In hybrid or full semantic mode,
-StrictSwift resolves candidate call sites after the cheap fingerprint pass and
+SwiftAssist resolves candidate call sites after the cheap fingerprint pass and
 uses SourceKit declaration USRs and fully qualified types as additional
 evidence. Partial or unavailable resolution lowers confidence and is recorded
 in `semanticResolutionCoverage` and `limitations`; the rule does not silently
@@ -44,7 +44,7 @@ findings unchanged and includes source-role grouping. The packet contains:
 Agents should use these fields to prioritize investigation. Before extracting
 shared code, they must inspect all occurrences, preserve evaluation order and
 effects, choose an architecturally appropriate owner, and run tests covering
-every enclosing symbol. StrictSwift deliberately supplies no automatic edit or
+every enclosing symbol. SwiftAssist deliberately supplies no automatic edit or
 speculative shared API.
 
 ## Suppression

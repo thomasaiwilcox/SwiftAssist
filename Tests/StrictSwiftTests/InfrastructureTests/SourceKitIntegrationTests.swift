@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 /// Integration tests for SourceKit semantic analysis
 /// These tests verify that SourceKit integration is working end-to-end

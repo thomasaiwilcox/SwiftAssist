@@ -1,67 +1,83 @@
 # AGENTS.md
 
-This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+SwiftAssist is an agent-native deterministic engineering engine for Swift 6+.
+It combines evidence-tiered static analysis, bounded repository intelligence,
+and explicitly authorised multi-file transformations. `StrictSwift` is the v2
+compatibility name; `swiftassist` is the primary v3 executable.
 
-## Project Overview
+## Authority boundaries
 
-StrictSwift is a static analysis tool for Swift 6+ codebases focused on extreme reliability and robustness. It's designed to enforce a strict subset of Swift suitable for critical backend services, infrastructure modules, and performance-sensitive code.
+- Analysis is read-only. A finding never authorises a transformation.
+- `fix` remains the narrow behaviour-equivalent single-finding path; its
+  automatic allowlist is intentionally independent from transformation recipes.
+- `inspect` reports syntax-derived leads as conservative unless stronger
+  semantic, compiler, index, or project evidence proves completeness.
+- `transform plan` is read-only with respect to source. It writes a saved plan,
+  canonical intent, and SHA-256-addressed blobs beneath the selected run folder.
+- `transform apply` is the only generic write boundary. It requires all bounded
+  decisions and review approvals, recreates the plan, verifies in a shadow
+  workspace, proves declared diff and idempotence, then publishes atomically.
+- The SwiftPM/Xcode plugin analyses only. It must never mutate consumer source.
 
 ## Architecture
 
-StrictSwift is built around these core components:
+- `Sources/StrictSwiftCore/Workspace`: immutable shared discovery, parsing,
+  source index, evidence-labelled queries, and impact packets.
+- `Sources/StrictSwiftCore/Transformation`: recipe registry, typed intents,
+  content-addressed plans, verification, coordination, and atomic recovery.
+- `Sources/StrictSwiftCore/Transformation/Recipes`: versioned, declarative,
+  non-Turing-complete engineering recipes.
+- `Sources/StrictSwiftCore/Cohesion`: the original recomposition campaign and
+  the proven shadow-workspace services reused by the generic runtime.
+- `Sources/StrictSwiftCore/Rules`: the separate immutable analysis rule registry.
+- `Sources/StrictSwiftCLI`: the `swiftassist` CLI. SwiftPM also produces the
+  `strictswift` compatibility executable from the same target.
+- `Sources/StrictSwiftLSP`: the `swiftassist-lsp` product; the old product name
+  remains available during migration.
 
-1. **SwiftSyntax-based AST Analysis** - Parses Swift source code using SwiftSyntax to build an Abstract Syntax Tree
-2. **Modular Rule Engine** - Plugin-based architecture for different rule categories
-3. **Dual Output System** - Generates both human-readable diagnostics and AI-agent JSON output
-4. **Configuration Profiles** - Predefined profiles (critical-core, server-default, library-strict, app-relaxed) with different strictness levels
+The primary Swift module is `SwiftAssistCore`. The compatibility product/module
+`StrictSwiftCore` publicly re-exports it so existing imports remain source
+compatible during the v3 migration window.
 
-## Rule Categories
+## Canonical metadata
 
-The tool analyzes code across multiple dimensions:
+Do not hand-copy rule or recipe counts. Generate them from the executable:
 
-1. **Concurrency Safety** - Enforces Swift 6+ concurrency patterns, actor isolation, and Sendable compliance
-2. **Value Semantics & Ownership** - Discourages class usage, detects retain cycles, promotes move-only types
-3. **Performance Risk** - Identifies allocation hotspots, ARC-heavy patterns, and inefficient functional chains
-4. **Robustness/Safety** - Bans force unwraps, try!, fatalError in production code
-5. **Architectural Rules** - Enforces layered design, prevents god objects and monolithic files
-6. **Dependency Integrity** - Detects circular dependencies at module and type levels
-7. **Complexity & Monolith Detection** - Enforces limits on function length, nesting depth, and cyclomatic complexity
+```bash
+swiftassist rules --format markdown
+swiftassist transform recipes --format markdown
+swiftassist benchmark compare baseline.json assisted.json
+```
 
-## Development Workflow
+The checked-in generated references are:
 
-Since this is a new project (only PRD exists), the initial development should focus on:
+- `Documentation/RuleReference.generated.md`
+- `Documentation/TransformationReference.generated.md`
 
-1. Setting up the Swift Package structure with Package.swift
-2. Creating Sources/ and Tests/ directories
-3. Implementing core AST parsing infrastructure
-4. Building the rule engine plugin system
-5. Creating the CLI interface
+## Validation
 
-## Validation Commands
+- Run tests with `Scripts/run-tests.sh`. Pass normal `swift test` arguments,
+  such as `Scripts/run-tests.sh --filter TransformationEngineTests`.
+- Override the external scratch directory with
+  `STRICTSWIFT_SCRATCH_PATH=/absolute/external/path`. The historical environment
+  variable remains supported for CI compatibility.
+- Build release before performance gates:
+  `swift build -c release --scratch-path /absolute/external/swiftassist-build`.
+- Run `Scripts/run-performance-gates.sh` with that release executable. Debug
+  SwiftPM binaries are deliberately rejected.
+- Validate matched agent-value records with `swiftassist benchmark compare`;
+  the schema and default adoption gates are documented in
+  `Documentation/AgentBenchmarks.md`.
 
-- Run tests through `Scripts/run-tests.sh`. The runner keeps SwiftPM scratch
-  data outside the checkout to avoid macOS XCTest loader failures caused by
-  inherited filesystem metadata. Pass normal `swift test` arguments through,
-  for example `Scripts/run-tests.sh --filter CodeDuplicationRuleTests`.
-- Override the stable external scratch directory with
-  `STRICTSWIFT_SCRATCH_PATH=/absolute/external/path` when needed. The runner
-  intentionally rejects paths inside this repository.
-- Build an optimized executable before applying performance limits:
-  `swift build -c release --scratch-path /absolute/external/strictswift-build`.
-  Then run `Scripts/run-performance-gates.sh` with that release executable;
-  the gate intentionally rejects SwiftPM debug binaries.
+## Compatibility
 
-## Key Requirements
+Configuration discovery prefers `.swiftassist.yml`, `swiftassist.yml`, or
+`.swiftassist/config.yml`, then accepts the equivalent `.strictswift*` paths.
+Schema-v2 analysis configuration and legacy evidence/recomposition formats stay
+readable. New transformation intents use schema 1, transformation plans use
+schema 2 (with schema-1 plan decoding retained), and the
+`swiftassist-transformation-intent` format; the legacy transformation format
+identifier is accepted when reading.
 
-- Performance target: Analyze 100k LOC in < 2 seconds
-- Parallel AST passes for speed
-- No compiler invocation required - pure SwiftSyntax analysis
-- Must support both CLI and SwiftPM plugin integration
-- JSON output format must be machine-readable for AI tools
-
-## Configuration System
-
-The tool uses YAML configuration with profiles. The most important profile is `critical-core` which:
-- Uses errors for all violations (no warnings)
-- Applies shortest thresholds for all limits
-- Most restrictive policy across all rule categories
+Suppressions remain `strictswift:` during the compatibility window so existing
+source annotations do not require a mass rewrite.

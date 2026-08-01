@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 /// Analyze Swift source files for safety violations
 struct CheckCommand: AsyncParsableCommand {
@@ -75,7 +75,7 @@ struct CheckCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Enable learning system to improve accuracy based on feedback")
     var learning: Bool = false
     
-    @Flag(name: .long, help: "Disable violation cache (.strictswift-last-run.json). Use for privacy or to avoid storing file paths/messages.")
+    @Flag(name: .long, help: "Disable violation cache (.swiftassist-last-run.json). Use for privacy or to avoid storing file paths/messages.")
     var noViolationCache: Bool = false
     
     // Debug options
@@ -461,7 +461,7 @@ struct CheckCommand: AsyncParsableCommand {
         if failOnError && !errors.isEmpty {
             if format.lowercased() == "human" {
                 print("\n❌ Analysis failed with \(errors.count) error(s)")
-            } else if let message = "StrictSwift found \(errors.count) gateable error(s).\n".data(using: .utf8) {
+            } else if let message = "SwiftAssist found \(errors.count) gateable error(s).\n".data(using: .utf8) {
                 // Keep JSON, SARIF, agent, and Xcode stdout machine-readable.
                 FileHandle.standardError.write(message)
             }

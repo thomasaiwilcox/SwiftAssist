@@ -1,5 +1,5 @@
 import ArgumentParser
-import StrictSwiftCore
+import SwiftAssistCore
 
 struct AnalysisScopeCLIOptions: ParsableArguments {
     @Option(name: .long, help: "Source scope (production|tests|all)")

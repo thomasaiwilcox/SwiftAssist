@@ -1,30 +1,28 @@
-# GitHub Copilot instructions for StrictSwift v2
+# GitHub Copilot instructions for SwiftAssist v3
 
-StrictSwift is a two-tier Swift analyzer. Use the executable registry and the evidence carried by each finding; do not substitute general style preferences for proof.
+SwiftAssist combines an evidence-tiered analyser with read-only repository
+intelligence and an explicitly authorised deterministic Transformation Engine.
+Follow [AGENTS.md](../AGENTS.md) as the canonical repository contract.
 
-## Running analysis
+Use `swiftassist check --format agent` for findings and inspect `evidence`,
+`provenance`, `gateable`, capabilities and skipped rules. Advisory findings do
+not gate. Missing semantic/compiler/index/project evidence causes abstention.
 
-```bash
-strictswift check <path> --format agent --context-lines 3
-```
+Use `swiftassist inspect ... --format agent` for bounded repository context.
+Syntax-derived references and relationships are conservative leads, not proof
+of complete semantic identity.
 
-For each result, inspect `evidence`, `provenance`, `gateable`, `matchedConstruct`, and `supportingContext`.
+Never treat a finding or `fix` suggestion as transformation authority. For
+multi-file or generated work, create a schema-1 intent, run `swiftassist
+transform plan`, resolve its typed decisions, and require every stable approval
+ID before `transform apply`. Do not print or manually copy blob content unless a
+specific operation must be inspected.
 
-- Only deterministic, gateable findings at the configured severity may block work.
-- Advisory findings are hypotheses or measurement leads and never block CI.
-- `skippedRules` means evidence was unavailable, not that the rule passed.
-- Compiler, semantic, index, project-graph, and project-evidence rules must abstain rather than fall back to lexical guesses.
+The SwiftPM/Xcode plugin analyses only and must never mutate source.
 
-## Making changes
+Canonical registries:
 
-The initial v2 automatic allowlist is empty. Do not invoke or emulate an automatic rewrite. Treat every structured edit as `reviewRequired` unless a future registry explicitly marks an allowlisted behavior-equivalent fix.
+- [RuleReference.generated.md](../Documentation/RuleReference.generated.md)
+- [TransformationReference.generated.md](../Documentation/TransformationReference.generated.md)
 
-In particular, do not introduce weak/unowned captures, restructure tasks, change error flow, delete code, replace cryptography, alter resource lifetime, or redesign value/reference semantics solely from advisory output. Establish the ownership, API resolution, control flow, data flow, or measured performance evidence first.
-
-## Repository contracts
-
-- Use `strictswift` for all commands.
-- Use [Documentation/RuleReference.generated.md](../Documentation/RuleReference.generated.md) for current IDs, defaults, options, and capabilities.
-- Use [Documentation/RuleMigration-v2.md](../Documentation/RuleMigration-v2.md) only for pre-v2 migration.
-- Do not copy rule counts or catalogs into agent instructions.
-- Do not analyze `/Users/thomas/Projects/TaskMan`. Northstar acceptance is performed only by the guarded pinned-snapshot harness documented in [Acceptance/Northstar-Adjudication.md](../Acceptance/Northstar-Adjudication.md).
+Do not copy rule or recipe counts into instructions.

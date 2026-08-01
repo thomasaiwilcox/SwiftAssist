@@ -1,0 +1,43 @@
+# StrictSwift v2 to SwiftAssist v3
+
+SwiftAssist v3 broadens the product from analysis into repository intelligence
+and explicitly authorised deterministic engineering.
+
+## Renamed public products
+
+| v2 | v3 primary | Compatibility |
+| --- | --- | --- |
+| Package `StrictSwift` | Package `SwiftAssist` | Dependency identity follows repository URL |
+| `strictswift` | `swiftassist` | `strictswift` remains a built executable product |
+| `strictswift-lsp` | `swiftassist-lsp` | Legacy product remains |
+| `StrictSwiftPlugin` | `SwiftAssistPlugin` | Legacy plugin product remains |
+| `StrictSwiftCore` product/module | `SwiftAssistCore` product/module | Legacy module publicly re-exports SwiftAssistCore |
+
+## Configuration
+
+New projects should use `.swiftassist.yml` and `.swiftassist/`. Discovery checks
+the new namespace first and then all v2 `.strictswift*` paths. Analysis files
+remain schema 2. Transformation policy and intents have independent schema 1
+contracts. New transformation plans use schema 2 and continue to decode
+schema-1 plans created before verification contracts were embedded.
+
+Existing suppression comments remain `strictswift:`. Existing compiler evidence,
+project evidence, baseline, recomposition plan/proof and machine-report format
+identifiers remain readable.
+
+New baseline and last-run cache files default to `.swiftassist-baseline.json`
+and `.swiftassist-last-run.json`. The feedback cache still reads the legacy
+`.strictswift-last-run.json` when the v3 file is absent.
+
+## Command migration
+
+All v2 commands are present under `swiftassist`. New command families are:
+
+- `inspect` for bounded repository intelligence;
+- `transform recipes` and `transform explain-recipe` for registry discovery;
+- `transform plan`, `explain`, `apply`, `verify`, and `recover` for campaigns;
+- `transform conflicts` and `suite-plan` for agent/repository coordination.
+- `benchmark compare` for matched, source-bound agent adoption gates.
+
+Build plugins remain read-only. No migration enables automatic source mutation
+during a build or editor diagnostic pass.

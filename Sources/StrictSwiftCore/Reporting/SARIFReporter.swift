@@ -144,10 +144,10 @@ public struct SARIFReporter: Reporter {
         return SARIFRun(
             tool: SARIFTool(
                 driver: SARIFToolComponent(
-                    name: "StrictSwift",
-                    informationUri: "https://github.com/thomasaiwilcox/StrictSwift",
-                    version: "2.0.0-beta.1",
-                    semanticVersion: "2.0.0-beta.1",
+                    name: "SwiftAssist",
+                    informationUri: "https://github.com/thomasaiwilcox/SwiftAssist",
+                    version: SwiftAssistVersion.current,
+                    semanticVersion: SwiftAssistVersion.current,
                     rules: rules
                 )
             ),

@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 /// Manage baseline files for known violations
 struct BaselineCommand: AsyncParsableCommand {
@@ -22,7 +22,7 @@ struct BaselineCommand: AsyncParsableCommand {
     var profile: String?
 
     @Option(name: .long, help: "Output file for baseline")
-    var output: String = ".strictswift-baseline.json"
+    var output: String = ".swiftassist-baseline.json"
 
     @Option(name: .long, help: "Expiry date for baseline (YYYY-MM-DD)")
     var expires: String?

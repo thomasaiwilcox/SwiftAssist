@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 /// Tests for the semantic analysis infrastructure
 final class SemanticAnalysisTests: XCTestCase {

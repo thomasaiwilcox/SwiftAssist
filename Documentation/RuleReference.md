@@ -1,6 +1,6 @@
-# StrictSwift v2 rule reference
+# SwiftAssist v3 rule reference
 
-The authoritative catalog is [RuleReference.generated.md](RuleReference.generated.md). It is rendered directly from the executable `RuleDescriptor` registry and compared byte-for-byte in CI. Rule IDs, counts, defaults, capabilities, options, evidence tiers, and fix policies must not be maintained by hand.
+The authoritative catalog is [RuleReference.generated.md](RuleReference.generated.md). It is rendered directly from the executable `RuleDescriptor` registry and compared byte-for-byte by the repository's local validation workflow. Rule IDs, counts, defaults, capabilities, options, evidence tiers, and fix policies must not be maintained by hand.
 
 ## How to read a finding
 
@@ -33,11 +33,11 @@ verification, approvals, rollback, and proof-bundle semantics.
 
 Only deterministic findings at the configured gate severity affect the exit status. Advisory findings remain non-gating even if a configuration attempts to assign error severity.
 
-Rules that cannot obtain a required capability abstain. Their IDs and missing capabilities appear in `skippedRules`; StrictSwift does not replace missing compiler, semantic, index, project-graph, or project-evidence facts with a lexical guess.
+Rules that cannot obtain a required capability abstain. Their IDs and missing capabilities appear in `skippedRules`; SwiftAssist does not replace missing compiler, semantic, index, project-graph, or project-evidence facts with a lexical guess.
 
 ## Fix policy
 
-The v2 beta automatic allowlist is empty. `strictswift fix` therefore performs no source rewrite. Structured edits retained by individual rules are `reviewRequired` suggestions for humans and agents; they are not authorization to change ownership, concurrency, error flow, lifecycle, dead code, resources, or safety behavior.
+The automatic allowlist is empty. `swiftassist fix` therefore performs no source rewrite. Structured edits retained by individual rules are `reviewRequired` suggestions for humans and agents; they are not authorization to change ownership, concurrency, error flow, lifecycle, dead code, resources, or safety behavior.
 
 `FixSafety.equivalent` is reserved for a future edit that has dedicated equivalence and idempotence proof. Admission also requires the rule ID to be present in the explicit automatic allowlist.
 
@@ -50,7 +50,7 @@ Use [RuleMigration-v2.md](RuleMigration-v2.md) to map every previous rule ID to 
 ## Regeneration
 
 ```bash
-strictswift rules --format markdown --output Documentation/RuleReference.generated.md
+swiftassist rules --format markdown --output Documentation/RuleReference.generated.md
 ```
 
 The generated file should change only when the executable registry changes.

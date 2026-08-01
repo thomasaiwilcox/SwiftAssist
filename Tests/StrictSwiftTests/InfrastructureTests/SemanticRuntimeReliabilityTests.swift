@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class SemanticRuntimeReliabilityTests: XCTestCase {
     private actor QueryProbe {

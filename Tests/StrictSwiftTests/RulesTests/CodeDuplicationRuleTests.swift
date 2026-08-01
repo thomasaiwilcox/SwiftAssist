@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class CodeDuplicationRuleTests: XCTestCase {
     func testExactCloneProducesOneTypedProjectFinding() async throws {

@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 struct EvidenceCommand: ParsableCommand {
     static let configuration = CommandConfiguration(

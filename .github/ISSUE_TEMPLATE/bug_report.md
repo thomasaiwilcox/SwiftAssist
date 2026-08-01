@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: File a bug report to help us improve StrictSwift
+about: File a bug report to help us improve SwiftAssist
 title: "[BUG] "
 labels: bug
 assignees: ''
@@ -15,7 +15,7 @@ assignees: ''
 
 1. Run the following command:
    ```bash
-   strictswift check <file_path>
+   swiftassist check <file_path>
    ```
 
 2. Expected behavior: <!-- What should happen -->
@@ -23,7 +23,7 @@ assignees: ''
 3. Actual behavior: <!-- What actually happens -->
 
 ## Environment
-- StrictSwift version:
+- SwiftAssist version:
 - Swift version:
 - OS: <!-- e.g., macOS 14.0, Ubuntu 22.04 -->
 - Xcode version (if applicable):

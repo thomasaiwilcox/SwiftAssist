@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 struct RecomposeCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -290,7 +290,7 @@ private func renderHumanPlan(_ plan: RecompositionPlan) -> String {
     let counts = Dictionary(grouping: plan.families, by: \.assessment)
         .mapValues(\.count)
     var lines = [
-        "StrictSwift recomposition plan (schema \(plan.schema))",
+        "SwiftAssist recomposition plan (schema \(plan.schema))",
         "Sources: \(plan.sources.count)",
         "Families: \(plan.families.count)",
         "  automatic: \(counts[.automatic, default: 0])",

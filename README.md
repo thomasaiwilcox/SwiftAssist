@@ -1,452 +1,337 @@
-# StrictSwift v2 beta
+# SwiftAssist 3
 
-StrictSwift is an evidence-tiered static analyzer for Swift 6+ codebases. It
-combines fast SwiftSyntax analysis, project-wide dependency checks, optional
-semantic resolution, compiler diagnostics, and Apple project metadata without
-pretending that every source-code pattern is a proven defect.
+SwiftAssist is a local-first deterministic engineering engine for Swift 6+.
+It helps humans and coding agents understand a repository with bounded context,
+prove what the available evidence supports, and carry out explicitly authorised
+mechanical changes without handing source mutation to a language model.
 
-The executable publishes the exact current totals in the
-[generated rule registry](Documentation/RuleReference.generated.md). It is
-divided into:
+StrictSwift v2 has become SwiftAssist v3. The existing analyser, evidence
+formats, `recompose` workflow, core module import, configuration locations, and
+legacy executable remain compatible during the migration window.
 
-- **deterministic rules**, which may gate CI when their required evidence exists;
-- **advisory rules**, which identify review leads and never affect exit status;
-- **no automatic fixes** in the initial v2 beta.
+## Product model
 
-StrictSwift works with Apple apps, Swift packages, libraries, command-line
-tools, and server Swift. Apple-specific project contracts cover build settings,
-entitlements, privacy metadata, resources, and persistence/sync configuration
-when supplied with evidence from an authorized build integration.
+SwiftAssist has four deliberately separated planes:
 
-## Why the evidence model matters
-
-Every rule declares its evidence tier, provenance, and required capabilities in
-an immutable registry.
-
-| Finding type | Meaning | CI behavior |
+| Plane | Responsibility | Authority |
 | --- | --- | --- |
-| Deterministic | The configured syntax, semantic, compiler, or project fact proves the finding | May fail CI at the configured error severity |
-| Advisory | The pattern is a plausible risk that still needs engineering judgment | Reported, but never gates CI |
-| Skipped rule | Required evidence was unavailable or incomplete | Reported under `skippedRules`; no lexical fallback is attempted |
+| Analysis | Rules, findings, baselines, CI, SARIF, Xcode and agent reports | Read-only |
+| Intelligence | Symbols, references, construction sites, conformers, switches, tests, impact and context | Read-only; completeness is evidence-labelled |
+| Execution | Typed intent, recipes, plans, verification, atomic publication and recovery | Explicit `transform apply` only |
+| Evidence | Syntax, project graph, SourceKit, index, compiler and Apple project facts | Capability-specific; missing evidence causes abstention |
 
-This prevents same-spelled user methods, incomplete project information, and
-heuristic performance or ownership patterns from being promoted into false
-gateable findings.
+The central contract is:
 
-## What works immediately
+> The agent decides. SwiftAssist plans and proves. The agent approves. SwiftAssist
+> applies. The agent writes only the bespoke behaviour that cannot be derived.
 
-Ordinary source analysis does not require a project build. It includes:
+## Install
 
-- exact syntax policies for force unwraps, force tries, force casts, fatal
-  termination, production console output, placeholders, and documented unsafe
-  operations;
-- exact cyclomatic-complexity, nesting, function-length, optional-chain, and
-  literal test timeout/sleep limits;
-- configured module boundaries, architecture layers, import direction,
-  Foundation restrictions, and dependency cycles;
-- opt-in advisory analysis for concurrency, ownership, lifecycle, dead code,
-  architecture, performance, security, testing, and SwiftUI complexity;
-- deterministic output ordering, duplicate suppression, baselines,
-  incremental caching, changed-file analysis, and human, JSON, agent, SARIF,
-  and Xcode reports.
-
-Some rules need stronger evidence and abstain without it:
-
-| Capability | Used for | How it is supplied |
-| --- | --- | --- |
-| `syntax` | AST policies and exact metrics | Always available for parsed Swift files |
-| `project-graph` | Cross-file/module policy | Built from the analyzed source set and explicit configuration |
-| `semantic` | Resolved declaration identity | SourceKit semantic analysis |
-| `index` | Full indexed semantic analysis | Compatible build artifacts and index support |
-| `compiler` | Actor isolation, Sendable, availability, deprecation, data-race, exclusivity, and related compiler-proven findings | Schema-v2 compiler evidence from the authoritative build |
-| `project-evidence` | Effective Apple target settings and metadata | Schema-v2 project evidence from an authorized project adapter |
-
-## Installation
-
-StrictSwift requires Swift 6.0 or newer. The package supports native macOS and
-Linux builds; Apple project integration naturally requires macOS/Xcode.
+SwiftAssist requires Swift 6.0 or newer.
 
 ```bash
-git clone https://github.com/thomasaiwilcox/StrictSwift.git
-cd StrictSwift
+git clone https://github.com/thomasaiwilcox/SwiftAssist.git
+cd SwiftAssist
 swift build -c release
-.build/release/strictswift --version
+.build/release/swiftassist --version
 ```
 
-Release automation produces separate native macOS and Linux archives. A
-Homebrew formula must use the macOS artifact rather than the Linux archive.
+Public package products are:
 
-## Quick start
+- `swiftassist` and compatibility alias `strictswift`;
+- `swiftassist-lsp` and compatibility alias `strictswift-lsp`;
+- `SwiftAssistCore` (`import SwiftAssistCore`) and compatibility product/module
+  `StrictSwiftCore` for existing clients;
+- `SwiftAssistPlugin` and compatibility alias `StrictSwiftPlugin`.
 
-Create `.strictswift.yml` in the project root:
+## Analyse
+
+Create `.swiftassist.yml` (legacy `.strictswift.yml` is also discovered):
 
 ```yaml
 schema: 2
-profile: apple-app
+profile: standard
 
-include:
-  - Sources/
-  - Tests/
-exclude:
-  - "**/*.generated.swift"
+include: [Sources/, Tests/]
+exclude: ["**/*.generated.swift"]
 
 semanticMode: auto
-requiredCapabilities:
-  - syntax
-  - project-graph
-
-advanced:
-  scopeSettings:
-    scope: production
-    testPolicy: relaxed
-
-  ruleSettings:
-    # Advisory families are opt-in and remain non-gating.
-    swiftui-view-body-complexity:
-      enabled: true
-      severity: warning
-      parameters:
-        maxComplexity: 12
+requiredCapabilities: [syntax, project-graph]
 ```
 
-Run an interactive check:
+Then run:
 
 ```bash
-strictswift check Sources Tests --config .strictswift.yml
-strictswift check Sources Tests --scope all --test-policy relaxed
+swiftassist check Sources Tests --scope all
+swiftassist ci Sources --format sarif
+swiftassist rules --format markdown
+swiftassist evidence validate .swiftassist/compiler-evidence.json --project-root .
 ```
 
-Production is the default scope for `check`, `ci`, the LSP, and build
-integrations. Tests participate only when `tests` or `all` is explicitly
-selected. Machine-readable output retains its flat finding list and adds
-production/test groups with source-role metadata.
+Every rule declares evidence tier, provenance, required capabilities, source
+roles and fix policy in the immutable registry. Deterministic findings may gate
+CI when their evidence exists. Advisory findings never gate. Missing evidence
+produces an explicit skipped-rule record rather than a lexical guess.
 
-Run deterministic CI output:
+The complete analyser contract is documented in
+[RuleReference.generated.md](Documentation/RuleReference.generated.md),
+[Configuration.md](Documentation/Configuration.md), and
+[CompilerEvidence.md](Documentation/CompilerEvidence.md).
+
+## Inspect a repository with bounded context
+
+`inspect` builds one immutable source snapshot and returns compact,
+deterministically ordered packets:
 
 ```bash
-strictswift ci Sources \
-  --config .strictswift.yml \
-  --require-capabilities syntax,project-graph \
-  --format sarif
+swiftassist inspect symbol Task --format agent
+swiftassist inspect references Task.environmentConstraint --format agent
+swiftassist inspect construction-sites Task --format agent
+swiftassist inspect conformers TaskRepository --format agent
+swiftassist inspect representations Task --format agent
+swiftassist inspect tests-for TaskRepository --format agent
+swiftassist inspect impact Task --budget-bytes 12000 --max-items 20 --format agent
+swiftassist inspect context TaskAvailabilityEvaluator --budget-bytes 12000 --format agent
 ```
 
-Only deterministic findings with `gateable: true` at error severity affect the
-exit status. Giving an advisory rule `error` display severity does not make it
-gateable.
+Syntax-only references, representations, construction sites, tests, and switch
+associations are marked conservative or not-proven-complete. SwiftAssist never
+promotes name similarity into semantic identity.
 
-## Profiles and configuration
-
-Schema v2 is an intentional clean break. StrictSwift rejects v1 configuration,
-baselines, caches, rule IDs, and report schemas rather than silently translating
-them. Unknown profiles, rule IDs, option names, and invalid option types are
-actionable configuration errors.
-
-Available profiles are:
-
-- `standard` — balanced deterministic source analysis;
-- `apple-app` — thresholds and severities suited to Apple applications;
-- `server` — backend-oriented reliability defaults;
-- `library` — public-library-oriented defaults;
-- `critical` — the strictest deterministic profile.
-
-Rule-specific settings belong under `advanced.ruleSettings`:
+Declare authoritative representation families in
+`.swiftassist/representations.yml` when propagation must cross names that do not
+encode a relationship:
 
 ```yaml
-schema: 2
-profile: critical
-
-advanced:
-  ruleSettings:
-    cyclomatic-complexity:
-      enabled: true
-      severity: error
-      parameters:
-        maxComplexity: 10
-
-    dead-code:
-      enabled: true
-      severity: warning
-      parameters:
-        minimumConfidence: high
-
-    print-in-production:
-      enabled: true
-      severity: warning
-      filePatterns:
-        include:
-          - "Sources/**"
-        exclude:
-          - "Sources/MyCLI/**"
-        excludeTestFiles: true
-        excludeGeneratedFiles: true
+schema: 1
+format: swiftassist-representation-registry
+families:
+  - id: task
+    canonical: { module: Domain, symbol: Task }
+    projections:
+      - { module: Persistence, symbol: DatabaseRow, policy: lossless }
+      - { module: Export, symbol: TaskExport, policy: versioned-export }
 ```
 
-`filePatterns` is evaluated for that rule after the project-wide include and
-exclude filters. Partial overrides are valid; omitted fields keep their v2
-defaults.
+`inspect representations` reports declared families as authoritative and keeps
+syntax-name candidates in a separate conservative group. `add-stored-property`
+uses the registry when its intent does not provide an explicit representation
+list. Lossy projections require a written `lossPolicy`.
 
-The complete schema and examples are in
-[Documentation/Configuration.md](Documentation/Configuration.md). The
-executable registry is the source of truth for rule IDs and typed options:
+## Transform with typed intent
+
+List the executable recipe registry:
 
 ```bash
-strictswift rules --format markdown
-strictswift rules --format json
-strictswift explain force-unwrap
+swiftassist transform recipes --format markdown
+swiftassist transform explain-recipe add-stored-property@1
 ```
 
-The checked-in
-[generated rule reference](Documentation/RuleReference.generated.md) is rebuilt
-and compared byte-for-byte in CI. The
-[v2 migration table](Documentation/RuleMigration-v2.md) maps every previous
-rule ID to its retained, renamed, consolidated, or retired result.
-
-Physical over-decomposition is handled by the separate, verified
-[`recompose` workflow](Documentation/Recomposition.md). It moves intact
-top-level declarations between files under content hashes, shadow builds/tests,
-API comparison, idempotence, and rollback; it does not broaden the empty
-single-file automatic-fix allowlist.
-
-## Apple project contracts
-
-Swift source alone cannot prove an Xcode target's effective build settings,
-entitlements, Info.plist, privacy manifest, packaged resources, product type,
-or persistence configuration. StrictSwift therefore uses a separate
-`project-evidence` capability for five opt-in deterministic contracts:
-
-| Rule | Contract |
-| --- | --- |
-| `apple-build-configuration` | Resolved Swift, concurrency, deployment, optimization, and other explicit build-setting requirements |
-| `apple-target-capability` | Entitlements, Info.plist values, iCloud containers, App Groups, and background modes |
-| `apple-privacy-metadata` | Non-empty purpose keys and required privacy accessed-API declarations |
-| `apple-bundle-resource` | Required resource membership and authoritative resource-validation findings |
-| `apple-persistence-configuration` | Explicit SwiftData, Core Data, CloudKit, iCloud, and schema-validation facts |
-
-Example configuration:
+Create a non-Turing-complete YAML or JSON intent:
 
 ```yaml
-schema: 2
-profile: apple-app
-projectEvidence: .strictswift/project-evidence.json
-requiredCapabilities:
-  - syntax
-  - project-graph
-  - project-evidence
+schema: 1
+format: swiftassist-transformation-intent
+id: task-environment-constraint
+recipe: add-stored-property@1
 
-advanced:
-  ruleSettings:
-    apple-build-configuration:
-      enabled: true
-      severity: error
-      parameters:
-        requiredBuildSettings:
-          - SWIFT_VERSION=6
+target:
+  symbol: Task
 
-    apple-target-capability:
-      enabled: true
-      severity: error
-      parameters:
-        requiredICloudContainers:
-          - iCloud.example.App
-        requiredBackgroundModes:
-          - remote-notification
+property:
+  name: environmentConstraint
+  type: EnvironmentConstraint?
+  default: nil
+  access: public
 
-    apple-privacy-metadata:
-      enabled: true
-      severity: error
-      parameters:
-        requiredNonEmptyInfoPlistKeys:
-          - NSCameraUsageDescription
+representations: [PersistedTask]
+ownership: in-place
 ```
 
-Project evidence is bound to the exact source files, inspected project inputs,
-target membership, and canonical target facts with SHA-256. Incomplete or stale
-evidence cannot promote the capability.
+Plan, inspect the bounded result, approve the semantic contract, and apply:
 
-See [Documentation/ProjectEvidence.md](Documentation/ProjectEvidence.md) for
-the schema and [Documentation/AppleDeterministicSurfaceCensus.md](Documentation/AppleDeterministicSurfaceCensus.md)
-for the boundary between static, compiler, project, runtime, measurement, and
-human evidence.
+```bash
+swiftassist transform plan .swiftassist/intents/task-environment.yml
+swiftassist transform explain stored-property-policy \
+  --plan .swiftassist/runs/task-environment-constraint/plan.json
+swiftassist transform apply \
+  .swiftassist/runs/task-environment-constraint/plan.json \
+  --approve stored-property-policy
+```
 
-## Compiler-backed analysis
+Planning writes this bundle and never changes source:
 
-Compiler-proven rules cover actor isolation, Sendable captures, data races,
-exclusive access, main-thread UI isolation, shared mutable state, known
-MainActor blocking calls, suspension while holding recognized locks,
-deprecations, deployment-target availability, and app-extension availability.
+```text
+.swiftassist/runs/INTENT_ID/
+  intent.json
+  plan.json
+  blobs/SHA256
+  logs/
+  proof.json
+```
 
-They consume a schema-v2 compiler manifest whose invocations, arguments, and
-sources are hash-bound to the authoritative build. Partial evidence can support
-only its covered rule/source pairs and cannot promote the run-wide `compiler`
-capability.
+Generated source and full command logs stay in artefacts; agent output contains
+only stable IDs, counts, decisions, approvals, affected paths/symbols, hashes,
+manual extension points and mechanical-expansion metrics.
+
+Before publication, `transform apply`:
+
+1. validates schema, registry, intent, project, topology, source and blob hashes;
+2. recreates the recipe plan and rejects stale or tampered operations;
+3. requires every bounded decision and review approval;
+4. creates an exact shadow of dirty and untracked working state;
+5. establishes a configured green build/test/SwiftAssist baseline;
+6. applies only declared operations and parses changed Swift;
+7. rejects undeclared workspace changes;
+8. replans the transformed shadow to prove idempotence;
+9. reruns verification;
+10. revalidates the real workspace and publishes under a durable rollback journal.
+
+A failed gate publishes nothing. Recover an interrupted publication with:
+
+```bash
+swiftassist transform recover
+```
+
+## Built-in recipe portfolio
+
+The canonical, generated details are in
+[TransformationReference.generated.md](Documentation/TransformationReference.generated.md).
+The v3 registry includes:
+
+- `recompose-source-family@1`: adapter over the proven T0 source-family campaign;
+- `derive-test-double@1`: managed actor-isolated doubles for bounded async protocols;
+- `add-enum-case@1`: review-only enum propagation with explicit switch uncertainty;
+- `add-stored-property@1`: review-only exact nominal/representation propagation;
+- `actor-backed-repository@1`: cohesive constrained repository scaffold;
+- `state-machine@1`: managed state/event decision tables with reachability and
+  deterministic transition validation.
+
+Recipes declare capabilities, ownership, assessment, change contract,
+verification requirements and architecture budgets. Unsupported shapes block or
+request a typed decision; they are never guessed.
+
+Managed outputs can be checked without mutation:
+
+```bash
+swiftassist transform verify --managed
+```
+
+## Transformation policy
+
+Optional `.swiftassist/transform.yml` keeps evolving execution policy separate
+from stable analysis schema 2:
 
 ```yaml
-schema: 2
-profile: apple-app
-compilerEvidence: .strictswift/compiler-evidence.json
-requiredCapabilities:
-  - compiler
+schema: 1
+format: swiftassist-transformation-policy
+
+managedRoot: Sources/Generated/SwiftAssist
+protectedPaths:
+  - Sources/HandTuned/**
+
+budgets:
+  maximumFilesCreated: 4
+  maximumTypesIntroduced: 4
+  maximumProtocolsIntroduced: 1
+  maximumGeneratedLines: 1500
+  maximumGeneratedBytes: 128000
+
+verification:
+  build: true
+  test: true
+  strictSwiftCheck: true
+  commandTimeoutSeconds: 600
 ```
 
-Validate either evidence format before analysis:
+Repository policy may narrow recipe budgets. It cannot bypass path confinement,
+hashes, stale-source checks, approvals, shadow verification, declared diff,
+idempotence or atomic recovery.
+
+## Parallel agents and repository suites
+
+Saved plans expose path and symbol overlap before agents edit the same surface:
 
 ```bash
-strictswift evidence validate .strictswift/compiler-evidence.json \
-  --kind compiler \
-  --project-root .
-
-strictswift evidence validate .strictswift/project-evidence.json \
-  --kind project \
-  --project-root .
+swiftassist transform conflicts plan-a.json plan-b.json --format agent
 ```
 
-StrictSwift can also generate those manifests from build-owned exported files;
-it never launches Xcode, SwiftPM, or the compiler to acquire them:
+Read-only suite planning supports independent repositories:
+
+```yaml
+schema: 1
+format: swiftassist-transformation-suite
+id: shared-domain-migration
+repositories:
+  - id: core
+    path: ../NorthstarCore
+    intents: [.swiftassist/intents/domain.yml]
+  - id: app
+    path: ../NorthstarApp
+    intents: [.swiftassist/intents/domain-adapter.yml]
+```
 
 ```bash
-strictswift evidence generate-compiler .strictswift/compiler-evidence-spec.json \
-  --project-root . \
-  --output .strictswift/compiler-evidence.json
-
-strictswift evidence generate-project .strictswift/project-evidence-spec.json \
-  --project-root . \
-  --output .strictswift/project-evidence.json
+swiftassist transform suite-plan suite.yml --format agent
 ```
 
-See [Documentation/CompilerEvidence.md](Documentation/CompilerEvidence.md) for
-the compiler schema and producer responsibilities.
+Each repository receives an independent content-addressed plan. Conflict and
+blocked-state reporting happens before any repository is applied.
 
-## Reports and integrations
+## Measure agent value
 
-Supported interactive formats are `human`, `json`, `agent`, `sarif`, and
-`xcode`. The `ci` command supports compact JSON, detailed JSON, SARIF, and Xcode
-output.
+Matched benchmark records make context and repair savings reproducible:
 
-Schema-v2 structured findings include:
+```bash
+swiftassist benchmark compare baseline.json assisted.json --format agent
+```
 
-- `evidence`, `provenance`, and `gateable`;
-- a stable finding ID and source location;
-- the exact matched construct when available;
-- supporting context and evidence hashes;
-- run-level `capabilities` and `skippedRules`.
+The comparator rejects unmatched source snapshots, model settings, or methods
+and applies explicit byte, token, compile-repair, and defect-regression gates.
+See [AgentBenchmarks.md](Documentation/AgentBenchmarks.md) and
+[TransformationAcceptance.md](Documentation/TransformationAcceptance.md).
 
-Output is deterministically ordered and exact duplicate diagnostics are
-collapsed. Optional learned feedback applies only to advisory review leads and
-cannot suppress deterministic findings.
+## Recomposition and `fix`
 
-Common commands:
+`swiftassist recompose` remains supported with its schema-v1 plan/proof formats.
+It is the reference T0 equivalence campaign and now also appears through the
+generic recipe registry.
 
-| Command | Purpose |
-| --- | --- |
-| `strictswift check` | Interactive/local analysis with caching and optional changed-file filtering |
-| `strictswift ci` | Deterministic machine-readable CI analysis |
-| `strictswift rules` | Render the canonical registry as JSON or Markdown |
-| `strictswift explain RULE_ID` | Explain a registered rule and its evidence contract |
-| `strictswift evidence generate-project` | Hash and normalize exported build settings, plists, resources, and persistence facts |
-| `strictswift evidence generate-compiler` | Normalize a captured diagnostic stream using explicit stable diagnostic-ID mappings |
-| `strictswift evidence merge` | Validate and combine per-target or per-invocation manifests |
-| `strictswift evidence validate` | Validate compiler or project evidence shape, hashes, coverage, and locations |
-| `strictswift baseline` | Create or update a schema-v2 baseline |
-| `strictswift feedback` | Record usefulness feedback for advisory analysis |
-| `strictswift fix` | Report automatic-fix availability; currently performs no rewrite |
-| `strictswift recompose plan` | Read-only discovery and content-addressed multi-file plan |
-| `strictswift recompose explain` | Explain one automatic, review, protected, or blocked family |
-| `strictswift recompose apply` | Verify in a shadow workspace and publish an atomic approved campaign |
-| `strictswift recompose recover` | Restore exact original bytes after an interrupted publication |
+`swiftassist fix` remains intentionally separate. A rule finding, even a
+deterministic one, does not prove a particular rewrite is semantically correct.
+The single-finding automatic allowlist is not broadened by transformation
+recipes.
 
-See [Documentation/Integration.md](Documentation/Integration.md) for CI and
-consumer-package examples.
+## Build plugin and LSP
 
-## SwiftPM and Xcode build-tool plugin
-
-Attach `StrictSwiftPlugin` to a Swift source target:
+Attach the read-only build plugin:
 
 ```swift
 .target(
     name: "MyTarget",
-    plugins: [
-        .plugin(name: "StrictSwiftPlugin", package: "StrictSwift")
-    ]
+    plugins: [.plugin(name: "SwiftAssistPlugin", package: "SwiftAssist")]
 )
 ```
 
-The plugin declares source/configuration inputs and report/stamp outputs for
-incremental SwiftPM and Xcode execution. Plugin analysis intentionally runs
-non-blocking syntax checks with semantic mode disabled. Full deterministic
-compiler and project gating belongs in a dedicated CI step supplied with
-authoritative evidence.
+The plugin runs analysis and emits declared report/stamp outputs. It never
+invokes `transform apply` or rewrites checked-in source.
 
-## Automatic fixes
-
-The initial v2 automatic allowlist is empty. `strictswift fix` never opens or
-rewrites source files.
-
-Some findings retain structured `reviewRequired` suggestions for humans and
-agents. Only idempotent, behavior-equivalent edits may eventually enter the
-automatic allowlist; ownership, concurrency, error-flow, lifecycle, dead-code,
-resource, and safety changes remain review-only.
-
-## Current limitations
-
-- StrictSwift validates compiler and Apple project evidence but does not yet
-  invoke Xcode or generate those manifests itself. Evidence should be produced
-  alongside an authorized build.
-- Accessibility quality, UI behavior, localization quality, sync conflict
-  policy, migrations, performance, responsiveness, energy, and binary size
-  require runtime tests, measurement, or human review. Static patterns in
-  those areas remain advisory.
-- StrictSwift is not a formatter, build system, compiler replacement, signing
-  validator, or general Swift refactoring engine.
-
-These limits are deliberate: missing evidence causes abstention, not a more
-confident guess.
-
-## Verified status
-
-The current Apple expansion has passed:
-
-- **870 unit and integration tests** with zero failures;
-- deterministic registry/documentation regeneration;
-- compiler- and project-evidence CLI fixtures;
-- SwiftPM and Xcode plugin consumer fixtures;
-- a 100,000-line cold syntax run in **1.43 seconds** with **374,800,384 bytes**
-  peak RSS on the recorded Apple M4 Pro;
-- a one-file incremental run in **0.74 seconds**;
-- isolated acceptance against a pinned 311,000-line productivity-app snapshot,
-  with zero false gateable findings in the stabilization rule set.
-
-See [Acceptance/Release-Gates.md](Acceptance/Release-Gates.md),
-[Acceptance/Apple-Expansion-Gates.md](Acceptance/Apple-Expansion-Gates.md), and
-[Acceptance/Northstar-Adjudication.md](Acceptance/Northstar-Adjudication.md)
-for the recorded environments, hashes, findings, and scope boundaries.
+`swiftassist-lsp` publishes diagnostics under the SwiftAssist source identifier
+and accepts both `swiftassist` and legacy `strictswift` editor settings during
+the compatibility window.
 
 ## Development
 
-Keep SwiftPM scratch data outside the checkout when validating changes:
-
 ```bash
 Scripts/run-tests.sh
-Scripts/run-tests.sh --filter CodeDuplicationRuleTests
+swift build -c release --scratch-path /tmp/swiftassist-release
+Scripts/run-performance-gates.sh /tmp/swiftassist-release/release/swiftassist
+swiftassist rules --format markdown --output Documentation/RuleReference.generated.md
+swiftassist transform recipes --format markdown \
+  --output Documentation/TransformationReference.generated.md
 ```
 
-The runner selects a stable, toolchain-specific scratch directory outside the
-checkout. This avoids macOS test-bundle loader failures caused by inherited
-filesystem metadata and lets AI agents reuse build products safely. Set
-`STRICTSWIFT_SCRATCH_PATH` to choose another external directory, or
-`STRICTSWIFT_USE_PREBUILTS=1` to allow SwiftPM's experimental dependency
-prebuilts.
+See [TransformationEngine.md](Documentation/TransformationEngine.md),
+[Migration-v3.md](Documentation/Migration-v3.md), and [AGENTS.md](AGENTS.md).
 
-Run the registry and consistency gates before release:
-
-```bash
-strictswift rules --format markdown --output Documentation/RuleReference.generated.md
-swift build -c release --scratch-path /absolute/external/strictswift-build
-Scripts/run-performance-gates.sh /absolute/path/to/release/strictswift
-```
-
-The performance harness rejects executables resolved from a SwiftPM `debug`
-directory so debug overhead cannot be mistaken for an analyzer regression.
-
-## License
-
-StrictSwift is available under the [MIT License](LICENSE).
+SwiftAssist is available under the [MIT License](LICENSE).

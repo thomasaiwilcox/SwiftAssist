@@ -2,13 +2,17 @@
 import PackageDescription
 
 let package = Package(
-    name: "StrictSwift",
+    name: "SwiftAssist",
     platforms: [.macOS(.v15)],
     products: [
-        .executable(name: "strictswift", targets: ["strictswift"]),
-        .executable(name: "strictswift-lsp", targets: ["StrictSwiftLSP"]),
+        .executable(name: "swiftassist", targets: ["swiftassist"]),
+        .executable(name: "strictswift", targets: ["swiftassist"]),
+        .executable(name: "swiftassist-lsp", targets: ["SwiftAssistLSP"]),
+        .executable(name: "strictswift-lsp", targets: ["SwiftAssistLSP"]),
+        .library(name: "SwiftAssistCore", targets: ["SwiftAssistCore"]),
         .library(name: "StrictSwiftCore", targets: ["StrictSwiftCore"]),
-        .plugin(name: "StrictSwiftPlugin", targets: ["StrictSwiftPlugin"]),
+        .plugin(name: "SwiftAssistPlugin", targets: ["SwiftAssistPlugin"]),
+        .plugin(name: "StrictSwiftPlugin", targets: ["SwiftAssistPlugin"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-syntax.git", from: "600.0.0"),
@@ -18,40 +22,46 @@ let package = Package(
     ],
     targets: [
         .executableTarget(
-            name: "strictswift",
+            name: "swiftassist",
             dependencies: [
-                "StrictSwiftCore",
+                "SwiftAssistCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             path: "Sources/StrictSwiftCLI"
         ),
         .target(
-            name: "StrictSwiftCore",
+            name: "SwiftAssistCore",
             dependencies: [
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
                 .product(name: "SwiftParser", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "SystemPackage", package: "swift-system"),
-            ]
+            ],
+            path: "Sources/StrictSwiftCore"
+        ),
+        .target(
+            name: "StrictSwiftCore",
+            dependencies: ["SwiftAssistCore"],
+            path: "Sources/StrictSwiftCoreCompatibility"
         ),
         .plugin(
-            name: "StrictSwiftPlugin",
+            name: "SwiftAssistPlugin",
             capability: .buildTool(),
             dependencies: [
-                .target(name: "strictswift")
+                .target(name: "swiftassist")
             ]
         ),
         .executableTarget(
-            name: "StrictSwiftLSP",
+            name: "SwiftAssistLSP",
             dependencies: [
-                "StrictSwiftCore",
+                "SwiftAssistCore",
             ],
             path: "Sources/StrictSwiftLSP"
         ),
         .testTarget(
-            name: "StrictSwiftTests",
-            dependencies: ["StrictSwiftCore"],
+            name: "SwiftAssistTests",
+            dependencies: ["SwiftAssistCore", "StrictSwiftCore"],
             path: "Tests/StrictSwiftTests"
         ),
     ]

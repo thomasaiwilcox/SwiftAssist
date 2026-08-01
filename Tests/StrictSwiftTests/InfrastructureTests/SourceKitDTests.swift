@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 /// Tests for the SourceKit C API integration
 final class SourceKitDTests: XCTestCase {

@@ -1,6 +1,6 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 /// Get detailed information about a rule
 struct ExplainCommand: AsyncParsableCommand {
@@ -71,7 +71,7 @@ private let ruleExplanations: [String: String] = [
         
         CONFIGURATION
         ─────────────
-        In your .strictswift.yml:
+        In your .swiftassist.yml:
         
         ```yaml
         rules:

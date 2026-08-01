@@ -1,6 +1,14 @@
 # Change Log
 
-All notable changes to the StrictSwift extension will be documented in this file.
+All notable changes to the SwiftAssist extension are documented in this file.
+
+## [3.0.0] - 2026-08-01
+
+### Changed
+- Renamed the extension, commands, settings, and language server to SwiftAssist.
+- Added compatibility lookup for existing StrictSwift settings and server installs.
+- Aligned profiles, diagnostics, and generated configuration with the SwiftAssist v3 contracts.
+- Removed startup popups and documentation for unavailable installation paths.
 
 ## [0.12.1] - 2025-11-25
 
@@ -31,11 +39,3 @@ All notable changes to the StrictSwift extension will be documented in this file
 - Language Server Protocol (LSP) support
 - JSON-RPC 2.0 communication
 - Incremental analysis on file changes
-
-## [Unreleased]
-
-### Planned
-- Diagnostic severity configuration
-- Baseline file support for legacy code
-- Additional autofix rules
-- Performance optimizations for large projects

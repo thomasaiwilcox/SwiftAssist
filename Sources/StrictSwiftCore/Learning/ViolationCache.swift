@@ -55,7 +55,8 @@ public actor ViolationCache {
     
     private var data: ViolationCacheData
     private var cacheDirectory: String
-    private let cacheFileName = ".strictswift-last-run.json"
+    private let cacheFileName = ".swiftassist-last-run.json"
+    private let legacyCacheFileName = ".strictswift-last-run.json"
     
     private init() {
         self.data = ViolationCacheData()
@@ -70,6 +71,10 @@ public actor ViolationCache {
     /// Get the path to the cache file
     private var cacheFilePath: String {
         return URL(fileURLWithPath: cacheDirectory).appendingPathComponent(cacheFileName).path
+    }
+
+    private var legacyCacheFilePath: String {
+        URL(fileURLWithPath: cacheDirectory).appendingPathComponent(legacyCacheFileName).path
     }
     
     /// Store violations from an analysis run
@@ -138,6 +143,7 @@ public actor ViolationCache {
     public func clear() {
         data = ViolationCacheData()
         try? FileManager.default.removeItem(atPath: cacheFilePath)
+        try? FileManager.default.removeItem(atPath: legacyCacheFilePath)
     }
     
     // MARK: - Persistence
@@ -156,7 +162,9 @@ public actor ViolationCache {
     }
     
     private func load() {
-        let path = cacheFilePath
+        let path = FileManager.default.fileExists(atPath: cacheFilePath)
+            ? cacheFilePath
+            : legacyCacheFilePath
         guard FileManager.default.fileExists(atPath: path) else { return }
         
         do {

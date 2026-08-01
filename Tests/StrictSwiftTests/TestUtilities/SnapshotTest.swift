@@ -1,5 +1,5 @@
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 import XCTest
 
 /// Snapshot testing helper for diagnostics

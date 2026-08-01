@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 import Foundation
 
 final class DataRaceRuleTests: XCTestCase {

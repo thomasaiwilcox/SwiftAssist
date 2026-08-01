@@ -92,23 +92,24 @@ public struct CacheMetadata: Codable, Sendable {
     public let formatVersion: Int
     /// When the cache was created
     public let createdAt: Date
-    /// StrictSwift version
+    /// Analysis-cache compatibility identifier, deliberately independent of
+    /// the SwiftAssist product version.
     public let analyzerVersion: String
     
-    public static let currentFormatVersion = 2
-    public static let currentAnalyzerVersion = "2.0.0-beta.1"
+    public static let currentFormatVersion = 3
+    public static let currentCompatibilityVersion = "swiftassist-analysis-cache-v3"
     
     public init(configurationHash: UInt64) {
         self.configurationHash = configurationHash
         self.formatVersion = Self.currentFormatVersion
         self.createdAt = Date()
-        self.analyzerVersion = Self.currentAnalyzerVersion
+        self.analyzerVersion = Self.currentCompatibilityVersion
     }
     
     /// Check if cache is valid for given configuration
     public func isValid(for configHash: UInt64) -> Bool {
         return formatVersion == Self.currentFormatVersion &&
-               analyzerVersion == Self.currentAnalyzerVersion &&
+               analyzerVersion == Self.currentCompatibilityVersion &&
                configurationHash == configHash
     }
 }
@@ -246,7 +247,7 @@ public actor AnalysisCache {
             let result = CachedFileResult(
                 fingerprint: fingerprint,
                 violations: violations,
-                analyzerVersion: CacheMetadata.currentAnalyzerVersion,
+                analyzerVersion: CacheMetadata.currentCompatibilityVersion,
                 sourceRole: sourceRole,
                 targetName: targetName
             )

@@ -32,6 +32,7 @@ public enum TestAnalysisPolicy: String, Codable, CaseIterable, Sendable {
 /// How StrictSwift determined a source's role.
 public enum SourceClassificationSource: String, Codable, Sendable {
     case authoritativeTarget = "authoritative-target"
+    case swiftPackage = "swift-package"
     case configuredMapping = "configured-mapping"
     case conventionalRoot = "conventional-root"
     case conventionalName = "conventional-name"

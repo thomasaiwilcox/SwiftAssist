@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest an idea for StrictSwift
+about: Suggest an idea for SwiftAssist
 title: "[FEATURE] "
 labels: enhancement
 assignees: ''

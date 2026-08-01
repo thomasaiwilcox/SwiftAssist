@@ -167,7 +167,7 @@ public struct StructuredFix: Codable, Hashable, Sendable {
     }
 }
 
-/// Central automatic-edit gate. The initial v2 release intentionally has no allowlisted rules.
+/// Central automatic-edit gate. SwiftAssist v3 intentionally has no allowlisted rules.
 public enum AutomaticFixPolicy {
     public static let allowlistedRuleIDs: Set<String> = []
 

@@ -419,15 +419,18 @@ extension Configuration {
         try yaml.write(to: url, atomically: true, encoding: .utf8)
     }
     
-    /// Auto-discover configuration file in a directory
-    /// Searches for configuration files in the following order:
-    /// 1. .strictswift.yml / .strictswift.yaml (hidden config)
-    /// 2. strictswift.yml / strictswift.yaml (visible config)
-    /// 3. .strictswift/config.yml / .strictswift/config.yaml (directory config)
+    /// Auto-discovers SwiftAssist configuration, preferring the v3 namespace
+    /// while retaining StrictSwift v2 paths during the compatibility window.
     /// - Parameter directory: The directory to search in
     /// - Returns: URL to the found configuration file, or nil if not found
     public static func discover(in directory: URL) -> URL? {
         let configNames = [
+            ".swiftassist.yml",
+            ".swiftassist.yaml",
+            "swiftassist.yml",
+            "swiftassist.yaml",
+            ".swiftassist/config.yml",
+            ".swiftassist/config.yaml",
             ".strictswift.yml",
             ".strictswift.yaml",
             "strictswift.yml",

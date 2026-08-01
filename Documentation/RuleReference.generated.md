@@ -1,4 +1,4 @@
-# StrictSwift v2 Rule Registry
+# SwiftAssist v3 Rule Registry (analysis schema 2)
 
 Generated from the executable registry. Do not edit rule counts by hand.
 

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class ProjectEvidenceTests: XCTestCase {
     func testCheckedInConfigurationActivatesProjectEvidenceEndToEnd() async throws {

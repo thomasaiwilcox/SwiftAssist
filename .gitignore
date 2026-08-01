@@ -34,6 +34,8 @@ codecov/
 /StrictSwiftSnapshotTests/
 
 # Baselines
+.swiftassist-baseline*.json
+.swiftassist-last-run.json
 .strictswift-baseline*.json
 .strictswift-last-run.json
 strictswift-audit/
@@ -56,5 +58,10 @@ Docs/
 # Debug files
 debug_rule.swift
 debug_syntax/.strictswift-cache/
+.swiftassist-cache/
+.swiftassist-backup/
+.swiftassist/reports/
+.swiftassist/runs/
+.swiftassist/suite-runs/
 .strictswift-cache/
 .strictswift-backup/

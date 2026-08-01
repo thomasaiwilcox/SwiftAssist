@@ -1,5 +1,5 @@
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 #if canImport(Darwin)
 import CoreFoundation
 #endif

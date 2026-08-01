@@ -82,9 +82,9 @@ public extension RecompositionEngine {
             )
         }
 
-        let shadow: RecompositionShadowWorkspace
+        let shadow: CampaignShadowWorkspace
         do {
-            shadow = try RecompositionShadowWorkspace.create(projectRoot: root)
+            shadow = try CampaignShadowWorkspace.create(projectRoot: root)
         } catch {
             checks.append(
                 .init(
@@ -983,7 +983,7 @@ private extension RecompositionEngine {
             var environment = command.environment
             environment["STRICTSWIFT_RECOMPOSITION_WORKSPACE"] = workspace.path
             environment["STRICTSWIFT_RECOMPOSITION_PHASE"] = phase
-            let result = RecompositionProcessRunner.run(
+            let result = CampaignProcessRunner.run(
                 executable: executable,
                 arguments: command.arguments,
                 workingDirectory: workingDirectory,
@@ -1107,7 +1107,7 @@ private extension RecompositionEngine {
             "dump-symbol-graph", "--skip-synthesized-members",
             "--omit-extension-block-symbols",
         ]
-        let result = RecompositionProcessRunner.run(
+        let result = CampaignProcessRunner.run(
             executable: "swift",
             arguments: arguments,
             workingDirectory: workspace,
@@ -1257,7 +1257,7 @@ private extension RecompositionEngine {
     func shadowDiffMatches(
         originalFileHashes: [String: String],
         operations: [RecompositionOperation],
-        shadow: RecompositionShadowWorkspace
+        shadow: CampaignShadowWorkspace
     ) -> Bool {
         var expected = originalFileHashes
         for operation in operations {

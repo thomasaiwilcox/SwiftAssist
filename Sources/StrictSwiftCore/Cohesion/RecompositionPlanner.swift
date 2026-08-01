@@ -2,7 +2,7 @@ import Foundation
 
 /// Read-only planner for deterministic physical source recomposition.
 public struct RecompositionEngine: Sendable {
-    public static let toolVersion = CacheMetadata.currentAnalyzerVersion
+    public static let toolVersion = SwiftAssistVersion.current
 
     public init() {}
 
@@ -15,36 +15,15 @@ public struct RecompositionEngine: Sendable {
         targetName: String? = nil,
         sourceRole: SourceRole? = nil
     ) async throws -> RecompositionPlan {
-        let files = try Self.discoverSwiftFiles(paths: paths, projectRoot: projectRoot)
-        let classifier = SourceRoleClassifier(
+        let snapshot = try await WorkspaceLoader().load(
+            paths: paths,
             projectRoot: projectRoot,
-            mappings: configuration.advanced.scopeSettings.roleMappings,
-            authoritativeRole: sourceRole,
-            targetName: targetName
+            configuration: configuration,
+            authoritativeTarget: targetName,
+            authoritativeRole: sourceRole
         )
-        let sourceFiles = try await withThrowingTaskGroup(
-            of: SourceFile.self,
-            returning: [SourceFile].self
-        ) { group in
-            for file in files {
-                group.addTask {
-                    let classification = try classifier.classify(file)
-                    return try SourceFile(
-                        url: file,
-                        moduleName: targetName ?? classification.targetName ?? "Unknown",
-                        classification: classification
-                    )
-                }
-            }
-            var parsed: [SourceFile] = []
-            parsed.reserveCapacity(files.count)
-            for try await sourceFile in group {
-                parsed.append(sourceFile)
-            }
-            return parsed.sorted { $0.path < $1.path }
-        }
         return try plan(
-            sourceFiles: sourceFiles,
+            sourceFiles: snapshot.sourceFiles,
             projectRoot: projectRoot,
             configuration: configuration
         )
@@ -63,64 +42,6 @@ public struct RecompositionEngine: Sendable {
         ).makePlan(sourceFiles: sourceFiles)
     }
 
-    private static func discoverSwiftFiles(paths: [URL], projectRoot: URL) throws -> [URL] {
-        let roots = paths.isEmpty ? [projectRoot] : paths
-        let resolvedRoot = projectRoot.resolvingSymlinksInPath().standardizedFileURL
-        var discovered = Set<URL>()
-        let excludedDirectoryNames: Set<String> = [
-            ".git", ".build", ".swiftpm", "DerivedData", "Carthage", "Pods"
-        ]
-
-        for input in roots {
-            let url = input.isFileURL
-                ? input.standardizedFileURL
-                : projectRoot.appendingPathComponent(input.path).standardizedFileURL
-            let resolved = url.resolvingSymlinksInPath()
-            guard resolved.path == resolvedRoot.path ||
-                    resolved.path.hasPrefix(resolvedRoot.path + "/") else {
-                throw RecompositionError.unsafePath(input.path)
-            }
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(
-                atPath: url.path,
-                isDirectory: &isDirectory
-            ) else {
-                throw CocoaError(.fileNoSuchFile)
-            }
-            if !isDirectory.boolValue {
-                if url.pathExtension == "swift" {
-                    discovered.insert(url)
-                }
-                continue
-            }
-
-            guard let enumerator = FileManager.default.enumerator(
-                at: url,
-                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-            ) else {
-                continue
-            }
-            for case let candidate as URL in enumerator {
-                let values = try candidate.resourceValues(
-                    forKeys: [.isDirectoryKey, .isRegularFileKey]
-                )
-                if values.isDirectory == true,
-                   excludedDirectoryNames.contains(candidate.lastPathComponent) {
-                    enumerator.skipDescendants()
-                    continue
-                }
-                if values.isRegularFile == true, candidate.pathExtension == "swift" {
-                    let resolvedCandidate = candidate.resolvingSymlinksInPath()
-                    guard resolvedCandidate.path.hasPrefix(resolvedRoot.path + "/") else {
-                        throw RecompositionError.unsafePath(candidate.path)
-                    }
-                    discovered.insert(candidate.standardizedFileURL)
-                }
-            }
-        }
-        return discovered.sorted { $0.path < $1.path }
-    }
 }
 
 struct RecompositionCandidate {

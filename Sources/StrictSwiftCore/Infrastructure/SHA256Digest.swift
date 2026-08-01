@@ -1,7 +1,7 @@
 import Foundation
 
 /// Small, dependency-free SHA-256 implementation used to bind external
-/// evidence to the exact bytes analyzed by StrictSwift. Keeping this in core
+/// evidence to the exact bytes analyzed by SwiftAssist. Keeping this in core
 /// avoids a CryptoKit-only implementation on Linux.
 enum SHA256Digest {
     private static let initialState: [UInt32] = [
@@ -100,6 +100,12 @@ enum SHA256Digest {
         }
 
         return state.map { String(format: "%08x", $0) }.joined()
+    }
+
+    static func isCanonicalHexDigest(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy {
+            ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102)
+        }
     }
 
     private static func rotateRight(_ value: UInt32, by count: UInt32) -> UInt32 {

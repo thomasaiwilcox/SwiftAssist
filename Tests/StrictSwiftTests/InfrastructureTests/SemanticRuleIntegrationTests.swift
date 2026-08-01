@@ -1,5 +1,5 @@
 import XCTest
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 /// Integration tests verifying that rules correctly use semantic analysis
 /// These tests ensure that setSemanticResolver is called and that rules

@@ -1,7 +1,7 @@
 import XCTest
 import SwiftSyntax
 import SwiftParser
-@testable import StrictSwiftCore
+@testable import SwiftAssistCore
 
 final class DeadCodeAnalyzerTests: XCTestCase {
     

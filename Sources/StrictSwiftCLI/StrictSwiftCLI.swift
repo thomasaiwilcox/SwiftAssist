@@ -1,13 +1,13 @@
 import ArgumentParser
 import Foundation
-import StrictSwiftCore
+import SwiftAssistCore
 
 @main
-struct SwiftStrict: AsyncParsableCommand {
+struct SwiftAssistCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "strictswift",
-        abstract: "Evidence-tiered static analysis for Swift 6+",
-        version: "2.0.0-beta.1",
+        commandName: "swiftassist",
+        abstract: "Evidence-tiered analysis, repository intelligence and deterministic Swift engineering",
+        version: SwiftAssistVersion.current,
         subcommands: [
             CheckCommand.self,
             CICommand.self,
@@ -17,6 +17,9 @@ struct SwiftStrict: AsyncParsableCommand {
             EvidenceCommand.self,
             FixCommand.self,
             FeedbackCommand.self,
+            BenchmarkCommand.self,
+            InspectCommand.self,
+            TransformCommand.self,
             RecomposeCommand.self
         ],
         defaultSubcommand: CheckCommand.self
