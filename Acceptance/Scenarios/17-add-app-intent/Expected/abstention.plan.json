@@ -26,6 +26,34 @@
     }
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "decision-required",
+      "id" : "gap-018d1fd6cdee3d699fb0ac0a",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "existing-domain-command"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Name an existing domain command present in the selected repository.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-17-abstention",
   "intentSHA256" : "873bbebfc1f9aae5db41fca3d7e86929d4127a874963e7c7064dea9d0b410f7a",
   "manualExtensionPoints" : [
@@ -47,8 +75,8 @@
   ],
   "ownership" : "managed",
   "recipe" : "add-app-intent@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "d36f5eb2305476dead26d247195f9325281468fa40661be4661ede7a278f1a14",
   "topologySHA256" : "16f03d992fc1e010a69c5a57398280717c57531f672724e8289c53a6cbee1d2b",
   "warnings" : [

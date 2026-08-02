@@ -18,8 +18,9 @@ and explicitly authorised deterministic engineering.
 New projects should use `.swiftassist.yml` and `.swiftassist/`. Discovery checks
 the new namespace first and then all v2 `.strictswift*` paths. Analysis files
 remain schema 2. Transformation policy and intents have independent schema 1
-contracts. New transformation plans use schema 2 and continue to decode
-schema-1 plans created before verification contracts were embedded.
+contracts. New transformation plans use schema 3 and continue to decode
+schema-1 plans created before verification contracts were embedded and
+schema-2 plans created before typed gaps were added.
 
 Existing suppression comments remain `strictswift:`. Existing compiler evidence,
 project evidence, baseline, recomposition plan/proof and machine-report format

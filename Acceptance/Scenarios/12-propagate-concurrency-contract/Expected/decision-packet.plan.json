@@ -55,6 +55,138 @@
     }
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "manual-extension",
+      "id" : "gap-0893e897e78756421a4365bf",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "No source operation is authorised by this evidence-milestone recipe.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-22d006a7b150a4172a680721",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "testDoublePolicy"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Define managed test-double propagation.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-463a706744000dd8037a0591",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "isolation"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Choose the approved isolation contract.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-e29e9c6de01f12298883ccd2",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "boundary"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Name the exact Sendable or isolation boundary.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-f1a86d70bd25ed8b98cb7b5c",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "uncheckedPolicy"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Define policy for every unchecked conformance.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-12-decisions",
   "intentSHA256" : "c13370fb5a9c8ee8972be0d1f8ef06e6765689a54f7d1e83601a004ab11939b3",
   "manualExtensionPoints" : [
@@ -76,8 +208,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "propagate-concurrency-contract@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
   "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
   "warnings" : [

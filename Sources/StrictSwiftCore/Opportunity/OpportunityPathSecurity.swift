@@ -1,0 +1,80 @@
+import Foundation
+
+enum OpportunityPathSecurity {
+    static func ensureDirectory(_ directory: URL, projectRoot: URL) throws {
+        let root = projectRoot.resolvingSymlinksInPath().standardizedFileURL
+        let target = directory.standardizedFileURL
+        guard target.path == root.path || target.path.hasPrefix(root.path + "/") else {
+            throw OpportunityDocumentError.unsafePath(target.path)
+        }
+        let relative = WorkspaceLoader.relativePath(target, from: root)
+        var current = root
+        for component in relative.split(separator: "/").map(String.init) {
+            current.appendPathComponent(component, isDirectory: true)
+            if FileManager.default.fileExists(atPath: current.path) {
+                let values: URLResourceValues
+                do {
+                    values = try current.resourceValues(
+                        forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+                    )
+                } catch {
+                    throw OpportunityDocumentError.unsafePath(current.path)
+                }
+                guard values.isDirectory == true, values.isSymbolicLink != true else {
+                    throw OpportunityDocumentError.unsafePath(current.path)
+                }
+            } else {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: current,
+                        withIntermediateDirectories: false
+                    )
+                } catch {
+                    throw OpportunityDocumentError.unsafePath(current.path)
+                }
+            }
+        }
+    }
+
+    static func requireRegularNonSymlink(_ url: URL) throws {
+        let values: URLResourceValues
+        do {
+            values = try url.resourceValues(
+                forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+            )
+        } catch {
+            throw OpportunityDocumentError.unsafePath(url.path)
+        }
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw OpportunityDocumentError.unsafePath(url.path)
+        }
+    }
+
+    static func writeImmutableData(_ data: Data, to url: URL, projectRoot: URL) throws {
+        try ensureDirectory(url.deletingLastPathComponent(), projectRoot: projectRoot)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try requireRegularNonSymlink(url)
+            guard try Data(contentsOf: url) == data else {
+                throw OpportunityDocumentError.ledgerConflict(
+                    "immutable artifact already exists with different bytes"
+                )
+            }
+            return
+        }
+        let staging = url.deletingLastPathComponent().appendingPathComponent(
+            ".\(url.lastPathComponent).\(UUID().uuidString).staging"
+        )
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try data.write(to: staging, options: .atomic)
+        do {
+            try FileManager.default.linkItem(at: staging, to: url)
+        } catch CocoaError.fileWriteFileExists {
+            try requireRegularNonSymlink(url)
+            guard try Data(contentsOf: url) == data else {
+                throw OpportunityDocumentError.ledgerConflict(
+                    "immutable artifact already exists with different bytes"
+                )
+            }
+        }
+    }
+}

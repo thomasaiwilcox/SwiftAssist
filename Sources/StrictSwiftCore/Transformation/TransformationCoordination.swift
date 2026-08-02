@@ -87,7 +87,8 @@ public struct TransformationCoordinator: Sendable {
                     .appendingPathComponent(repository.id)
                     .appendingPathComponent(intent.id)
                     .appendingPathComponent("plan.json")
-                let (plan, summary) = try await TransformationEngine().plan(
+                let registry = try TransformationRegistry.discover(in: repositoryRoot)
+                let (plan, summary) = try await TransformationEngine(registry: registry).plan(
                     intentURL: intentURL,
                     projectRoot: repositoryRoot,
                     outputPlanURL: planURL

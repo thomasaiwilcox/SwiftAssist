@@ -63,6 +63,164 @@
     }
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "manual-extension",
+      "id" : "gap-0893e897e78756421a4365bf",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "No source operation is authorised by this evidence-milestone recipe.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-1562f908e1b3a5ab68b9e232",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "resultHandling"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Define result and error consumption.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-8110d4ac2659fddd41da68cf",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "cancellationPoint"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Name the deterministic cancellation point.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-b6ba78482afd5329a4d207b8",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "lifecycleOwner"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Name the exact lifecycle owner.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-bce8c953518953ad27e69586",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "inheritance"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "State whether actor, priority and task-local inheritance is required.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-ca32e62868c8200ad503b234",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "detachedIntent"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "State whether detached execution is genuinely required.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-10-decisions",
   "intentSHA256" : "0cb8739fec697024237d418840179439857a8a51c3dfcf05282f12b935feedf7",
   "manualExtensionPoints" : [
@@ -84,8 +242,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "establish-task-ownership@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
   "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
   "warnings" : [

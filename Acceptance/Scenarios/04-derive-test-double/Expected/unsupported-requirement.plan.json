@@ -19,6 +19,34 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "blocked-plan",
+      "id" : "gap-725767133b6fb57727a134e2",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "derive-test-double@1 supports async, non-generic function requirements only: associatedtype Value",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-04-unsupported",
   "intentSHA256" : "2fe8ae6bc56fab6780c8e783c03a47da607639c3e5a2dd8640ae95ec1e1f6182",
   "manualExtensionPoints" : [
@@ -40,8 +68,8 @@
   ],
   "ownership" : "managed",
   "recipe" : "derive-test-double@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "19d111f5b405951696921f5722e91821a76289e4cca14c02fe57d2482835a30a",
   "topologySHA256" : "1981315a7817fa44ffe48909a673347a3b932308c077827122a63acadac04d71",
   "warnings" : [

@@ -22,6 +22,9 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+
+  ],
   "intentID" : "scenario-05-drift",
   "intentSHA256" : "6104a53a1f011044678d89745eaf638cd2fe0194fbc14f31d8bbf5d9674b9ce3",
   "manualExtensionPoints" : [
@@ -54,8 +57,8 @@
   ],
   "ownership" : "managed",
   "recipe" : "actor-backed-repository@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "b416ed16e15608e80fe3e0c7fa29a7917bb3724d0281f18809aa62ce937bfc3f",
   "topologySHA256" : "3cbe3b0a45f34f90bc9830f1ba56136b9f2d3799c5af3e8c9374b7ccc35879c2",
   "warnings" : [

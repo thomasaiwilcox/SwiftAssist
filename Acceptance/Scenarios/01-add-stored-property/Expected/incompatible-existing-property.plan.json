@@ -19,6 +19,34 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "blocked-plan",
+      "id" : "gap-afcabe193371f61f422fae0b",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Task.environmentConstraint already exists but does not exactly match the requested mutable type, default, and access policy.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-01-incompatible",
   "intentSHA256" : "c9aff46999753769a0d853090ae2c370690ceb81f557d15128008e5bba21adde",
   "manualExtensionPoints" : [
@@ -40,8 +68,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-stored-property@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "e18f0d7f979e8ccaa16c19c4c836f34157bc05570a2a447e3e312fda4af67104",
   "topologySHA256" : "70539dc4c14e870d4ad2a39f56c8a33f2195400ab7889b319a4998b8574244c5",
   "warnings" : [

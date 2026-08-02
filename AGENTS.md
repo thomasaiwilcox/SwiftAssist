@@ -17,6 +17,17 @@ compatibility name; `swiftassist` is the primary v3 executable.
 - `transform apply` is the only generic write boundary. It requires all bounded
   decisions and review approvals, recreates the plan, verifies in a shadow
   workspace, proves declared diff and idempotence, then publishes atomically.
+- `opportunities` records and assesses immutable governance evidence. It may
+  write only ledger, report, and content-addressed artifact files beneath
+  `.swiftassist`; `opportunities scaffold` renders a read-only checklist and
+  must never create Swift source, scenarios, recipes, approvals, or registry
+  entries.
+- `opportunities approve` signs an exact candidate-assessment hash under the
+  repository trust policy. It changes no transformation authority by itself.
+- `recipes admit`, `publish`, `deprecate`, and `revoke` may write only signed,
+  hash-bound governance artifacts beneath `.swiftassist`. Runtime authority is
+  derived from the current valid signed registry; custom recipes remain
+  declarative and non-Turing-complete.
 - The SwiftPM/Xcode plugin analyses only. It must never mutate consumer source.
 
 ## Architecture
@@ -27,9 +38,15 @@ compatibility name; `swiftassist` is the primary v3 executable.
   content-addressed plans, verification, coordination, and atomic recovery.
 - `Sources/StrictSwiftCore/Transformation/Recipes`: versioned, declarative,
   non-Turing-complete engineering recipes.
+- `Sources/StrictSwiftCore/Trust`: canonical SSH-signed identities, role
+  thresholds, exact payload bindings, and trust-policy validation shared by
+  candidate approval and recipe admission.
 - `Sources/StrictSwiftCore/Cohesion`: the original recomposition campaign and
   the proven shadow-workspace services reused by the generic runtime.
 - `Sources/StrictSwiftCore/Rules`: the separate immutable analysis rule registry.
+- `Sources/StrictSwiftCore/Opportunity`: strict recipe-gap observations,
+  evidence binding, immutable assessments, reports, and read-only authoring
+  checklists. Review and transformation may not depend on this subsystem.
 - `Sources/StrictSwiftCLI`: the `swiftassist` CLI. SwiftPM also produces the
   `strictswift` compatibility executable from the same target.
 - `Sources/StrictSwiftLSP`: the `swiftassist-lsp` product; the old product name
@@ -75,7 +92,7 @@ Configuration discovery prefers `.swiftassist.yml`, `swiftassist.yml`, or
 `.swiftassist/config.yml`, then accepts the equivalent `.strictswift*` paths.
 Schema-v2 analysis configuration and legacy evidence/recomposition formats stay
 readable. New transformation intents use schema 1, transformation plans use
-schema 2 (with schema-1 plan decoding retained), and the
+schema 3 (with schema-1 and schema-2 plan decoding retained), and the
 `swiftassist-transformation-intent` format; the legacy transformation format
 identifier is accepted when reading.
 

@@ -2,12 +2,12 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class ScenarioCatalogTests: XCTestCase {
-    func testBuiltInCatalogHasTwentyStableReferencesAndHonestRecipeAuthority() throws {
+    func testBuiltInCatalogHasTwentyOneStableReferencesAndHonestRecipeAuthority() throws {
         let catalog = EngineeringScenarioCatalog.builtIn
-        XCTAssertEqual(catalog.descriptors.count, 20)
+        XCTAssertEqual(catalog.descriptors.count, 21)
         XCTAssertEqual(
             catalog.descriptors.map(\.proposalReference).sorted(),
-            (1...20).map { String(format: "SA-SCENARIO-%02d", $0) }
+            (1...21).map { String(format: "SA-SCENARIO-%02d", $0) }
         )
 
         for descriptor in catalog.descriptors {
@@ -53,7 +53,7 @@ final class ScenarioCatalogTests: XCTestCase {
         )
     }
 
-    func testAcceptanceCatalogExactlyCoversAllTwentyDescriptors() throws {
+    func testAcceptanceCatalogExactlyCoversAllTwentyOneDescriptors() throws {
         let catalogURL = repositoryRoot().appendingPathComponent(
             "Acceptance/Scenarios/catalog.yml"
         )
@@ -62,10 +62,10 @@ final class ScenarioCatalogTests: XCTestCase {
             catalogURL: catalogURL,
             against: .builtIn
         )
-        XCTAssertEqual(scenarios.count, 20)
+        XCTAssertEqual(scenarios.count, 21)
         XCTAssertEqual(
             scenarios.map(\.proposalReference),
-            (1...20).map { String(format: "SA-SCENARIO-%02d", $0) }
+            (1...21).map { String(format: "SA-SCENARIO-%02d", $0) }
         )
         let acceptanceRoot = catalogURL.deletingLastPathComponent()
         XCTAssertTrue(

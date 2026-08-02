@@ -1,7 +1,7 @@
 import Foundation
 
 public struct ScenarioCanonicalPlanArtifact: Codable, Hashable, Sendable {
-    public static let currentSchema = 1
+    public static let currentSchema = 2
     public static let formatIdentifier = "swiftassist-scenario-plan-expectation"
 
     public let schema: Int
@@ -21,6 +21,7 @@ public struct ScenarioCanonicalPlanArtifact: Codable, Hashable, Sendable {
     public let manualExtensionPoints: [String]
     public let warnings: [String]
     public let blockers: [String]
+    public let gaps: [TransformationGap]
     public let budgets: ArchitectureBudgets
     public let metrics: TransformationMetrics
 
@@ -42,6 +43,7 @@ public struct ScenarioCanonicalPlanArtifact: Codable, Hashable, Sendable {
         self.manualExtensionPoints = plan.manualExtensionPoints.sorted()
         self.warnings = plan.warnings.sorted()
         self.blockers = plan.blockers.sorted()
+        self.gaps = plan.gapPackets.sorted { $0.id < $1.id }
         self.budgets = plan.budgets
         self.metrics = plan.metrics
     }

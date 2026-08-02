@@ -27,6 +27,60 @@
     }
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "decision-required",
+      "id" : "gap-9e61c63113079b25beaccfc4",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "unproven-switch-completeness"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Syntax-only inspection found 1 switch statement(s) without default clauses. How should unproven enum-switch completeness be handled?",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "manual-extension",
+      "id" : "gap-cf70a31791ed7d76fdc27b1f",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Review switch at Sources/Domain/TaskStatus.swift:6",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-02-missing-policy",
   "intentSHA256" : "ad7d7ff0695d2aa5b6ff32a39b525984c864e492a81dff63c9279ba4d9400759",
   "manualExtensionPoints" : [
@@ -48,8 +102,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-enum-case@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "2cae443cefcbdea6a6dfa782588fe808d697c6d28c6b5add4439cc5663e1a7d9",
   "topologySHA256" : "ddf2caacf5fcdbd84c8b6f62f68356ed1f6821e4a9c9234206ddcd7b0c56cbda",
   "warnings" : [

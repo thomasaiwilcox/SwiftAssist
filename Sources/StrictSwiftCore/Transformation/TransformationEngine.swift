@@ -73,6 +73,7 @@ public struct TransformationEngine: Sendable {
             approvals: plan.approvals,
             manualExtensionPoints: plan.manualExtensionPoints,
             blockers: plan.blockers,
+            gaps: plan.gaps ?? [],
             metrics: plan.metrics,
             planArtifact: planURL.standardizedFileURL.path
         )
@@ -87,6 +88,9 @@ public struct TransformationEngine: Sendable {
         }
         if let operation = plan.operations.first(where: { $0.id == identifier }) {
             return "Operation \(operation.id)\n\(operation.kind.rawValue) \(operation.path)\nOutput: \(operation.outputSHA256 ?? "none")\nSymbols: \(operation.affectedSymbols.joined(separator: ", "))"
+        }
+        if let gap = (plan.gaps ?? []).first(where: { $0.id == identifier }) {
+            return "Gap \(gap.id)\n\(gap.category.rawValue) from \(gap.source.rawValue)\n\(gap.summary)\nRecommended action: \(gap.recommendedAction.rawValue)"
         }
         return nil
     }
@@ -136,7 +140,10 @@ public struct TransformationEngine: Sendable {
             throw TransformationError.invalidPlan("plan belongs to a different project root")
         }
         guard plan.decisions.isEmpty else { throw TransformationError.decisionsRequired(plan.decisions.map(\.id)) }
-        guard plan.blockers.isEmpty, plan.assessment != .blocked, plan.assessment != .protected else {
+        guard plan.blockers.isEmpty,
+              plan.assessment != .blocked,
+              plan.assessment != .protected,
+              plan.assessment != .decisionsRequired else {
             throw TransformationError.blocked(plan.blockers)
         }
         let missing = Set(plan.approvals.map(\.id)).subtracting(approvals)
@@ -220,7 +227,11 @@ public struct TransformationEngine: Sendable {
         var result = progress
         do {
             try apply(preparation.plan.operations, contentStore: preparation.store, projectRoot: shadow.root)
-            result.checks.append(.init(name: "shadow-operations", status: .passed, detail: "Applied only the \(preparation.plan.operations.count) declared operation(s) in shadow."))
+            result.checks.append(.init(
+                name: "shadow-operations",
+                status: .passed,
+                detail: "Applied only the \(preparation.plan.operations.count) declared operation(s) in shadow."
+            ))
         } catch {
             result.checks.append(.init(name: "shadow-operations", status: .failed, detail: error.localizedDescription))
             result.failed = true
@@ -228,7 +239,13 @@ public struct TransformationEngine: Sendable {
         }
         if descriptor.verificationContract.requiresParse {
             let failures = try parseFailures(operations: preparation.plan.operations, projectRoot: shadow.root)
-            result.checks.append(.init(name: "swift-parse", status: failures.isEmpty ? .passed : .failed, detail: failures.isEmpty ? "Every created or replaced Swift source parses without syntax errors." : failures.joined(separator: "; ")))
+            result.checks.append(.init(
+                name: "swift-parse",
+                status: failures.isEmpty ? .passed : .failed,
+                detail: failures.isEmpty
+                    ? "Every created or replaced Swift source parses without syntax errors."
+                    : failures.joined(separator: "; ")
+            ))
             result.failed = !failures.isEmpty
         } else {
             result.checks.append(.init(name: "swift-parse", status: .skipped, detail: "The recipe does not require Swift parsing."))
@@ -236,7 +253,13 @@ public struct TransformationEngine: Sendable {
         let after = try shadow.fileHashes()
         let changed = Set(result.hashesBefore.keys).union(after.keys).filter { result.hashesBefore[$0] != after[$0] }
         let declared = Set(preparation.plan.operations.map(\.path))
-        result.checks.append(.init(name: "declared-diff", status: changed == declared ? .passed : .failed, detail: changed == declared ? "Shadow changes exactly match the declared operation set." : "Changed paths \(changed.sorted()) differ from declared paths \(declared.sorted())."))
+        result.checks.append(.init(
+            name: "declared-diff",
+            status: changed == declared ? .passed : .failed,
+            detail: changed == declared
+                ? "Shadow changes exactly match the declared operation set."
+                : "Changed paths \(changed.sorted()) differ from declared paths \(declared.sorted())."
+        ))
         result.failed = result.failed || changed != declared
         return result
     }
@@ -449,17 +472,28 @@ public struct TransformationEngine: Sendable {
         }
         let missing = descriptor.requiredPlanningCapabilities.filter { capability in
             snapshot.capability(capability)?.availability != .available
-        }
+        }.sorted { $0.rawValue < $1.rawValue }
         if !missing.isEmpty {
             let reasons = missing.map { capability in
                 snapshot.capability(capability)?.detail ?? "Capability \(capability.rawValue) is missing."
+            }
+            let gaps = zip(missing, reasons).map { capability, reason in
+                gap(
+                    category: .missingPlanningCapability,
+                    source: .engine,
+                    summary: reason,
+                    potentiallyRecipeAddressable: false,
+                    missingEvidence: [capability.rawValue],
+                    recommendedAction: .updateRepositoryDeclaration
+                )
             }
             return emptyBlockedPlan(
                 intent: intent,
                 snapshot: snapshot,
                 descriptor: descriptor,
                 policy: policy,
-                blockers: reasons
+                blockers: reasons,
+                gaps: gaps
             )
         }
         let draft = try recipe.plan(
@@ -471,23 +505,84 @@ public struct TransformationEngine: Sendable {
         let effectiveBudgets = intersect(descriptor.architectureBudgets, policy.budgets)
         let metrics = metrics(for: draft, intent: intent, snapshot: snapshot)
         var blockers = draft.blockers
+        var gaps = draft.gaps
+        gaps.append(contentsOf: draft.decisions.map { decision in
+            gap(
+                category: .decisionRequired,
+                source: .recipe,
+                summary: decision.prompt,
+                potentiallyRecipeAddressable: false,
+                relatedDecisionIDs: [decision.id],
+                recommendedAction: .provideDecision
+            )
+        })
+        gaps.append(contentsOf: draft.manualExtensionPoints.map { point in
+            gap(
+                category: .manualExtension,
+                source: .recipe,
+                summary: point,
+                potentiallyRecipeAddressable: true,
+                recommendedAction: .recordOpportunity
+            )
+        })
         if [.migration, .refactor].contains(descriptor.verificationContract.changeContract),
            !draft.operations.isEmpty,
            descriptor.verificationContract.recipeVerifier == nil {
-            blockers.append(
-                "\(descriptor.versionedID) cannot emit \(descriptor.verificationContract.changeContract.rawValue) operations without a bound recipe verifier."
-            )
+            let summary = "\(descriptor.versionedID) cannot emit \(descriptor.verificationContract.changeContract.rawValue) operations without a bound recipe verifier."
+            blockers.append(summary)
+            gaps.append(gap(
+                category: .verificationUnavailable,
+                source: .verifier,
+                summary: summary,
+                potentiallyRecipeAddressable: true,
+                recommendedAction: .reviewRecipe
+            ))
         }
-        blockers.append(contentsOf: budgetBlockers(metrics: metrics, budgets: effectiveBudgets))
-        blockers.append(contentsOf: try operationAuthorityBlockers(
+        let budgetFailures = budgetBlockers(metrics: metrics, budgets: effectiveBudgets)
+        blockers.append(contentsOf: budgetFailures)
+        gaps.append(contentsOf: budgetFailures.map { summary in
+            gap(
+                category: .architectureBudgetExceeded,
+                source: .policy,
+                summary: summary,
+                potentiallyRecipeAddressable: false,
+                recommendedAction: .reviewRecipe
+            )
+        })
+        let authorityFailures = try operationAuthorityBlockers(
             draft: draft,
             descriptor: descriptor,
             snapshot: snapshot,
             configuration: configuration,
             policy: policy
-        ))
+        )
+        blockers.append(contentsOf: authorityFailures)
+        gaps.append(contentsOf: authorityFailures.map { summary in
+            gap(
+                category: summary.contains("outside admitted roots") || summary.contains("protected by repository") ? .protectedSource : .unsupportedSourceShape,
+                source: .policy,
+                summary: summary,
+                potentiallyRecipeAddressable: false,
+                relatedPaths: draft.operations.filter { summary.contains("'\($0.path)'") }.map(\.path),
+                recommendedAction: .reviewRecipe
+            )
+        })
+        let explicitlyTypedBlockers = Set(draft.gaps.map(\.summary))
+        gaps.append(contentsOf: draft.blockers.filter {
+            !explicitlyTypedBlockers.contains($0)
+        }.map { summary in
+            gap(
+                category: draft.assessment == .protected ? .protectedSource : .blockedPlan,
+                source: .recipe,
+                summary: summary,
+                potentiallyRecipeAddressable: draft.assessment != .protected,
+                recommendedAction: draft.assessment == .protected ? .none : .recordOpportunity
+            )
+        })
+        gaps = try uniqueGaps(gaps)
         let shouldOmitOperations = !draft.decisions.isEmpty || !blockers.isEmpty ||
-            draft.assessment == .protected || draft.assessment == .blocked
+            draft.assessment == .protected || draft.assessment == .blocked ||
+            draft.assessment == .decisionsRequired
         let operations: [TransformationOperation]
         if shouldOmitOperations {
             operations = []
@@ -539,6 +634,7 @@ public struct TransformationEngine: Sendable {
             manualExtensionPoints: draft.manualExtensionPoints,
             warnings: draft.warnings,
             blockers: blockers,
+            gaps: gaps,
             budgets: effectiveBudgets,
             metrics: metrics
         )
@@ -549,7 +645,8 @@ public struct TransformationEngine: Sendable {
         snapshot: WorkspaceSnapshot,
         descriptor: TransformationDescriptor,
         policy: TransformationPolicy,
-        blockers: [String]
+        blockers: [String],
+        gaps: [TransformationGap]
     ) -> TransformationPlan {
         TransformationPlan(
             toolVersion: Self.toolVersion,
@@ -571,9 +668,63 @@ public struct TransformationEngine: Sendable {
             manualExtensionPoints: [],
             warnings: [],
             blockers: blockers,
+            gaps: gaps,
             budgets: intersect(descriptor.architectureBudgets, policy.budgets),
-            metrics: TransformationMetrics(filesCreated: 0, filesReplaced: 0, filesDeleted: 0, generatedLines: 0, generatedBytes: 0, typesIntroduced: 0, protocolsIntroduced: 0, intentBytes: intent.canonicalData.count)
+            metrics: TransformationMetrics(
+                filesCreated: 0,
+                filesReplaced: 0,
+                filesDeleted: 0,
+                generatedLines: 0,
+                generatedBytes: 0,
+                typesIntroduced: 0,
+                protocolsIntroduced: 0,
+                intentBytes: intent.canonicalData.count
+            )
         )
+    }
+
+    private func gap(
+        category: TransformationGapCategory,
+        source: TransformationGapSource,
+        summary: String,
+        potentiallyRecipeAddressable: Bool,
+        relatedDecisionIDs: [String] = [],
+        relatedPaths: [String] = [],
+        missingEvidence: [String] = [],
+        recommendedAction: TransformationGapRecommendedAction
+    ) -> TransformationGap {
+        let identity = [
+            category.rawValue, source.rawValue, summary,
+            potentiallyRecipeAddressable ? "addressable" : "not-addressable",
+            relatedDecisionIDs.sorted().joined(separator: ","),
+            relatedPaths.sorted().joined(separator: ","),
+            missingEvidence.sorted().joined(separator: ","),
+            recommendedAction.rawValue,
+        ].joined(separator: "|")
+        return TransformationGap(
+            id: "gap-\(SHA256Digest.hexDigest(identity).prefix(24))",
+            category: category,
+            source: source,
+            summary: summary,
+            potentiallyRecipeAddressable: potentiallyRecipeAddressable,
+            relatedDecisionIDs: relatedDecisionIDs,
+            relatedPaths: relatedPaths,
+            missingEvidence: missingEvidence,
+            recommendedAction: recommendedAction
+        )
+    }
+
+    private func uniqueGaps(_ values: [TransformationGap]) throws -> [TransformationGap] {
+        var byID: [String: TransformationGap] = [:]
+        for value in values {
+            if let existing = byID[value.id], existing != value {
+                throw TransformationError.invalidPlan(
+                    "gap ID '\(value.id)' has conflicting meanings"
+                )
+            }
+            byID[value.id] = value
+        }
+        return byID.values.sorted { $0.id < $1.id }
     }
 
     private func recipe(for versionedID: String) throws -> any TransformationRecipe {
@@ -637,11 +788,32 @@ public struct TransformationEngine: Sendable {
 
     private func budgetBlockers(metrics: TransformationMetrics, budgets: ArchitectureBudgets) -> [String] {
         var blockers: [String] = []
-        if metrics.filesCreated > budgets.maximumFilesCreated { blockers.append("Creates \(metrics.filesCreated) files; budget permits \(budgets.maximumFilesCreated).") }
-        if metrics.typesIntroduced > budgets.maximumTypesIntroduced { blockers.append("Introduces \(metrics.typesIntroduced) types; budget permits \(budgets.maximumTypesIntroduced).") }
-        if metrics.protocolsIntroduced > budgets.maximumProtocolsIntroduced { blockers.append("Introduces \(metrics.protocolsIntroduced) protocols; budget permits \(budgets.maximumProtocolsIntroduced).") }
-        if metrics.generatedLines > budgets.maximumGeneratedLines { blockers.append("Generates \(metrics.generatedLines) lines; budget permits \(budgets.maximumGeneratedLines).") }
-        if metrics.generatedBytes > budgets.maximumGeneratedBytes { blockers.append("Generates \(metrics.generatedBytes) bytes; budget permits \(budgets.maximumGeneratedBytes).") }
+        if metrics.filesCreated > budgets.maximumFilesCreated {
+            blockers.append(
+                "Creates \(metrics.filesCreated) files; budget permits \(budgets.maximumFilesCreated)."
+            )
+        }
+        if metrics.typesIntroduced > budgets.maximumTypesIntroduced {
+            blockers.append(
+                "Introduces \(metrics.typesIntroduced) types; budget permits \(budgets.maximumTypesIntroduced)."
+            )
+        }
+        if metrics.protocolsIntroduced > budgets.maximumProtocolsIntroduced {
+            blockers.append(
+                "Introduces \(metrics.protocolsIntroduced) protocols; " +
+                    "budget permits \(budgets.maximumProtocolsIntroduced)."
+            )
+        }
+        if metrics.generatedLines > budgets.maximumGeneratedLines {
+            blockers.append(
+                "Generates \(metrics.generatedLines) lines; budget permits \(budgets.maximumGeneratedLines)."
+            )
+        }
+        if metrics.generatedBytes > budgets.maximumGeneratedBytes {
+            blockers.append(
+                "Generates \(metrics.generatedBytes) bytes; budget permits \(budgets.maximumGeneratedBytes)."
+            )
+        }
         return blockers
     }
 
@@ -663,6 +835,11 @@ public struct TransformationEngine: Sendable {
             : descriptor.managedOutputRoots
         for operation in draft.operations {
             try TransformationPathValidator.validate(operation.path)
+            if policy.isProtected(operation.path) {
+                blockers.append(
+                    "Operation '\(operation.path)' is protected by repository transformation policy."
+                )
+            }
             let role: SourceRole
             if let source = sourcesByPath[operation.path] {
                 role = source.sourceRole

@@ -23,6 +23,8 @@ keeps source mutation behind a typed, reproducible, verified apply boundary.
 | Compiler and Apple project evidence | `swiftassist evidence` | Reads exported evidence; writes manifests only |
 | Repository intelligence | `swiftassist inspect` | Read-only |
 | Change-quality and mutation review | `swiftassist review` | Read-only; mutations use disposable workspaces |
+| Recipe opportunity evidence | `swiftassist opportunities` | Governance artifacts only; scaffold is read-only |
+| Trusted custom-recipe governance | `swiftassist recipes` | Signed governance artifacts only; no product source |
 | Engineering scenario catalog | `swiftassist scenarios` | Read-only |
 | Typed transformation planning | `swiftassist transform plan` | Writes plan artefacts, never source |
 | Verified transformation publication | `swiftassist transform apply` | The generic source-write boundary |
@@ -308,6 +310,43 @@ command only when `--fail-on-survivor` is supplied. See
 [acceptance map](Documentation/QualityGovernanceAcceptance.md), and the
 [generated mutation reference](Documentation/MutationOperatorReference.generated.md).
 
+## Recipe opportunity evidence
+
+After authorised bespoke work, SwiftAssist can bind a recipe gap to an exact
+change review and optional transformation plan/proof:
+
+```bash
+swiftassist opportunities record observation.yml --format agent
+swiftassist opportunities report --topic command-propagation --format markdown
+swiftassist opportunities assess assessment.yml --format agent
+swiftassist opportunities scaffold ASSESSMENT-ID --format markdown
+swiftassist opportunities approve ASSESSMENT-ID --signer reviewer=/path/to/key
+swiftassist opportunities cluster
+swiftassist opportunities compare --repository /authorised/other/repository
+swiftassist opportunities gaps
+swiftassist opportunities value
+swiftassist opportunities unresolved
+```
+
+Observations and assessments are immutable, content-identified governance
+artifacts. Assessment requires an explicit disposition for every valid
+observation in the topic, preserves negative and contradictory evidence, and
+may recommend a recipe, skill, component, rule, policy, declaration,
+documentation, or continued bespoke work. Signed append-only events govern
+merge, split, classification, exemplar, rejection, lifecycle, and supersession
+decisions; deterministic intelligence reports never mutate those decisions.
+`opportunities scaffold` renders only
+a bound authoring checklist; it cannot create source or install a recipe.
+Schema-3 transformation plans attach typed gap packets to exact engine
+refusals and manual extension points without turning them into authority.
+
+See [RecipeOpportunities.md](Documentation/RecipeOpportunities.md) for schemas,
+integrity rules, and storage. Repository-owned declarative recipe approval,
+acceptance, admission, signed publication, deprecation, and revocation are in
+[TrustedRecipeRegistry.md](Documentation/TrustedRecipeRegistry.md). The complete
+proposal acceptance inventory is
+[RecipeOpportunityImplementation.md](Documentation/RecipeOpportunityImplementation.md).
+
 ## Deterministic transformations
 
 Transformation intent is typed, versioned YAML or JSON. It is deliberately
@@ -491,7 +530,7 @@ swiftassist transform verify --managed --intents .swiftassist/intents
 
 ## Executable engineering scenarios
 
-The repository contains a catalog of twenty engineering scenarios under
+The repository contains a catalog of twenty-one engineering scenarios under
 `Acceptance/Scenarios/`. The catalog is part documentation and part acceptance
 portfolio: it records the product request, typed intent, evidence gates,
 expected assessment, exact plan/proof artefacts, what is proven, and what
@@ -507,7 +546,7 @@ Scripts/verify-scenarios.sh
 
 The current catalog distinguishes:
 
-- twelve implemented recipe scenarios with admitted plan/apply variants;
+- thirteen implemented source-writing recipe scenarios with admitted plan/apply variants;
 - seven T3 evidence milestones that are intentionally plan-only;
 - one platform scenario covering plan conflict, staleness, recovery, dirty
   worktree preservation, and read-only multi-repository suite planning.
@@ -656,6 +695,8 @@ Further architecture and acceptance documentation:
 - [Recommended agent instructions](Documentation/AgentInstructions.md)
 - [TransformationEngine.md](Documentation/TransformationEngine.md)
 - [TransformationAcceptance.md](Documentation/TransformationAcceptance.md)
+- [RecipeOpportunities.md](Documentation/RecipeOpportunities.md)
+- [RecipeOpportunityManagement.md](Documentation/RecipeOpportunityManagement.md)
 - [QualityGovernance.md](Documentation/QualityGovernance.md)
 - [Recomposition.md](Documentation/Recomposition.md)
 - [Apple deterministic surface census](Documentation/AppleDeterministicSurfaceCensus.md)

@@ -19,6 +19,34 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "blocked-plan",
+      "id" : "gap-5f1e9e227374a45fbcc052d2",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Unreachable states are not admitted: unreachable.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-06-unreachable",
   "intentSHA256" : "69a6ab0f3bbd198edf44c6b6ae46cfee409bb7642ee8f4d928cb00d963e31372",
   "manualExtensionPoints" : [
@@ -40,8 +68,8 @@
   ],
   "ownership" : "managed",
   "recipe" : "state-machine@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "c94ad39efc08d69184c21237973c7d911674369fe3195f5b7a21f27a234093d5",
   "topologySHA256" : "23c254adf17364ea9a46cd67cb2a29ee478b8215eef88a126b045238cfcaf84c",
   "warnings" : [

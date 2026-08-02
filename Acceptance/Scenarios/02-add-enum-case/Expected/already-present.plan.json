@@ -19,6 +19,9 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+
+  ],
   "intentID" : "scenario-02-already-present",
   "intentSHA256" : "cd89edac8015ed189c70550099ed70757fb51667a943560c7d27ff62c1dfb977",
   "manualExtensionPoints" : [
@@ -40,8 +43,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-enum-case@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "e3156e8b463c16f82742a9240f6cb5b207092d057edef32a8567b7f4668370c8",
   "topologySHA256" : "ddf2caacf5fcdbd84c8b6f62f68356ed1f6821e4a9c9234206ddcd7b0c56cbda",
   "warnings" : [
