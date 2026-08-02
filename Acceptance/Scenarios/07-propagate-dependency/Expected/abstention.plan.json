@@ -26,6 +26,34 @@
     }
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "decision-required",
+      "id" : "gap-148cc18a93e8204c9758bb58",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "composition-sites"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Declare the owner plus live, test and preview propagation sites.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-07-abstention",
   "intentSHA256" : "a81c27845791ef21fc4d82bce829e73f3f26b0ed6b47049c85481b86de6ee805",
   "manualExtensionPoints" : [
@@ -47,8 +75,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "propagate-dependency@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "c4048e95a3d08ce5edb9da018fbd1700e23a718b4437580b526ecbf613b0f869",
   "topologySHA256" : "c221c97704fa16edecba1892728266a7c7c6b9f9683c0cb59056b5e4821769d1",
   "warnings" : [

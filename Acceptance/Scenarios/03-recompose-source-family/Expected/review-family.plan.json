@@ -22,6 +22,9 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+
+  ],
   "intentID" : "scenario-03-review",
   "intentSHA256" : "1d4c0d707b2b9809de8cc740b0faff498e9ab2ed22d75d2adf877c18d9a0a490",
   "manualExtensionPoints" : [
@@ -62,8 +65,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "recompose-source-family@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "4b362d1c348b6c908ae1e80d349b2a551652d19c0143f6d1301435cae315cf29",
   "topologySHA256" : "f99ee4964ce1c59c3447d449647cb3540223069db05b000f3e84ab7a813247e0",
   "warnings" : [

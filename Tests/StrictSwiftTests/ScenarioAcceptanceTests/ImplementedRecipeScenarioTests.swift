@@ -11,7 +11,7 @@ final class ImplementedRecipeScenarioTests: XCTestCase {
             against: .builtIn
         )
         let recipeManifests = manifests.filter { $0.kind == .recipe }
-        XCTAssertEqual(recipeManifests.count, 19)
+        XCTAssertEqual(recipeManifests.count, 20)
 
         let selectedReference = ProcessInfo.processInfo.environment["SWIFTASSIST_SCENARIO_FILTER"]
         for manifest in recipeManifests where selectedReference == nil || selectedReference == manifest.proposalReference {

@@ -21,6 +21,7 @@ Generated from the executable registry. Do not edit by hand.
 | `propagate-concurrency-contract@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `refactor` |
 | `propagate-dependency@1` | `T1-explicit-policy` | `review` | in-place | `refactor` |
 | `recompose-source-family@1` | `T0-equivalent` | `automatic` | in-place | `equivalent` |
+| `scaffold-declarative-recipe@1` | `T1-explicit-policy` | `review` | in-place | `additive` |
 | `scaffold-swiftui-feature@1` | `T2-constrained-synthesis` | `review` | managed, one-shot | `additive` |
 | `state-machine@1` | `T2-constrained-synthesis` | `review` | managed | `managed-generation` |
 
@@ -296,6 +297,25 @@ format: swiftassist-transformation-intent
 id: recompose-domain-family
 recipe: recompose-source-family@1
 ownership: in-place
+```
+
+## `scaffold-declarative-recipe@1`
+
+Creates an explicitly incomplete declarative recipe and acceptance bundle; it grants no recipe authority until reviewed, tested, signed, admitted, and published.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: scaffold-selection-command
+recipe: scaffold-declarative-recipe@1
+candidateAssessmentSHA256: <64 lowercase hex characters>
+candidateApprovalSHA256: <SHA-256 of signed reviewer approval JSON>
+candidate:
+  id: northstar-selection-command
+  version: 1
+  title: Northstar selection command
+  summary: Adds the exact reviewed command surfaces.
+  transformationClass: T1-explicit-policy
 ```
 
 ## `scaffold-swiftui-feature@1`

@@ -22,6 +22,34 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "manual-extension",
+      "id" : "gap-86a5345608c942718f36e213",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Keep side effects in handwritten code that observes successful transitions.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-06-drift",
   "intentSHA256" : "fcb4e62235d92e31d1b1203f22bd10a50d123fcfd9f10dfd2995e9aa1a16801b",
   "manualExtensionPoints" : [
@@ -55,8 +83,8 @@
   ],
   "ownership" : "managed",
   "recipe" : "state-machine@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "130ff96df3b8d3461cdfc48a1848d33a79362193fc021ffdb62ff07d8f0251a7",
   "topologySHA256" : "e175fc2fa477fd911659ec0ac9c30c21d08d4f4bdc658c01d197d41fc2dfe755",
   "warnings" : [

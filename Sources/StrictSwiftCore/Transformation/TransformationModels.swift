@@ -30,6 +30,92 @@ public enum ChangeContract: String, Codable, CaseIterable, Sendable {
     case refactor
 }
 
+/// A machine-readable explanation of where deterministic transformation
+/// authority stopped. Gap packets are evidence only: they never authorise an
+/// operation and never replace decisions, approvals, or blockers.
+public enum TransformationGapCategory: String, Codable, CaseIterable, Hashable, Sendable {
+    case missingRecipe = "missing-recipe"
+    case missingVariant = "missing-variant"
+    case unsupportedIntentField = "unsupported-intent-field"
+    case unsupportedSourceShape = "unsupported-source-shape"
+    case unsupportedSurface = "unsupported-surface"
+    case missingPlanningCapability = "missing-planning-capability"
+    case decisionRequired = "decision-required"
+    case ambiguousIdentity = "ambiguous-identity"
+    case missingRepositoryDeclaration = "missing-repository-declaration"
+    case semanticJudgementRequired = "semantic-judgement-required"
+    case architectureBudgetExceeded = "architecture-budget-exceeded"
+    case verificationUnavailable = "verification-unavailable"
+    case protectedSource = "protected-source"
+    case blockedPlan = "blocked-plan"
+    case manualExtension = "manual-extension"
+    case recipeDefect = "recipe-defect"
+    case oneOff = "one-off"
+    case unknown
+}
+
+public enum TransformationGapSource: String, Codable, CaseIterable, Hashable, Sendable {
+    case recipe
+    case engine
+    case policy
+    case verifier
+}
+
+public enum TransformationGapRecommendedAction: String, Codable, CaseIterable, Hashable, Sendable {
+    case recordOpportunity = "record-opportunity"
+    case provideDecision = "provide-decision"
+    case updateRepositoryDeclaration = "update-repository-declaration"
+    case reviewRecipe = "review-recipe"
+    case remainSemantic = "remain-semantic"
+    case none
+}
+
+public struct TransformationGap: Codable, Hashable, Sendable {
+    public let id: String
+    public let category: TransformationGapCategory
+    public let source: TransformationGapSource
+    public let summary: String
+    public let potentiallyRecipeAddressable: Bool
+    public let relatedDecisionIDs: [String]
+    public let relatedPaths: [String]
+    public let supported: [String]
+    public let unsupported: [String]
+    public let semanticInputsRequired: [String]
+    public let missingEvidence: [String]
+    public let recommendedAction: TransformationGapRecommendedAction
+    public let existingOpportunity: String?
+
+    public init(
+        id: String,
+        category: TransformationGapCategory,
+        source: TransformationGapSource,
+        summary: String,
+        potentiallyRecipeAddressable: Bool,
+        relatedDecisionIDs: [String] = [],
+        relatedPaths: [String] = [],
+        supported: [String] = [],
+        unsupported: [String] = [],
+        semanticInputsRequired: [String] = [],
+        missingEvidence: [String] = [],
+        recommendedAction: TransformationGapRecommendedAction,
+        existingOpportunity: String? = nil
+    ) {
+        self.id = id
+        self.category = category
+        self.source = source
+        self.summary = summary
+        self.potentiallyRecipeAddressable = potentiallyRecipeAddressable
+        self.relatedDecisionIDs = relatedDecisionIDs.sorted()
+        self.relatedPaths = relatedPaths.sorted()
+        self.supported = supported.sorted()
+        self.unsupported = unsupported.sorted()
+        self.semanticInputsRequired = semanticInputsRequired.sorted()
+        self.missingEvidence = missingEvidence.sorted()
+        self.recommendedAction = recommendedAction
+        self.existingOpportunity = existingOpportunity
+    }
+}
+
 public struct ArchitectureBudgets: Codable, Hashable, Sendable {
     public let maximumFilesCreated: Int
     public let maximumTypesIntroduced: Int
@@ -312,7 +398,7 @@ public struct TransformationMetrics: Codable, Hashable, Sendable {
 }
 
 public struct TransformationPlan: Codable, Sendable {
-    public static let currentSchema = 2
+    public static let currentSchema = 3
     public static let formatIdentifier = "swiftassist-transformation-plan"
 
     public let schema: Int
@@ -339,8 +425,12 @@ public struct TransformationPlan: Codable, Sendable {
     public let manualExtensionPoints: [String]
     public let warnings: [String]
     public let blockers: [String]
+    /// Optional so schema-1 and schema-2 plans remain decodable.
+    public let gaps: [TransformationGap]?
     public let budgets: ArchitectureBudgets
     public let metrics: TransformationMetrics
+
+    public var gapPackets: [TransformationGap] { gaps ?? [] }
 
     public init(
         toolVersion: String,
@@ -363,6 +453,7 @@ public struct TransformationPlan: Codable, Sendable {
         manualExtensionPoints: [String],
         warnings: [String],
         blockers: [String],
+        gaps: [TransformationGap] = [],
         budgets: ArchitectureBudgets,
         metrics: TransformationMetrics
     ) {
@@ -388,12 +479,13 @@ public struct TransformationPlan: Codable, Sendable {
         self.manualExtensionPoints = manualExtensionPoints.sorted()
         self.warnings = warnings.sorted()
         self.blockers = blockers.sorted()
+        self.gaps = gaps.sorted { $0.id < $1.id }
         self.budgets = budgets
         self.metrics = metrics
     }
 
     public func validateContract() throws {
-        guard (schema == 1 || schema == Self.currentSchema),
+        guard ([1, 2, Self.currentSchema].contains(schema)),
               format == Self.formatIdentifier else {
             throw TransformationError.invalidPlan("unsupported schema or format")
         }
@@ -402,6 +494,56 @@ public struct TransformationPlan: Codable, Sendable {
         }
         guard Set(operations.map(\.path)).count == operations.count else {
             throw TransformationError.invalidPlan("more than one operation targets the same path")
+        }
+        if [.blocked, .protected, .decisionsRequired].contains(assessment) {
+            guard operations.isEmpty, approvals.isEmpty else {
+                throw TransformationError.invalidPlan(
+                    "blocked, protected, and decisions-required plans cannot carry source operations or approvals"
+                )
+            }
+        }
+        if schema == Self.currentSchema, gaps == nil {
+            throw TransformationError.invalidPlan("schema-3 plans require typed gap packets")
+        }
+        let gapPackets = gaps ?? []
+        guard gapPackets.count <= 128,
+              gapPackets == gapPackets.sorted(by: { $0.id < $1.id }),
+              Set(gapPackets.map(\.id)).count == gapPackets.count else {
+            throw TransformationError.invalidPlan("gap packets are duplicated, unsorted, or oversized")
+        }
+        let decisionIDs = Set(decisions.map(\.id))
+        for gap in gapPackets {
+            guard TransformationIdentifier.isValid(gap.id),
+                  !gap.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  gap.summary.utf8.count <= 2_048,
+                  gap.summary.unicodeScalars.allSatisfy({ $0.value == 10 || ($0.value >= 32 && $0.value != 127) }),
+                  gap.relatedDecisionIDs.count <= 64,
+                  gap.relatedPaths.count <= 64,
+                  gap.supported.count <= 64,
+                  gap.unsupported.count <= 64,
+                  gap.semanticInputsRequired.count <= 64,
+                  gap.missingEvidence.count <= 64,
+                  gap.relatedDecisionIDs == Array(Set(gap.relatedDecisionIDs)).sorted(),
+                  gap.relatedPaths == Array(Set(gap.relatedPaths)).sorted(),
+                  gap.supported == Array(Set(gap.supported)).sorted(),
+                  gap.unsupported == Array(Set(gap.unsupported)).sorted(),
+                  gap.semanticInputsRequired == Array(Set(gap.semanticInputsRequired)).sorted(),
+                  gap.missingEvidence == Array(Set(gap.missingEvidence)).sorted(),
+                  (gap.supported + gap.unsupported + gap.semanticInputsRequired).allSatisfy({
+                      !$0.isEmpty && $0.utf8.count <= 512 && !$0.contains("\0")
+                  }),
+                  gap.missingEvidence.allSatisfy({
+                      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                          $0.utf8.count <= 256 &&
+                          $0.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 })
+                  }),
+                  gap.relatedDecisionIDs.allSatisfy(decisionIDs.contains),
+                  gap.existingOpportunity.map(TransformationIdentifier.isValid) ?? true else {
+                throw TransformationError.invalidPlan("gap '\(gap.id)' is invalid")
+            }
+            for path in gap.relatedPaths {
+                try TransformationPathValidator.validate(path)
+            }
         }
         let planDigests = [
             recipeRegistrySHA256, intentSHA256, projectRootSHA256,
@@ -436,7 +578,7 @@ public struct TransformationPlan: Codable, Sendable {
 }
 
 public struct TransformationPlanSummary: Encodable, Sendable {
-    public let schemaVersion = 1
+    public let schemaVersion = 2
     public let format = "agent-transformation-plan-summary"
     public let status: TransformationAssessment
     public let planSHA256: String
@@ -449,6 +591,7 @@ public struct TransformationPlanSummary: Encodable, Sendable {
     public let approvals: [TransformationApprovalRequirement]
     public let manualExtensionPoints: [String]
     public let blockers: [String]
+    public let gaps: [TransformationGap]
     public let metrics: TransformationMetrics
     public let planArtifact: String
 }

@@ -30,7 +30,9 @@ private struct TransformRecipesCommand: ParsableCommand {
     @Option(name: .long) var budgetBytes = 12_000
 
     func run() throws {
-        let descriptors = TransformationRegistry.builtIn.descriptors
+        let root = currentRoot()
+        let registry = try TransformationRegistry.discover(in: root)
+        let descriptors = registry.descriptors
         let rendered: String
         switch format.lowercased() {
         case "json":
@@ -38,7 +40,7 @@ private struct TransformRecipesCommand: ParsableCommand {
                 RecipeRegistryReport(
                     schemaVersion: 1,
                     format: "swiftassist-transformation-registry",
-                    registrySHA256: TransformationRegistry.builtIn.fingerprint,
+                    registrySHA256: registry.fingerprint,
                     recipes: descriptors
                 )
             )
@@ -47,14 +49,14 @@ private struct TransformRecipesCommand: ParsableCommand {
                 RecipeRegistryReport(
                     schemaVersion: 1,
                     format: "swiftassist-transformation-registry",
-                    registrySHA256: TransformationRegistry.builtIn.fingerprint,
+                    registrySHA256: registry.fingerprint,
                     recipes: descriptors
                 ),
                 budgetBytes: budgetBytes,
                 projectRoot: currentRoot()
             )
         case "markdown":
-            rendered = TransformationRegistry.builtIn.markdownReference
+            rendered = registry.markdownReference
         default:
             throw ValidationError("Unknown format '\(format)'. Expected json, agent, or markdown.")
         }
@@ -67,7 +69,8 @@ private struct TransformExplainRecipeCommand: ParsableCommand {
     @Argument var recipe: String
 
     func run() throws {
-        guard let descriptor = TransformationRegistry.builtIn.descriptor(for: recipe) else {
+        let registry = try TransformationRegistry.discover(in: currentRoot())
+        guard let descriptor = registry.descriptor(for: recipe) else {
             throw TransformationError.unknownRecipe(recipe)
         }
         print("Recipe: \(descriptor.versionedID)")
@@ -102,7 +105,8 @@ private struct TransformPlanCommand: AsyncParsableCommand {
             URL(fileURLWithPath: $0, relativeTo: root).standardizedFileURL
         } ?? root.appendingPathComponent(".swiftassist/runs/\(loaded.id)/plan.json")
         let paths = path.map { URL(fileURLWithPath: $0, relativeTo: root).standardizedFileURL }
-        let (plan, summary) = try await TransformationEngine().plan(
+        let registry = try TransformationRegistry.discover(in: root)
+        let (plan, summary) = try await TransformationEngine(registry: registry).plan(
             intentURL: intentURL,
             projectRoot: root,
             outputPlanURL: planURL,
@@ -128,7 +132,7 @@ private struct TransformPlanCommand: AsyncParsableCommand {
 private struct TransformExplainCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "explain",
-        abstract: "Explain one operation, decision or approval in a saved plan"
+        abstract: "Explain one operation, decision, approval or typed gap in a saved plan"
     )
     @Argument var identifier: String
     @Option(name: .long) var plan: String
@@ -138,8 +142,9 @@ private struct TransformExplainCommand: ParsableCommand {
             from: URL(fileURLWithPath: plan, relativeTo: currentRoot()).standardizedFileURL
         )
         try planValue.validateContract()
-        guard let explanation = TransformationEngine().explain(identifier: identifier, in: planValue) else {
-            throw ValidationError("No operation, decision or approval named '\(identifier)' exists in the plan.")
+        let registry = try TransformationRegistry.discover(in: currentRoot())
+        guard let explanation = TransformationEngine(registry: registry).explain(identifier: identifier, in: planValue) else {
+            throw ValidationError("No operation, decision, approval or gap named '\(identifier)' exists in the plan.")
         }
         print(explanation)
     }
@@ -166,7 +171,8 @@ private struct TransformApplyCommand: AsyncParsableCommand {
         let provenance = Dictionary(uniqueKeysWithValues: Set(approve).map {
             ($0, "explicit CLI --approve at \(timestamp)")
         })
-        let proof = try await TransformationEngine().verifyAndApply(
+        let registry = try TransformationRegistry.discover(in: root)
+        let proof = try await TransformationEngine(registry: registry).verifyAndApply(
             planURL: planURL,
             projectRoot: root,
             approvals: Set(approve),
@@ -207,7 +213,8 @@ private struct TransformVerifyCommand: AsyncParsableCommand {
             let legacy = root.appendingPathComponent(".strictswift/intents")
             directory = FileManager.default.fileExists(atPath: modern.path) ? modern : legacy
         }
-        let summaries = try await TransformationEngine().verifyManaged(
+        let registry = try TransformationRegistry.discover(in: root)
+        let summaries = try await TransformationEngine(registry: registry).verifyManaged(
             intentsDirectory: directory,
             projectRoot: root
         )
@@ -388,5 +395,8 @@ private func humanSummary(_ summary: TransformationPlanSummary) -> String {
     lines.append(contentsOf: summary.decisions.map { "Decision required [\($0.id)]: \($0.prompt)" })
     lines.append(contentsOf: summary.approvals.map { "Approval required [\($0.id)]: \($0.reason)" })
     lines.append(contentsOf: summary.blockers.map { "Blocked: \($0)" })
+    lines.append(contentsOf: summary.gaps.map {
+        "Gap [\($0.id)] \($0.category.rawValue): \($0.summary)"
+    })
     return lines.joined(separator: "\n")
 }

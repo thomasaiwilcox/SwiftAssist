@@ -1,0 +1,38 @@
+schema: 1
+format: swiftassist-opportunity-policy
+roles:
+  observer:
+    identities:
+      - agent:codex-routine
+      - agent:luna-default
+      - developer:contributor
+    permissions:
+      - record-observation
+      - attach-evidence
+      - suggest-intent
+      - append-comment
+  reviewer:
+    identities:
+      - key:tom-review
+      - key:swift-architecture-review
+    permissions:
+      - merge-opportunities
+      - split-opportunity
+      - reject-opportunity
+      - classify-opportunity
+      - mark-exemplar
+      - approve-for-design
+      - approve-candidate-design
+  maintainer:
+    identities:
+      - key:tom-maintainer
+    permissions:
+      - scaffold-trusted-recipe
+      - admit-recipe
+      - deprecate-recipe
+      - publish-registry
+requirements:
+  approveCandidateDesignReviewerSignatures: 1
+  privilegedDecisionReviewerSignatures: 1
+  privilegedDecisionMaintainerSignatures: 1
+  maximumDecisionLifetimeSeconds: 2592000

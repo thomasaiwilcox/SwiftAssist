@@ -1,0 +1,111 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "decisions-required",
+  "blockers" : [
+
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 32000,
+    "maximumGeneratedLines" : 400,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "additive",
+  "decisions" : [
+    {
+      "allowedValues" : [
+        "provide-valid-approval"
+      ],
+      "id" : "signed-candidate-approval",
+      "impact" : "No recipe package is scaffolded until the exact candidate design has reviewer approval.",
+      "prompt" : "Provide the content SHA-256 of a valid signed candidate approval stored beneath .swiftassist/opportunities/approvals."
+    }
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "decision-required",
+      "id" : "gap-82c04f98ed2d05fe83740121",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "signed-candidate-approval"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Provide the content SHA-256 of a valid signed candidate approval stored beneath .swiftassist/opportunities/approvals.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "missing-repository-declaration",
+      "id" : "gap-signed-candidate-approval",
+      "missingEvidence" : [
+        "signed-candidate-approval"
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "policy",
+      "summary" : "A current signed reviewer approval for candidate assessment aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is required: The file “approvals” couldn’t be opened because there is no such file.",
+      "supported" : [
+        "candidate-assessment-hash-binding"
+      ],
+      "unsupported" : [
+        "unsigned-or-stale-candidate-design"
+      ]
+    }
+  ],
+  "intentID" : "scaffold-selection-command",
+  "intentSHA256" : "5316c90e725e360ec5f1a7f8b42c77ec7e4783da8ee8e5128853daf86a5f5359",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 520,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "scaffold-declarative-recipe@1",
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
+  "sourceSnapshotSHA256" : "682e8f484a9bf7691d8e489453a1ae182f5f0b6be4bdd4bb2e2b30656741ebdd",
+  "topologySHA256" : "6e741525f5999d3ea611860c584b79683340488e7043afedf5e2456931e59825",
+  "warnings" : [
+
+  ]
+}

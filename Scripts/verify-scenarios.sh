@@ -24,4 +24,4 @@ cmp "$REPOSITORY_ROOT/Documentation/ScenarioReference.generated.md" \
 cmp "$REPOSITORY_ROOT/Documentation/TransformationReference.generated.md" \
     "$TEMPORARY_ROOT/TransformationReference.generated.md"
 
-echo "SwiftAssist scenario acceptance passed: 20 scenarios, canonical artifacts, and generated references verified."
+echo "SwiftAssist scenario acceptance passed: 21 scenarios, canonical artifacts, and generated references verified."

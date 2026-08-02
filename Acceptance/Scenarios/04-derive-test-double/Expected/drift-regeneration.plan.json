@@ -22,6 +22,9 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+
+  ],
   "intentID" : "scenario-04-drift",
   "intentSHA256" : "3d879e3edfe8085f90d8d50acf36a899dfa67a0941ea1695ea0afc4321f9c925",
   "manualExtensionPoints" : [
@@ -54,8 +57,8 @@
   ],
   "ownership" : "managed",
   "recipe" : "derive-test-double@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "a24b8f97534895fb3d5940d6f395f687bfc3e5b9ed9025b251c28783c4c6d1be",
   "topologySHA256" : "a7eac72bd157c9edc10285afead38386c59389cac7070a6038ad82fd68c92e85",
   "warnings" : [

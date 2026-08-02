@@ -26,6 +26,7 @@ The recipe registry remains the authority for executable transformations. A prop
 | `SA-SCENARIO-18` | Add a typed destination and deep link | `implemented` | `plan-apply` | `add-navigation-destination@1` |
 | `SA-SCENARIO-19` | Optimize a measured hot path | `evidence-milestone` | `plan-only` | `optimize-measured-hot-path@1` |
 | `SA-SCENARIO-20` | Coordinate saved plans and suite planning | `implemented` | `platform` | `platform` |
+| `SA-SCENARIO-21` | Scaffold an incomplete declarative recipe package | `implemented` | `plan-only` | `scaffold-declarative-recipe@1` |
 
 ## `SA-SCENARIO-01` — Propagate a defaulted stored property
 
@@ -542,3 +543,28 @@ Proves:
 Limitations:
 
 - No locking, scheduling, global symbol identity, or atomic cross-repository apply
+
+## `SA-SCENARIO-21` — Scaffold an incomplete declarative recipe package
+
+Creates a hash-bound, explicitly incomplete custom-recipe and scenario skeleton only through transform plan/apply.
+
+- Catalog ID: `scaffold-declarative-recipe`
+- Availability: `implemented`
+- Execution: `plan-only`
+- Backing: `scaffold-declarative-recipe@1`
+- Class: `T1-explicit-policy`
+- Change contract: `additive`
+- Admission gates: `SA-GATE-OWNERSHIP`, `SA-GATE-RECIPE-VERIFIER`, `SA-GATE-STRICT-INTENT`
+
+Variants:
+
+- `unsigned-candidate`: Refuse scaffolding without an exact signed candidate approval (`plan-status:decisions-required`)
+
+Proves:
+
+- Any later source publication remains inside the generic transformation boundary
+- Scaffold planning refuses unsigned candidate meaning
+
+Limitations:
+
+- Does not infer recipe operations, approve a candidate, admit a recipe, or publish registry authority

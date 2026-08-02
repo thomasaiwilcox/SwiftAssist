@@ -1,0 +1,14 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: scaffold-declarative-recipe
+proposalReference: SA-SCENARIO-21
+availability: implemented
+execution: plan-only
+kind: recipe
+recipe: scaffold-declarative-recipe@1
+fixture: Fixture
+admissionGates: [SA-GATE-OWNERSHIP, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
+variants:
+  - id: unsigned-candidate
+    intent: Intent/scaffold.yml
+    expected: Expected/unsigned-candidate.plan.json

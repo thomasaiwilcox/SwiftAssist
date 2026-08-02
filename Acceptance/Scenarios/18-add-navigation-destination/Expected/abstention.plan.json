@@ -26,6 +26,34 @@
     }
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "decision-required",
+      "id" : "gap-8d548c18934e56bc799ac879",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "platform-presentation"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Name both iPhone and Mac presentation sites for this route.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-18-abstention",
   "intentSHA256" : "8a9274399ce82b52a99758498afd1376aea49a704871aee63b14c2137f8f3e0c",
   "manualExtensionPoints" : [
@@ -47,8 +75,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-navigation-destination@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "7e2afba4cfa767adb96f06df01e14f8345ebae678e0b9c97d25ea08227cbc365",
   "topologySHA256" : "10a9d885e6c1cdc82dfbee26460484f2fb0e3e370825e36e378f65e190f68d2b",
   "warnings" : [

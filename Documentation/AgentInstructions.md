@@ -35,6 +35,12 @@ prompt when an admitted recipe covers the task.
 - `swiftassist transform apply` is the only generic SwiftAssist source-write
   boundary. Run it only when the task authorises implementation and all plan
   decisions and approvals have been resolved.
+- Signed opportunity approvals, recipe admissions, and registry publications
+  are governance authority, not source-write permission. Use them only when the
+  caller explicitly authorises the corresponding privileged action.
+- A configured trusted recipe registry must validate completely. Never bypass,
+  rewrite, or ignore a stale signature, policy hash, predecessor, manifest,
+  scenario, approval, or admission binding to make a recipe discoverable.
 - An `automatic` plan assessment means the recipe admitted the mechanical
   shape; it does not grant task-level permission to modify source.
 - Never work around a `blocked`, `protected`, or `decisions-required` result.
@@ -190,6 +196,44 @@ judgement. SwiftAssist owns only admitted deterministic mechanics.
 When no recipe fits, implement authorised bespoke behaviour normally and use
 SwiftAssist for context, analysis, and review. Do not claim that SwiftAssist
 verified a semantic property it did not observe.
+
+After a material bespoke change has a persisted `review change` artifact,
+record an opportunity when an installed recipe nearly fit, a bounded mechanic
+is expected to recur, or the recipe emitted a repeatable decision, blocker, or
+manual extension point:
+
+```bash
+swiftassist opportunities record <OBSERVATION_REQUEST> --format agent
+swiftassist opportunities list --topic <EXPLICIT_TOPIC> --format agent
+```
+
+- Bind the exact review and optional saved plan/proof; do not retype derived
+  paths, declarations, metrics, operations, decisions, or checks.
+- State which recipe versions were considered, why they stopped, which inputs
+  remain semantic, possible strict intent fields, verification, and refusal
+  cases.
+- Reuse an explicit repository topic only as a grouping label. It does not
+  establish recurrence, equivalence, candidate status, or approval.
+- Preserve contradictory, negative-refusal, invalid, and irrelevant evidence.
+  Do not mark your own implementation exemplary or omit an inconvenient valid
+  topic observation from an assessment.
+- Never put credentials, source excerpts, environment dumps, or large logs in
+  advisory fields. Bind an existing artifact instead.
+- `opportunities assess` records reviewer judgement but authenticates no actor.
+  `opportunities approve` is a separate privileged action that must satisfy the
+  configured SSH reviewer threshold and binds one exact non-T3 assessment.
+- `opportunities scaffold` renders a read-only checklist and cannot create
+  source, approve apply, or change the installed recipe registry. Source
+  scaffolding uses the admitted `scaffold-declarative-recipe@1` recipe through
+  `transform plan` and `transform apply`.
+- Do not create, admit, publish, deprecate, or revoke a repository-owned recipe
+  unless the task explicitly authorises that governance change. Never expose
+  private signing material in prompts, reports, or repository files.
+
+Do not record primarily semantic, one-off, or governance-only work as a recipe
+gap merely because files look similar. A destination may be a skill, shared
+component, analysis rule, review policy, repository declaration, documentation,
+or continued bespoke work instead of a recipe.
 
 When a recipe fits:
 

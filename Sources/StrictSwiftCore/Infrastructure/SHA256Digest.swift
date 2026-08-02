@@ -3,7 +3,7 @@ import Foundation
 /// Small, dependency-free SHA-256 implementation used to bind external
 /// evidence to the exact bytes analyzed by SwiftAssist. Keeping this in core
 /// avoids a CryptoKit-only implementation on Linux.
-enum SHA256Digest {
+public enum SHA256Digest {
     private static let initialState: [UInt32] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -28,11 +28,11 @@ enum SHA256Digest {
         0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ]
 
-    static func hexDigest(_ string: String) -> String {
+    public static func hexDigest(_ string: String) -> String {
         hexDigest(Data(string.utf8))
     }
 
-    static func hexDigest(_ data: Data) -> String {
+    public static func hexDigest(_ data: Data) -> String {
         var message = Array(data)
         let bitCount = UInt64(message.count) &* 8
         message.append(0x80)
@@ -102,7 +102,7 @@ enum SHA256Digest {
         return state.map { String(format: "%08x", $0) }.joined()
     }
 
-    static func isCanonicalHexDigest(_ value: String) -> Bool {
+    public static func isCanonicalHexDigest(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy {
             ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102)
         }

@@ -820,6 +820,21 @@ private enum BuiltInEngineeringScenarios {
             proves: ["Saved plans with one project-root identity expose path and symbol overlap", "Each repository retains independent verification and publication"],
             limitations: ["No locking, scheduling, global symbol identity, or atomic cross-repository apply"]
         ),
+        EngineeringScenarioDescriptor(
+            id: "scaffold-declarative-recipe", proposalReference: "SA-SCENARIO-21",
+            title: "Scaffold an incomplete declarative recipe package",
+            summary: "Creates a hash-bound, explicitly incomplete custom-recipe and scenario skeleton only through transform plan/apply.",
+            availability: .implemented, execution: .planOnly, kind: .recipe,
+            recipe: "scaffold-declarative-recipe@1", transformationClass: .explicitPolicy,
+            changeContract: .additive, ownership: [.inPlace],
+            allowedAssessments: [.review, .blocked, .protected, .decisionsRequired],
+            admissionGates: [.strictIntent, .ownership, .recipeVerifier],
+            variants: [
+                variant("unsigned-candidate", "Refuse scaffolding without an exact signed candidate approval", .planStatus, "decisions-required"),
+            ],
+            proves: ["Scaffold planning refuses unsigned candidate meaning", "Any later source publication remains inside the generic transformation boundary"],
+            limitations: ["Does not infer recipe operations, approve a candidate, admit a recipe, or publish registry authority"]
+        ),
     ]
 
     private static func proposed(

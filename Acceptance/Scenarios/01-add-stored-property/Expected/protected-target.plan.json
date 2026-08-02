@@ -19,6 +19,34 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "protected-source",
+      "id" : "gap-a6def99b8328b426f8b643d3",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "none",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Target source 'Sources/Domain/Models.swift' is protected by transformation policy.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-01-protected",
   "intentSHA256" : "a274c853b6975e64bfffa430a6a336c188c12b36c9118809e2ab2e51f95e2ec9",
   "manualExtensionPoints" : [
@@ -40,8 +68,8 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-stored-property@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "13349c9ec94e00abcec86fed678dbab163d9dce230fee5c81f33a57e9875acda",
   "topologySHA256" : "70539dc4c14e870d4ad2a39f56c8a33f2195400ab7889b319a4998b8574244c5",
   "warnings" : [

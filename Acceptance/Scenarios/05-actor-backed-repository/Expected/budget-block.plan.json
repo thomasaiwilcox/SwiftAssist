@@ -20,6 +20,60 @@
 
   ],
   "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "architecture-budget-exceeded",
+      "id" : "gap-9aae85db5b492b5edad6fc75",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "review-recipe",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "policy",
+      "summary" : "Introduces 1 protocols; budget permits 0.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "architecture-budget-exceeded",
+      "id" : "gap-d0e539b9383d0ae5420a7112",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "review-recipe",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "policy",
+      "summary" : "Introduces 2 types; budget permits 1.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
   "intentID" : "scenario-05-budget",
   "intentSHA256" : "e645545c3055560f16e908dcd60c60cfa911c2fe7f250446734075e343f066fe",
   "manualExtensionPoints" : [
@@ -41,8 +95,8 @@
   ],
   "ownership" : "managed",
   "recipe" : "actor-backed-repository@1",
-  "recipeRegistrySHA256" : "337dfaee9887fd4ab63ff04d8667f6f0bc4bae9c6b31f6ec93c1d21229b6d986",
-  "schema" : 1,
+  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "schema" : 2,
   "sourceSnapshotSHA256" : "f0fcc59f0f64b4ff961705ece491e7a64741ab3dffc30250d47d2fc6816d0087",
   "topologySHA256" : "3ed61e2a7b8f03a3dc2a1ee0a924381f9e94072c11a0e0bcad49b9f45ded24a0",
   "warnings" : [

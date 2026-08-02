@@ -45,6 +45,7 @@ public struct TransformationDraft: Sendable {
     public let manualExtensionPoints: [String]
     public let warnings: [String]
     public let blockers: [String]
+    public let gaps: [TransformationGap]
     public let introducedTypes: Int
     public let introducedProtocols: Int
 
@@ -57,6 +58,7 @@ public struct TransformationDraft: Sendable {
         manualExtensionPoints: [String] = [],
         warnings: [String] = [],
         blockers: [String] = [],
+        gaps: [TransformationGap] = [],
         introducedTypes: Int = 0,
         introducedProtocols: Int = 0
     ) {
@@ -68,6 +70,7 @@ public struct TransformationDraft: Sendable {
         self.manualExtensionPoints = manualExtensionPoints
         self.warnings = warnings
         self.blockers = blockers
+        self.gaps = gaps
         self.introducedTypes = introducedTypes
         self.introducedProtocols = introducedProtocols
     }
@@ -161,7 +164,13 @@ public struct TransformationRegistry: Sendable {
             "| --- | --- | --- | --- | --- |",
         ]
         lines.append(contentsOf: descriptors.map {
-            "| `\($0.versionedID)` | `\($0.transformationClass.rawValue)` | `\($0.defaultAssessment.rawValue)` | \($0.supportedOwnershipModes.map(\.rawValue).sorted().joined(separator: ", ")) | `\($0.verificationContract.changeContract.rawValue)` |"
+            let cells = [
+                "`\($0.versionedID)`", "`\($0.transformationClass.rawValue)`",
+                "`\($0.defaultAssessment.rawValue)`",
+                $0.supportedOwnershipModes.map(\.rawValue).sorted().joined(separator: ", "),
+                "`\($0.verificationContract.changeContract.rawValue)`",
+            ]
+            return "| \(cells.joined(separator: " | ")) |"
         })
         for descriptor in descriptors {
             lines += [
@@ -186,6 +195,7 @@ public struct TransformationRegistry: Sendable {
             EvolveCodableModelRecipe(),
             AddAppIntentRecipe(),
             AddNavigationDestinationRecipe(),
+            ScaffoldDeclarativeRecipeRecipe(),
             SemanticEvidenceMilestoneRecipe.callbackToAsync,
             SemanticEvidenceMilestoneRecipe.taskOwnership,
             SemanticEvidenceMilestoneRecipe.actorReentrancy,
@@ -198,6 +208,12 @@ public struct TransformationRegistry: Sendable {
 
     public func adding(_ recipes: [any TransformationRecipe]) throws -> TransformationRegistry {
         try TransformationRegistry(recipes: Array(recipesByID.values) + recipes)
+    }
+
+    /// Loads the signed repository registry when one is present. Absence means
+    /// built-ins only; an invalid or stale registry is never ignored.
+    public static func discover(in projectRoot: URL) throws -> TransformationRegistry {
+        try TrustedRecipeRegistryLoader.discover(in: projectRoot)
     }
 
     private init(knownValidRecipes recipes: [any TransformationRecipe]) {

@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scaffold-selection-command
+recipe: scaffold-declarative-recipe@1
+candidateAssessmentSHA256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+candidateApprovalSHA256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+candidate:
+  id: fixture-selection-command
+  version: 1
+  title: Fixture selection command
+  summary: Adds an exact reviewed selection-command surface.
+  transformationClass: T1-explicit-policy
