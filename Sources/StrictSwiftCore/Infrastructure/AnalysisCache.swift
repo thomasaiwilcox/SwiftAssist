@@ -24,7 +24,7 @@ public struct FileFingerprint: Codable, Hashable, Sendable {
         
         // Get file attributes
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        self.modificationDate = attributes[.modificationDate] as? Date ?? Date()
+        self.modificationDate = attributes[.modificationDate] as? Date ?? .distantPast
         self.size = attributes[.size] as? Int64 ?? 0
         
         // Compute content hash
@@ -32,8 +32,9 @@ public struct FileFingerprint: Codable, Hashable, Sendable {
         self.contentHash = Self.fnv1aHash(content)
     }
     
-    /// Create a fingerprint from source content (for testing)
-    public init(path: String, content: String, modificationDate: Date = Date()) {
+    /// Create a fingerprint from source content. Synthetic content has no
+    /// filesystem modification time, so the default sentinel is deterministic.
+    public init(path: String, content: String, modificationDate: Date = .distantPast) {
         self.path = path
         self.contentHash = Self.fnv1aHash(content)
         self.modificationDate = modificationDate
@@ -392,7 +393,7 @@ public actor AnalysisCache {
             }
             hash += ":violations=\(baseline.violations.count)"
             for violation in baseline.violations {
-                hash += ":\(violation.ruleId):\(violation.fingerprint)"
+                hash += ":\(violation.ruleId):\(violation.fingerprint):\(violation.stableId ?? "legacy")"
             }
         } else {
             hash += "baseline:none"

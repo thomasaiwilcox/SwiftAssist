@@ -270,6 +270,7 @@ final class CoordinationScenarioTests: XCTestCase {
             "Acceptance/Scenarios/20-coordinate-saved-plans/Expected/\(artifact.variant).json"
         )
         if ProcessInfo.processInfo.environment["SWIFTASSIST_UPDATE_SCENARIO_ARTIFACTS"] == "1" {
+            // strictswift:ignore test-isolation -- Opt-in recorder intentionally updates checked-in canonical artifacts.
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
         } else {

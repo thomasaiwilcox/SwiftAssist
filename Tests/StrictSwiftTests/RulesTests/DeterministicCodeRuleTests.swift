@@ -216,6 +216,21 @@ final class DeterministicCodeRuleTests: XCTestCase {
         // Should not flag Date() with explicit parameters
         XCTAssertTrue(violations.isEmpty)
     }
+
+    func testDoesNotFlagUUIDUsedOnlyToCreateAUniquePathComponent() async throws {
+        let source = """
+        import Foundation
+
+        func makeTemporaryRoot() -> URL {
+            FileManager.default.temporaryDirectory
+                .appendingPathComponent("fixture-\\(UUID().uuidString)")
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
     
     func testDoesNotFlagCustomRandomFunction() async throws {
         let source = """

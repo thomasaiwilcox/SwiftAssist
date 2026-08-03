@@ -310,6 +310,7 @@ public actor SourceKitDService {
         guard let api = api else { throw SourceKitError.notLoaded }
         let requestBits = Int(bitPattern: request)
         return try await withCheckedThrowingContinuation { continuation in
+            // SAFETY: requestBits preserves this live request pointer until it is released below; the guard rejects zero.
             guard let requestPointer = UnsafeMutableRawPointer(bitPattern: requestBits) else {
                 continuation.resume(throwing: SourceKitError.invalidResponse)
                 return
@@ -351,6 +352,20 @@ public actor SourceKitDService {
 // MARK: - Response Parser
 
 extension CursorInfoResult {
+    private typealias StringFieldSetter = @Sendable (inout Self, String) -> Void
+
+    private static let stringFieldSetters: [String: StringFieldSetter] = [
+        "key.name": { $0.name = $1 },
+        "key.usr": { $0.usr = $1 },
+        "key.typename": { $0.typeName = $1 },
+        "key.kind": { $0.kind = $1 },
+        "key.filepath": { $0.filePath = $1 },
+        "key.modulename": { $0.moduleName = $1 },
+        "key.annotated_decl": { $0.annotatedDecl = $1 },
+        "key.fully_annotated_decl": { $0.fullyAnnotatedDecl = $1 },
+        "key.doc.full_as_xml": { $0.docFullAsXML = $1 }
+    ]
+
     /// Parse cursor info from a SourceKit response description string
     static func parse(from description: String) -> CursorInfoResult {
         var result = CursorInfoResult()
@@ -378,32 +393,18 @@ extension CursorInfoResult {
                 value = String(value.dropFirst().dropLast())
             }
             
-            // Map to result fields
+            if let setStringField = stringFieldSetters[key] {
+                setStringField(&result, value)
+                continue
+            }
+
             switch key {
-            case "key.name":
-                result.name = value
-            case "key.usr":
-                result.usr = value
-            case "key.typename":
-                result.typeName = value
-            case "key.kind":
-                result.kind = value
-            case "key.filepath":
-                result.filePath = value
             case "key.line":
                 result.line = Int(value)
             case "key.column":
                 result.column = Int(value)
-            case "key.modulename":
-                result.moduleName = value
             case "key.is_system":
                 result.isSystem = (value == "1" || value == "true")
-            case "key.annotated_decl":
-                result.annotatedDecl = value
-            case "key.fully_annotated_decl":
-                result.fullyAnnotatedDecl = value
-            case "key.doc.full_as_xml":
-                result.docFullAsXML = value
             default:
                 break
             }

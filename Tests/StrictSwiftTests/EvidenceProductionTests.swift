@@ -134,6 +134,46 @@ final class EvidenceProductionTests: XCTestCase {
         }
     }
 
+    func testProjectSpecRejectsDuplicateKeys() throws {
+        let fixture = try ProjectProductionFixture()
+        defer { fixture.cleanup() }
+        let specURL = fixture.root.appendingPathComponent("duplicate-project-spec.json")
+        try #"{"schema":2,"schema":2,"format":"strictswift-project-evidence-spec","producer":"test","targets":[]}"#
+            .write(to: specURL, atomically: true, encoding: .utf8)
+
+        XCTAssertThrowsError(try ProjectEvidenceProducer.loadSpec(from: specURL))
+    }
+
+    func testProjectEvidenceProducerGenerateRejectsDuplicateArtifactKeys() throws {
+        let fixture = try ProjectProductionFixture()
+        defer { fixture.cleanup() }
+        try #"{"cloudKitDatabase":"private","cloudKitDatabase":"public"}"#.write(
+            to: fixture.root.appendingPathComponent("Exports/persistence.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let spec = ProjectEvidenceGenerationSpec(
+            producer: "strictswift-tests/project-exporter",
+            targets: [
+                ProjectEvidenceGenerationTarget(
+                    id: "App-Debug",
+                    name: "App",
+                    productType: "application",
+                    platform: "iOS",
+                    configuration: "Debug",
+                    sources: ["Sources/App.swift"],
+                    coveredRuleIds: ["apple-persistence-configuration"],
+                    persistence: "Exports/persistence.json"
+                )
+            ]
+        )
+
+        XCTAssertThrowsError(try ProjectEvidenceProducer.generate(
+            spec: spec,
+            projectRoot: fixture.root
+        ))
+    }
+
     func testProjectProducerRejectsNonRelativeResourceMembership() throws {
         let fixture = try ProjectProductionFixture()
         defer { fixture.cleanup() }
@@ -336,6 +376,59 @@ final class EvidenceProductionTests: XCTestCase {
         )
         XCTAssertTrue(manifest.findings.isEmpty)
         XCTAssertEqual(manifest.coverage.map(\.ruleId), ["deprecated-api"])
+    }
+
+    func testCompilerProducerAndMergerUseTheSameInvocationFirstFindingOrder() throws {
+        let fixture = try CompilerProductionFixture(
+            diagnostics: "Sources/App.swift:5:5: warning: first [a_diagnostic]\n"
+        )
+        defer { fixture.cleanup() }
+        let secondDiagnostics = fixture.root.appendingPathComponent("Exports/second-diagnostics.txt")
+        try "Sources/App.swift:5:5: warning: second [z_diagnostic]\n".write(
+            to: secondDiagnostics,
+            atomically: true,
+            encoding: .utf8
+        )
+        func invocation(id: String, diagnostics: String) -> CompilerEvidenceGenerationInvocation {
+            CompilerEvidenceGenerationInvocation(
+                id: id,
+                moduleName: "App",
+                compilerVersion: "Swift 6.3",
+                arguments: "Exports/arguments.json",
+                diagnostics: diagnostics,
+                exitStatus: 0,
+                diagnosticsComplete: true,
+                sources: ["Sources/App.swift"],
+                coveredRuleIds: ["deprecated-api"]
+            )
+        }
+        let spec = CompilerEvidenceGenerationSpec(
+            producer: "strictswift-tests/compiler-exporter",
+            diagnosticMappings: [
+                CompilerDiagnosticRuleMapping(
+                    diagnosticId: "a_diagnostic",
+                    ruleId: "deprecated-api"
+                ),
+                CompilerDiagnosticRuleMapping(
+                    diagnosticId: "z_diagnostic",
+                    ruleId: "deprecated-api"
+                ),
+            ],
+            invocations: [
+                invocation(id: "z-invocation", diagnostics: "Exports/diagnostics.txt"),
+                invocation(id: "a-invocation", diagnostics: "Exports/second-diagnostics.txt"),
+            ]
+        )
+
+        let produced = try CompilerEvidenceProducer.generate(
+            spec: spec,
+            projectRoot: fixture.root,
+            compilerRuleIds: compilerRuleIds
+        )
+        let merged = try EvidenceManifestMerger.mergeCompiler([produced])
+
+        XCTAssertEqual(produced.findings.map(\.invocationId), ["a-invocation", "z-invocation"])
+        XCTAssertEqual(merged.findings.map(\.invocationId), produced.findings.map(\.invocationId))
     }
 
     func testMergeCombinesCoverageAndRejectsDuplicateIdentity() throws {

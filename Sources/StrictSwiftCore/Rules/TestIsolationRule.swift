@@ -16,7 +16,10 @@ public final class TestIsolationRule: Rule {
         var violations: [Violation] = []
         let tree = sourceFile.tree
 
-        let visitor = TestIsolationVisitor(sourceFile: sourceFile)
+        let visitor = TestIsolationVisitor(
+            sourceFile: sourceFile,
+            temporaryPaths: TemporaryPathEvidence(tree: tree)
+        )
         visitor.walk(tree)
         violations = visitor.violations
 
@@ -31,14 +34,16 @@ public final class TestIsolationRule: Rule {
 /// Syntax visitor that finds test isolation issues
 private final class TestIsolationVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
+    let temporaryPaths: TemporaryPathEvidence
     var violations: [Violation] = []
     
     /// Track if we're in a test class
     private var inTestClass = false
     private var testClassStack: [Bool] = []
 
-    init(sourceFile: SourceFile) {
+    init(sourceFile: SourceFile, temporaryPaths: TemporaryPathEvidence) {
         self.sourceFile = sourceFile
+        self.temporaryPaths = temporaryPaths
         super.init(viewMode: .sourceAccurate)
     }
     
@@ -117,7 +122,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
             
             if mutatingMethods.contains(functionName) {
                 // Check if it's writing to a non-temp directory
-                if !isWritingToTempDirectory(node) {
+                if !isWritingToTempDirectory(node, functionName: functionName) {
                     let location = sourceFile.location(of: node)
                     violations.append(
                         ViolationBuilder(
@@ -198,21 +203,35 @@ private final class TestIsolationVisitor: SyntaxVisitor {
         return false
     }
     
-    private func isWritingToTempDirectory(_ node: FunctionCallExprSyntax) -> Bool {
-        // Check if any argument contains temp directory references
-        let fullCallText = node.description.lowercased()
-        let tempIndicators = [
-            "temporarydirectory", "nstemporarydirectory", "tmp", "temp",
-            "fileprovider.temporarydirectory"
-        ]
-        
-        for indicator in tempIndicators {
-            if fullCallText.contains(indicator) {
-                return true
-            }
+    private func isWritingToTempDirectory(
+        _ node: FunctionCallExprSyntax,
+        functionName: String
+    ) -> Bool {
+        let targetLabels: Set<String>
+        switch functionName {
+        case "createFile":
+            targetLabels = ["atPath"]
+        case "createDirectory":
+            targetLabels = ["at", "atPath"]
+        case "removeItem", "trashItem":
+            targetLabels = ["at", "atPath"]
+        case "copyItem":
+            targetLabels = ["to", "toPath"]
+        case "moveItem":
+            targetLabels = ["at", "atPath", "to", "toPath"]
+        case "setAttributes":
+            targetLabels = ["ofItemAtPath"]
+        default:
+            return false
         }
-        
-        return false
+
+        let targets = node.arguments.compactMap { argument -> ExprSyntax? in
+            guard let label = argument.label?.text, targetLabels.contains(label) else {
+                return nil
+            }
+            return argument.expression
+        }
+        return !targets.isEmpty && targets.allSatisfy(temporaryPaths.provesTemporary)
     }
     
     private func isInMutatingContext(_ node: Syntax, parent: Syntax) -> Bool {

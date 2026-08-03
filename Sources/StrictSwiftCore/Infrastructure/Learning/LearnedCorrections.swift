@@ -55,12 +55,9 @@ public actor LearnedCorrections {
     
     /// Load corrections from disk
     public func load() throws {
-        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
-        let data = try Data(contentsOf: storageURL)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        
-        let storage = try decoder.decode(CorrectionStorage.self, from: data)
+        guard let storage = try LearningStorageFile.load(CorrectionStorage.self, from: storageURL) else {
+            return
+        }
         self.corrections = storage.corrections
         
         // Rebuild indexes
@@ -78,12 +75,7 @@ public actor LearnedCorrections {
             corrections: corrections
         )
         
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        
-        let data = try encoder.encode(storage)
-        try data.write(to: storageURL, options: .atomic)
+        try LearningStorageFile.save(storage, to: storageURL)
         isDirty = false
     }
     

@@ -198,6 +198,49 @@ public struct VerificationContractDescriptor: Codable, Hashable, Sendable {
     }
 }
 
+public struct TransformationContextApplicability: Codable, Hashable, Sendable {
+    public let subjectKinds: Set<SymbolKind>
+    public let subjectSourceRoles: Set<SourceRole>
+    public let requiredInheritedTypesAnyOf: Set<String>
+
+    public init(
+        subjectKinds: Set<SymbolKind>,
+        subjectSourceRoles: Set<SourceRole> = Set(SourceRole.allCases),
+        requiredInheritedTypesAnyOf: Set<String> = []
+    ) {
+        self.subjectKinds = subjectKinds
+        self.subjectSourceRoles = subjectSourceRoles
+        self.requiredInheritedTypesAnyOf = requiredInheritedTypesAnyOf
+    }
+}
+
+extension TransformationContextApplicability {
+    private enum CodingKeys: String, CodingKey {
+        case subjectKinds, subjectSourceRoles, requiredInheritedTypesAnyOf
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            subjectKinds: Set(try container.decode([SymbolKind].self, forKey: .subjectKinds)),
+            subjectSourceRoles: Set(try container.decode([SourceRole].self, forKey: .subjectSourceRoles)),
+            requiredInheritedTypesAnyOf: Set(
+                try container.decodeIfPresent([String].self, forKey: .requiredInheritedTypesAnyOf) ?? []
+            )
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(subjectKinds.sorted { $0.rawValue < $1.rawValue }, forKey: .subjectKinds)
+        try container.encode(
+            subjectSourceRoles.sorted { $0.rawValue < $1.rawValue },
+            forKey: .subjectSourceRoles
+        )
+        try container.encode(requiredInheritedTypesAnyOf.sorted(), forKey: .requiredInheritedTypesAnyOf)
+    }
+}
+
 public struct TransformationDescriptor: Codable, Hashable, Sendable {
     public let id: String
     public let version: Int
@@ -208,6 +251,7 @@ public struct TransformationDescriptor: Codable, Hashable, Sendable {
     public let supportedOwnershipModes: Set<SourceOwnershipMode>
     public let defaultAssessment: TransformationAssessment
     public let supportedSourceRoles: Set<SourceRole>
+    public let contextApplicability: TransformationContextApplicability?
     public let managedOutputRoots: [String]
     public let intentSchema: TransformationIntentSchemaDescriptor
     public let verificationContract: VerificationContractDescriptor
@@ -225,6 +269,7 @@ public struct TransformationDescriptor: Codable, Hashable, Sendable {
         supportedOwnershipModes: Set<SourceOwnershipMode>,
         defaultAssessment: TransformationAssessment,
         supportedSourceRoles: Set<SourceRole>,
+        contextApplicability: TransformationContextApplicability? = nil,
         managedOutputRoots: [String] = [],
         intentSchema: TransformationIntentSchemaDescriptor = .permissive,
         verificationContract: VerificationContractDescriptor,
@@ -241,6 +286,7 @@ public struct TransformationDescriptor: Codable, Hashable, Sendable {
         self.supportedOwnershipModes = supportedOwnershipModes
         self.defaultAssessment = defaultAssessment
         self.supportedSourceRoles = supportedSourceRoles
+        self.contextApplicability = contextApplicability
         self.managedOutputRoots = managedOutputRoots.sorted()
         self.intentSchema = intentSchema
         self.verificationContract = verificationContract
@@ -256,7 +302,8 @@ extension TransformationDescriptor {
     private enum CodingKeys: String, CodingKey {
         case id, version, title, summary, transformationClass
         case requiredPlanningCapabilities, supportedOwnershipModes, defaultAssessment
-        case supportedSourceRoles, managedOutputRoots, intentSchema, verificationContract, architectureBudgets
+        case supportedSourceRoles, contextApplicability, managedOutputRoots, intentSchema
+        case verificationContract, architectureBudgets
         case intentExample, compatibilityAliases
     }
 
@@ -272,6 +319,10 @@ extension TransformationDescriptor {
             supportedOwnershipModes: Set(try container.decode([SourceOwnershipMode].self, forKey: .supportedOwnershipModes)),
             defaultAssessment: try container.decode(TransformationAssessment.self, forKey: .defaultAssessment),
             supportedSourceRoles: Set(try container.decode([SourceRole].self, forKey: .supportedSourceRoles)),
+            contextApplicability: try container.decodeIfPresent(
+                TransformationContextApplicability.self,
+                forKey: .contextApplicability
+            ),
             managedOutputRoots: try container.decodeIfPresent([String].self, forKey: .managedOutputRoots) ?? [],
             intentSchema: try container.decodeIfPresent(
                 TransformationIntentSchemaDescriptor.self,
@@ -295,6 +346,7 @@ extension TransformationDescriptor {
         try container.encode(supportedOwnershipModes.sorted { $0.rawValue < $1.rawValue }, forKey: .supportedOwnershipModes)
         try container.encode(defaultAssessment, forKey: .defaultAssessment)
         try container.encode(supportedSourceRoles.sorted { $0.rawValue < $1.rawValue }, forKey: .supportedSourceRoles)
+        try container.encodeIfPresent(contextApplicability, forKey: .contextApplicability)
         try container.encode(managedOutputRoots, forKey: .managedOutputRoots)
         try container.encode(intentSchema, forKey: .intentSchema)
         try container.encode(verificationContract, forKey: .verificationContract)
@@ -485,15 +537,17 @@ public struct TransformationPlan: Codable, Sendable {
     }
 
     public func validateContract() throws {
+        try validateEnvelope()
+        try validateAuthorityCollections()
+        try validateGapPackets()
+        try validateDigests()
+        try validateOperations()
+    }
+
+    private func validateEnvelope() throws {
         guard ([1, 2, Self.currentSchema].contains(schema)),
               format == Self.formatIdentifier else {
             throw TransformationError.invalidPlan("unsupported schema or format")
-        }
-        guard Set(operations.map(\.id)).count == operations.count else {
-            throw TransformationError.invalidPlan("duplicate operation IDs")
-        }
-        guard Set(operations.map(\.path)).count == operations.count else {
-            throw TransformationError.invalidPlan("more than one operation targets the same path")
         }
         if [.blocked, .protected, .decisionsRequired].contains(assessment) {
             guard operations.isEmpty, approvals.isEmpty else {
@@ -505,6 +559,29 @@ public struct TransformationPlan: Codable, Sendable {
         if schema == Self.currentSchema, gaps == nil {
             throw TransformationError.invalidPlan("schema-3 plans require typed gap packets")
         }
+    }
+
+    private func validateAuthorityCollections() throws {
+        guard operations == operations.sorted(by: { $0.id < $1.id }),
+              Set(operations.map(\.id)).count == operations.count else {
+            throw TransformationError.invalidPlan("operation IDs are duplicated or unsorted")
+        }
+        guard Set(operations.map(\.path)).count == operations.count else {
+            throw TransformationError.invalidPlan("more than one operation targets the same path")
+        }
+        guard decisions == decisions.sorted(by: { $0.id < $1.id }),
+              Set(decisions.map(\.id)).count == decisions.count,
+              decisions.allSatisfy({ TransformationIdentifier.isValid($0.id) }) else {
+            throw TransformationError.invalidPlan("decision IDs are invalid, duplicated, or unsorted")
+        }
+        guard approvals == approvals.sorted(by: { $0.id < $1.id }),
+              Set(approvals.map(\.id)).count == approvals.count,
+              approvals.allSatisfy({ TransformationIdentifier.isValid($0.id) }) else {
+            throw TransformationError.invalidPlan("approval IDs are invalid, duplicated, or unsorted")
+        }
+    }
+
+    private func validateGapPackets() throws {
         let gapPackets = gaps ?? []
         guard gapPackets.count <= 128,
               gapPackets == gapPackets.sorted(by: { $0.id < $1.id }),
@@ -545,6 +622,9 @@ public struct TransformationPlan: Codable, Sendable {
                 try TransformationPathValidator.validate(path)
             }
         }
+    }
+
+    private func validateDigests() throws {
         let planDigests = [
             recipeRegistrySHA256, intentSHA256, projectRootSHA256,
             sourceSnapshotSHA256, topologySHA256,
@@ -552,6 +632,9 @@ public struct TransformationPlan: Codable, Sendable {
         guard planDigests.allSatisfy(SHA256Digest.isCanonicalHexDigest) else {
             throw TransformationError.invalidPlan("plan contains a non-canonical SHA-256 digest")
         }
+    }
+
+    private func validateOperations() throws {
         for operation in operations {
             guard TransformationIdentifier.isValid(operation.id) else {
                 throw TransformationError.invalidPlan("operation ID '\(operation.id)' is invalid")

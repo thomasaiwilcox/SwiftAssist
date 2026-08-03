@@ -100,6 +100,25 @@ final class ReferenceCollectorTests: XCTestCase {
         
         XCTAssertTrue(initRefs.contains { $0.referencedName == "Point" })
     }
+
+    func testUppercaseDeclaredFunctionIsCollectedAsFunctionCall() {
+        let source = """
+        func test() async {
+            await XCTAssertThrowsErrorAsync {}
+        }
+
+        func XCTAssertThrowsErrorAsync(_ expression: () async -> Void) async {}
+        """
+
+        let refs = collectReferences(from: source)
+
+        XCTAssertTrue(refs.contains {
+            $0.kind == .functionCall && $0.referencedName == "XCTAssertThrowsErrorAsync"
+        })
+        XCTAssertFalse(refs.contains {
+            $0.kind == .initializer && $0.referencedName == "XCTAssertThrowsErrorAsync"
+        })
+    }
     
     // MARK: - Property Access Tests
     
@@ -182,6 +201,25 @@ final class ReferenceCollectorTests: XCTestCase {
         let identifierRefs = refs.filter { $0.kind == .identifier }
         
         XCTAssertTrue(identifierRefs.contains { $0.referencedName == "someVariable" })
+    }
+
+    func testCompilationConditionsAreNotCollectedAsSymbolReferences() {
+        let source = """
+        #if canImport(UIKit) && os(iOS)
+        func selected() { selectedBody() }
+        #elseif swift(>=6.0)
+        func fallback() { fallbackBody() }
+        #endif
+        """
+
+        let references = collectReferences(from: source)
+        let names = Set(references.map(\.referencedName))
+
+        XCTAssertTrue(names.contains("selectedBody"))
+        XCTAssertTrue(names.contains("fallbackBody"))
+        XCTAssertTrue(names.isDisjoint(with: [
+            "canImport", "UIKit", "os", "iOS", "swift"
+        ]))
     }
     
     func testSelfNotRecorded() {

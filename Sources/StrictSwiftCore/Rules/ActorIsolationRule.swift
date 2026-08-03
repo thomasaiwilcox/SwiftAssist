@@ -29,11 +29,6 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
     var violations: [Violation] = []
 
-    // Track actor context
-    private var isInActorDeclaration = false
-    private var isMainActorIsolated = false
-    private var currentActorName: String?
-
     // Risky APIs that should be used carefully in actor contexts
     // Note: FileManager is NOT included because:
     // 1. FileManager.default is the standard way to do file operations
@@ -49,29 +44,6 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
         super.init(viewMode: .sourceAccurate)
     }
 
-    // MARK: - Track Actor Declarations
-
-    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-        isInActorDeclaration = true
-        currentActorName = node.name.text
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: ActorDeclSyntax) {
-        isInActorDeclaration = false
-        currentActorName = nil
-    }
-
-    // MARK: - Track @MainActor Attribute
-
-    override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
-        let attrName = node.attributeName.trimmedDescription
-        if attrName == "MainActor" {
-            isMainActorIsolated = true
-        }
-        return .visitChildren
-    }
-
     // MARK: - Check Function Declarations in Actors
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -81,7 +53,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
             modifier.name.tokenKind == .keyword(.nonisolated)
         }
         
-        if isInActorDeclaration && hasNonisolated {
+        if ActorIsolationContext.isDeclaredWithinActor(node) && hasNonisolated {
             // Check function body for self access
             if let body = node.body {
                 let bodyDescription = body.trimmedDescription
@@ -108,7 +80,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
     // MARK: - Check for Risky API Usage in Actor Context
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        if isInActorDeclaration || isMainActorIsolated {
+        if ActorIsolationContext.isActorIsolated(node) || ActorIsolationContext.isMainActorIsolated(node) {
             if let base = node.base {
                 let baseName = base.trimmedDescription
 
@@ -142,53 +114,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
         let typeDescription = node.type.trimmedDescription
 
         if typeDescription.contains("@unchecked") && typeDescription.contains("Sendable") {
-            // Look for a comment justification in multiple places:
-            // 1. Leading trivia of the inherited type itself
-            // 2. Leading trivia of the parent declaration (class/struct/enum)
-            
-            var hasJustification = false
-            
-            // Check leading trivia of the @unchecked Sendable itself
-            let leadingTrivia = node.leadingTrivia.description
-            if leadingTrivia.contains("SAFETY") || leadingTrivia.contains("//") || leadingTrivia.contains("/*") {
-                hasJustification = true
-            }
-            
-            // Check the parent declaration's doc comments
-            if !hasJustification {
-                // Walk up to find the parent class/struct/actor declaration
-                var parent: Syntax? = node._syntaxNode.parent
-                while let p = parent {
-                    if let classDecl = p.as(ClassDeclSyntax.self) {
-                        let classTrivia = classDecl.leadingTrivia.description
-                        if classTrivia.contains("SAFETY") {
-                            hasJustification = true
-                        }
-                        break
-                    } else if let structDecl = p.as(StructDeclSyntax.self) {
-                        let structTrivia = structDecl.leadingTrivia.description
-                        if structTrivia.contains("SAFETY") {
-                            hasJustification = true
-                        }
-                        break
-                    } else if let actorDecl = p.as(ActorDeclSyntax.self) {
-                        let actorTrivia = actorDecl.leadingTrivia.description
-                        if actorTrivia.contains("SAFETY") {
-                            hasJustification = true
-                        }
-                        break
-                    } else if let enumDecl = p.as(EnumDeclSyntax.self) {
-                        let enumTrivia = enumDecl.leadingTrivia.description
-                        if enumTrivia.contains("SAFETY") {
-                            hasJustification = true
-                        }
-                        break
-                    }
-                    parent = p.parent
-                }
-            }
-
-            if !hasJustification {
+            if !ActorIsolationContext.hasSafetyJustification(for: node) {
                 let location = sourceFile.location(of: node)
                 let violation = ViolationBuilder(
                     ruleId: "actor-isolation",
@@ -213,7 +139,7 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
         let callDescription = node.calledExpression.trimmedDescription
 
         // Check for Task.detached usage in MainActor context
-        if isMainActorIsolated && callDescription == "Task.detached" {
+        if ActorIsolationContext.isMainActorIsolated(node) && callDescription == "Task.detached" {
             // This is actually a valid pattern, but warn about potential issues
             let location = sourceFile.location(of: node)
             let violation = ViolationBuilder(
@@ -230,5 +156,95 @@ private final class ActorIsolationVisitor: SyntaxVisitor {
         }
 
         return .visitChildren
+    }
+}
+
+private enum ActorIsolationContext {
+    static func isDeclaredWithinActor(_ node: some SyntaxProtocol) -> Bool {
+        var ancestor = Syntax(node).parent
+        while let current = ancestor {
+            if current.is(ActorDeclSyntax.self) {
+                return true
+            }
+            if isNonActorTypeBoundary(current) {
+                return false
+            }
+            ancestor = current.parent
+        }
+        return false
+    }
+
+    static func isActorIsolated(_ node: some SyntaxProtocol) -> Bool {
+        var ancestor: Syntax? = Syntax(node)
+        while let current = ancestor {
+            if hasNonisolatedModifier(current) {
+                return false
+            }
+            if current.is(ActorDeclSyntax.self) {
+                return true
+            }
+            if isNonActorTypeBoundary(current) {
+                return false
+            }
+            ancestor = current.parent
+        }
+        return false
+    }
+
+    static func isMainActorIsolated(_ node: some SyntaxProtocol) -> Bool {
+        var ancestor: Syntax? = Syntax(node)
+        while let current = ancestor {
+            if hasMainActorAttribute(current) {
+                return true
+            }
+            if hasNonisolatedModifier(current) || isTypeBoundary(current) {
+                return false
+            }
+            ancestor = current.parent
+        }
+        return false
+    }
+
+    static func hasSafetyJustification(for node: InheritedTypeSyntax) -> Bool {
+        if node.leadingTrivia.description.contains("SAFETY") {
+            return true
+        }
+
+        var ancestor = node._syntaxNode.parent
+        while let current = ancestor {
+            if isTypeBoundary(current) {
+                return current.leadingTrivia.description.contains("SAFETY")
+            }
+            ancestor = current.parent
+        }
+        return false
+    }
+
+    private static func hasMainActorAttribute(_ syntax: Syntax) -> Bool {
+        guard let attributed = syntax.asProtocol(WithAttributesSyntax.self) else {
+            return false
+        }
+        return attributed.attributes.contains { element in
+            guard case .attribute(let attribute) = element else { return false }
+            return attribute.attributeName.trimmedDescription.split(separator: ".").last == "MainActor"
+        }
+    }
+
+    private static func hasNonisolatedModifier(_ syntax: Syntax) -> Bool {
+        guard let modified = syntax.asProtocol(WithModifiersSyntax.self) else {
+            return false
+        }
+        return modified.modifiers.contains { $0.name.tokenKind == .keyword(.nonisolated) }
+    }
+
+    private static func isTypeBoundary(_ syntax: Syntax) -> Bool {
+        syntax.is(ActorDeclSyntax.self) || isNonActorTypeBoundary(syntax)
+    }
+
+    private static func isNonActorTypeBoundary(_ syntax: Syntax) -> Bool {
+        syntax.is(ClassDeclSyntax.self) ||
+            syntax.is(StructDeclSyntax.self) ||
+            syntax.is(EnumDeclSyntax.self) ||
+            syntax.is(ExtensionDeclSyntax.self)
     }
 }

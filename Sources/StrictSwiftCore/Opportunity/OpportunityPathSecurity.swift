@@ -1,6 +1,18 @@
 import Foundation
 
 enum OpportunityPathSecurity {
+    static func requireConfinement(of url: URL, projectRoot: URL) throws {
+        let root = projectRoot.resolvingSymlinksInPath().standardizedFileURL
+        let lexical = url.standardizedFileURL
+        guard isContained(lexical, in: root) else {
+            throw OpportunityDocumentError.unsafePath(lexical.path)
+        }
+        let resolved = lexical.resolvingSymlinksInPath().standardizedFileURL
+        guard isContained(resolved, in: root) else {
+            throw OpportunityDocumentError.unsafePath(lexical.path)
+        }
+    }
+
     static func ensureDirectory(_ directory: URL, projectRoot: URL) throws {
         let root = projectRoot.resolvingSymlinksInPath().standardizedFileURL
         let target = directory.standardizedFileURL
@@ -76,5 +88,9 @@ enum OpportunityPathSecurity {
                 )
             }
         }
+    }
+
+    private static func isContained(_ url: URL, in root: URL) -> Bool {
+        url.path == root.path || url.path.hasPrefix(root.path + "/")
     }
 }

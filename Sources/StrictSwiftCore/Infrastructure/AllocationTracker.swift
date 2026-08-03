@@ -170,7 +170,6 @@ public final class AllocationTracker {
     // Thread safety lock
     private let lock = NSLock()
     private var allocations: [Allocation] = []
-    private var allocationCounter: Int = 0
 
     public init() {}
 
@@ -178,7 +177,6 @@ public final class AllocationTracker {
     public func analyze(_ sourceFiles: [SourceFile]) -> AnalysisResult {
         lock.withLock {
             allocations.removeAll()
-            allocationCounter = 0
         }
 
         for sourceFile in sourceFiles {
@@ -230,7 +228,6 @@ public final class AllocationTracker {
     public func clear() {
         lock.withLock {
             allocations.removeAll()
-            allocationCounter = 0
         }
     }
 
@@ -349,10 +346,11 @@ private class AllocationSyntaxAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
     private let onAllocation: (AllocationTracker.Allocation) -> Void
 
-    private var currentFunction: String?
-    private var inLoop: Bool = false
-    private var loopContext: String?
+    private var loopContexts: [String] = []
     private var allocationCounter: Int = 0
+
+    private var inLoop: Bool { !loopContexts.isEmpty }
+    private var loopContext: String? { loopContexts.last }
 
     init(sourceFile: SourceFile, onAllocation: @escaping (AllocationTracker.Allocation) -> Void) {
         self.sourceFile = sourceFile
@@ -360,37 +358,39 @@ private class AllocationSyntaxAnalyzer: SyntaxAnyVisitor {
         super.init(viewMode: .sourceAccurate)
     }
 
-    // MARK: - Function Context
-
-    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        currentFunction = node.name.text
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: FunctionDeclSyntax) {
-        currentFunction = nil
-    }
-
     // MARK: - Loop Context
 
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
-        inLoop = true
-        loopContext = "for-in loop"
-        defer {
-            inLoop = false
-            loopContext = nil
+        // A for-loop sequence is evaluated once before iteration. Walk it
+        // outside the loop context, then visit the repeated pattern, filter,
+        // and body while the loop is active.
+        walk(node.sequence)
+        loopContexts.append("for-in loop")
+        walk(node.pattern)
+        if let whereClause = node.whereClause {
+            walk(whereClause)
         }
-        return .visitChildren
+        walk(node.body)
+        loopContexts.removeLast()
+        return .skipChildren
     }
 
     override func visit(_ node: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
-        inLoop = true
-        loopContext = "while loop"
-        defer {
-            inLoop = false
-            loopContext = nil
-        }
+        loopContexts.append("while loop")
         return .visitChildren
+    }
+
+    override func visitPost(_ node: WhileStmtSyntax) {
+        loopContexts.removeLast()
+    }
+
+    override func visit(_ node: RepeatStmtSyntax) -> SyntaxVisitorContinueKind {
+        loopContexts.append("repeat-while loop")
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: RepeatStmtSyntax) {
+        loopContexts.removeLast()
     }
 
     // MARK: - Allocation Tracking
@@ -419,84 +419,59 @@ private class AllocationSyntaxAnalyzer: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
-        let allocationId = "closure_\(allocationCounter)"
-        allocationCounter += 1
-
-        let location = sourceFile.location(of: node)
-        let sourceLocation = Location(
-            file: sourceFile.url,
-            line: location.line,
-            column: location.column
-        )
-
-        let allocation = AllocationTracker.Allocation(
-            id: allocationId,
+        recordAllocation(
+            idPrefix: "closure",
             type: "Closure",
-            location: sourceLocation,
             allocationType: .closure,
             context: .closure,
-            isRepeated: inLoop,
-            loopContext: loopContext
+            at: node
         )
-
-        onAllocation(allocation)
-
         return .visitChildren
     }
 
     override func visit(_ node: ArrayExprSyntax) -> SyntaxVisitorContinueKind {
-        let allocationId = "array_\(allocationCounter)"
-        allocationCounter += 1
-
-        let location = sourceFile.location(of: node)
-        let sourceLocation = Location(
-            file: sourceFile.url,
-            line: location.line,
-            column: location.column
-        )
-
-        let allocation = AllocationTracker.Allocation(
-            id: allocationId,
+        recordAllocation(
+            idPrefix: "array",
             type: "Array",
-            location: sourceLocation,
             allocationType: .array,
             context: .variable,
-            isRepeated: inLoop,
-            loopContext: loopContext
+            at: node
         )
-
-        onAllocation(allocation)
-
         return .visitChildren
     }
 
     override func visit(_ node: DictionaryExprSyntax) -> SyntaxVisitorContinueKind {
-        let allocationId = "dict_\(allocationCounter)"
-        allocationCounter += 1
-
-        let location = sourceFile.location(of: node)
-        let sourceLocation = Location(
-            file: sourceFile.url,
-            line: location.line,
-            column: location.column
-        )
-
-        let allocation = AllocationTracker.Allocation(
-            id: allocationId,
+        recordAllocation(
+            idPrefix: "dict",
             type: "Dictionary",
-            location: sourceLocation,
             allocationType: .dictionary,
             context: .variable,
-            isRepeated: inLoop,
-            loopContext: loopContext
+            at: node
         )
-
-        onAllocation(allocation)
-
         return .visitChildren
     }
 
     // MARK: - Helper Methods
+
+    private func recordAllocation(
+        idPrefix: String,
+        type: String,
+        allocationType: AllocationTracker.AllocationType,
+        context: AllocationTracker.AllocationContext,
+        at node: some SyntaxProtocol
+    ) {
+        let allocation = AllocationTracker.Allocation(
+            id: "\(idPrefix)_\(allocationCounter)",
+            type: type,
+            location: sourceFile.location(of: node),
+            allocationType: allocationType,
+            context: context,
+            isRepeated: inLoop,
+            loopContext: loopContext
+        )
+        allocationCounter += 1
+        onAllocation(allocation)
+    }
 
     private func trackAllocation(from expression: ExprSyntax, context: AllocationTracker.AllocationContext, location: AbsolutePosition) {
         let expressionString = expression.trimmedDescription

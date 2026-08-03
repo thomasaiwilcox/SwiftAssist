@@ -103,7 +103,7 @@ final class DeadCodeAnalyzerTests: XCTestCase {
         func unusedFunction() {}
         """
         
-        let file = createSourceFile(url: URL(fileURLWithPath: "/main.swift"), source: source)
+        let file = createSourceFile(url: URL(fileURLWithPath: "/app.swift"), source: source)
         let result = buildGraphAndAnalyze(files: [file], configuration: .executableDefault)
         
         // @main struct should be entry point
@@ -296,6 +296,83 @@ final class DeadCodeAnalyzerTests: XCTestCase {
         let deadNames = result.deadSymbols.map { $0.name }
         XCTAssertFalse(deadNames.contains("encode"))
         XCTAssertFalse(deadNames.contains("init"))
+    }
+
+    func testDecodableDoesNotKeepUnrelatedEncodeMethodLive() {
+        let source = """
+        public struct Payload: Decodable {
+            let value: Int
+
+            public init(from decoder: Decoder) throws {
+                value = 0
+            }
+
+            func encode(to encoder: Encoder) throws {}
+        }
+        """
+
+        let file = createSourceFile(url: URL(fileURLWithPath: "/test.swift"), source: source)
+        let result = buildGraphAndAnalyze(files: [file], configuration: .libraryDefault)
+
+        XCTAssertTrue(result.deadSymbols.contains { $0.name == "encode" })
+    }
+
+    func testHashableKeepsInheritedEqualityRequirementLive() {
+        let file = URL(fileURLWithPath: "/Hashable.swift")
+        let value = Symbol(
+            moduleName: "TestModule",
+            name: "Value",
+            qualifiedName: "Value",
+            kind: .struct,
+            location: Location(file: file, line: 1, column: 1),
+            accessibility: .public
+        )
+        let equality = Symbol(
+            moduleName: "TestModule",
+            name: "==",
+            qualifiedName: "Value.==",
+            kind: .function,
+            location: Location(file: file, line: 2, column: 5),
+            accessibility: .internal,
+            parentID: value.id
+        )
+        let hash = Symbol(
+            moduleName: "TestModule",
+            name: "hash",
+            qualifiedName: "Value.hash",
+            kind: .function,
+            location: Location(file: file, line: 3, column: 5),
+            accessibility: .internal,
+            parentID: value.id
+        )
+        let graph = GlobalReferenceGraph()
+        [value, equality, hash].forEach(graph.registerSymbol)
+        graph.addProtocolConformanceByName(type: value.id, protocolName: "Hashable")
+
+        let result = DeadCodeAnalyzer(graph: graph, configuration: .libraryDefault).analyze()
+
+        XCTAssertFalse(result.deadSymbols.contains { $0.name == "==" })
+        XCTAssertFalse(result.deadSymbols.contains { $0.name == "hash" })
+    }
+
+    func testCodableKeepsExplicitCodingKeyCasesLive() {
+        let source = """
+        public struct Payload: Codable {
+            var value: Int
+
+            enum CodingKeys: String, CodingKey {
+                case value
+                case legacyValue
+            }
+        }
+        """
+
+        let file = createSourceFile(url: URL(fileURLWithPath: "/test.swift"), source: source)
+        let result = buildGraphAndAnalyze(files: [file], configuration: .libraryDefault)
+        let deadQualifiedNames = Set(result.deadSymbols.map(\.qualifiedName))
+
+        XCTAssertFalse(deadQualifiedNames.contains("Payload.CodingKeys.value"))
+        XCTAssertFalse(deadQualifiedNames.contains("Payload.CodingKeys.legacyValue"))
     }
     
     // MARK: - Ignored Symbol Tests

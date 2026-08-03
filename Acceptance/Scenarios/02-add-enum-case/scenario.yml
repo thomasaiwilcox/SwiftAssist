@@ -18,6 +18,10 @@ variants:
     overlay: Variants/exhaustive-switch
     approvals:
       enum-case-policy: scenario-SA-SCENARIO-02
+  - id: explicit-block
+    intent: Intent/explicit-block.yml
+    expected: Expected/explicit-block.plan.json
+    overlay: Variants/exhaustive-switch
   - id: missing-switch-policy
     intent: Intent/missing-switch-policy.yml
     expected: Expected/missing-switch-policy.plan.json

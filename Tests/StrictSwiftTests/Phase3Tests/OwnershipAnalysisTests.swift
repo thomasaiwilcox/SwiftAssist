@@ -116,7 +116,7 @@ final class OwnershipAnalysisTests: XCTestCase {
         // The analysis should complete successfully without errors.
     }
 
-    func testOwnershipAnalyzerClosureEscaping() async throws {
+    func testOwnershipAnalyzerRecordsClosureEscapeWithoutPromotingItToAnIssue() async throws {
         let sourceCode = """
         import Foundation
 
@@ -136,15 +136,31 @@ final class OwnershipAnalysisTests: XCTestCase {
 
         let result = await analyzer.analyze(sourceFile)
 
-        // Should detect escaping references
-        let escapingIssues = result.issues.filter { $0.type == .escapingReference }
-        XCTAssertFalse(escapingIssues.isEmpty, "Should detect escaping reference in closure")
+        let escapingReferences = await result.graph.findEscapingReferences()
+        XCTAssertEqual(escapingReferences.count, 1)
+        XCTAssertTrue(result.issues.allSatisfy { $0.type != .escapingReference })
 
-        // Verify location accuracy - should not be line 1
-        for issue in escapingIssues {
-            XCTAssertGreaterThan(issue.location.line, 1, "Location should not be line 1")
-            XCTAssertGreaterThan(issue.location.column, 0, "Column should be valid")
+        for reference in escapingReferences {
+            XCTAssertGreaterThan(reference.location.line, 1, "Location should not be line 1")
+            XCTAssertGreaterThan(reference.location.column, 0, "Column should be valid")
         }
+    }
+
+    func testNonescapingExplicitCaptureDoesNotBecomeEscapingGraphFact() async throws {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/NonescapingCapture.swift"),
+            source: """
+            func run(value: Int) {
+                let callback = { [value] in print(value) }
+                callback()
+            }
+            """
+        )
+
+        let result = await OwnershipAnalyzer().analyze(sourceFile)
+
+        let escapingReferences = await result.graph.findEscapingReferences()
+        XCTAssertTrue(escapingReferences.isEmpty)
     }
 
     func testOwnershipAnalyzerWeakReferences() async throws {
@@ -202,7 +218,7 @@ final class OwnershipAnalysisTests: XCTestCase {
         XCTAssertTrue(captures.contains { $0.to == "peer" && $0.type == .weak && $0.isWeak })
         XCTAssertTrue(captures.contains { $0.to == "self" && $0.type == .unowned && !$0.isWeak })
         XCTAssertTrue(captures.contains { $0.to == "peer" && $0.type == .capture && !$0.isWeak })
-        XCTAssertTrue(captures.allSatisfy(\.isEscaping))
+        XCTAssertTrue(captures.allSatisfy { !$0.isEscaping })
     }
 
     func testOwnershipAnalyzerLocationAccuracy() async throws {

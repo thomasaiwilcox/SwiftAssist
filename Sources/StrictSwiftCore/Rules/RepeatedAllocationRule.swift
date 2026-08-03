@@ -2,9 +2,7 @@ import Foundation
 import SwiftSyntax
 
 /// Rule that detects repeated allocations and performance anti-patterns
-/// SAFETY: @unchecked Sendable is safe because allocationTracker is created in init()
-/// and the analyze() method creates fresh analyzers per call for thread safety.
-public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
+public final class RepeatedAllocationRule: Rule, Sendable {
     public var id: String { "repeated-allocation" }
     public var name: String { "Repeated Allocation" }
     public var description: String { "Detects repeated allocations and performance anti-patterns that can impact performance" }
@@ -12,137 +10,91 @@ public final class RepeatedAllocationRule: Rule, @unchecked Sendable {
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
 
-    // Infrastructure components for thread safety
-    private let allocationTracker: AllocationTracker
-
-    public init() {
-        self.allocationTracker = AllocationTracker()
-    }
+    public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        var violations: [Violation] = []
-
-        // Get configuration
         let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
         guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
 
-        // Get configuration parameters
         let maxLoopAllocations = ruleConfig.parameter("maxLoopAllocations", defaultValue: 3)
-        let checkStringConcatenation = ruleConfig.parameter("checkStringConcatenation", defaultValue: true)
         let checkArrayGrowth = ruleConfig.parameter("checkArrayGrowth", defaultValue: true)
         let checkClosureAllocation = ruleConfig.parameter("checkClosureAllocation", defaultValue: true)
-        // Perform allocation analysis
-        let analysisResult = allocationTracker.analyze(sourceFile)
-
-        // Convert analysis recommendations to violations
-        violations.append(contentsOf: convertRecommendationsToViolations(
-            analysisResult.recommendations,
-            ruleConfig: ruleConfig,
-            sourceFile: sourceFile
-        ))
-
-        // Add additional pattern-based analysis
-        violations.append(contentsOf: analyzeAllocationPatterns(
+        // `checkStringConcatenation` remains an accepted schema-v2 parameter for
+        // compatibility. StringConcatenationLoopRule owns that analysis so the
+        // same syntax does not produce overlapping findings from two rules.
+        // The bounded pattern analyzer owns diagnostics for this rule.
+        // AllocationTracker remains a public metrics API; its per-allocation
+        // recommendations do not honor this rule's thresholds and would
+        // duplicate the stronger loop-level findings below.
+        let analyzer = AllocationPatternAnalyzer(
             sourceFile: sourceFile,
             ruleConfig: ruleConfig,
             maxLoopAllocations: maxLoopAllocations,
-            checkStringConcatenation: checkStringConcatenation,
             checkArrayGrowth: checkArrayGrowth,
             checkClosureAllocation: checkClosureAllocation,
             annotationTracker: context.annotationTracker()
-        ))
-
-        return violations
+        )
+        analyzer.walk(sourceFile.tree)
+        return analyzer.violations
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
         return sourceFile.url.pathExtension == "swift"
     }
 
-    // MARK: - Helper Methods
-
-    private func convertRecommendationsToViolations(
-        _ recommendations: [AllocationTracker.PerformanceRecommendation],
-        ruleConfig: RuleSpecificConfiguration,
-        sourceFile: SourceFile
-    ) -> [Violation] {
-        return recommendations.map { recommendation in
-            ViolationBuilder(
-                ruleId: id,
-                category: .performance,
-                location: Location(
-                    file: sourceFile.url,
-                    line: recommendation.location.line,
-                    column: recommendation.location.column
-                )
-            )
-            .message(recommendation.message)
-            .suggestFix(recommendation.suggestion)
-            .severity(overrideSeverity(recommendation.impact, with: ruleConfig.severity))
-            .build()
-        }
-    }
-
-    private func analyzeAllocationPatterns(
-        sourceFile: SourceFile,
-        ruleConfig: RuleSpecificConfiguration,
-        maxLoopAllocations: Int,
-        checkStringConcatenation: Bool,
-        checkArrayGrowth: Bool,
-        checkClosureAllocation: Bool,
-        annotationTracker: AnnotationScopeTracker
-    ) -> [Violation] {
-        var violations: [Violation] = []
-
-        let patternAnalyzer = AllocationPatternAnalyzer(
-            sourceFile: sourceFile,
-            ruleConfig: ruleConfig,
-            maxLoopAllocations: maxLoopAllocations,
-            checkStringConcatenation: checkStringConcatenation,
-            checkArrayGrowth: checkArrayGrowth,
-            checkClosureAllocation: checkClosureAllocation,
-            annotationTracker: annotationTracker
-        )
-        patternAnalyzer.walk(sourceFile.tree)
-
-        violations.append(contentsOf: patternAnalyzer.violations)
-
-        return violations
-    }
-
-    private func overrideSeverity(_ impact: AllocationTracker.PerformanceImpact, with configured: DiagnosticSeverity) -> DiagnosticSeverity {
-        switch (impact, configured) {
-        case (.critical, _), (_, .error):
-            return .error
-        case (.high, _), (_, .warning):
-            return .warning
-        default:
-            return .info
-        }
-    }
 }
 
 /// Syntax analyzer for allocation pattern violations
 private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
+    private static let allocationNames: Set<String> = [
+        "String", "Data", "Array", "Dictionary", "Set",
+        "NSMutableArray", "NSMutableDictionary", "NSMutableData", "NSMutableString",
+        "DateFormatter", "NumberFormatter", "ByteCountFormatter", "MeasurementFormatter",
+        "PersonNameComponentsFormatter", "DateComponentsFormatter", "DateIntervalFormatter",
+        "ISO8601DateFormatter", "RelativeDateTimeFormatter", "JSONEncoder", "JSONDecoder",
+        "PropertyListEncoder", "PropertyListDecoder", "NSRegularExpression", "NSCache",
+        "NSURLSession"
+    ]
+
+    private static let reusableAllocationNames: Set<String> = [
+        "DateFormatter", "NumberFormatter", "ByteCountFormatter", "MeasurementFormatter",
+        "PersonNameComponentsFormatter", "DateComponentsFormatter", "DateIntervalFormatter",
+        "ISO8601DateFormatter", "RelativeDateTimeFormatter", "JSONEncoder", "JSONDecoder",
+        "PropertyListEncoder", "PropertyListDecoder", "NSRegularExpression", "NSURLSession"
+    ]
+
+    private static let recognizedModuleQualifiers: Set<String> = ["Foundation", "Swift"]
+    private static let shadowingSymbolKinds: Set<SymbolKind> = [
+        .class, .struct, .enum, .actor, .function, .variable, .typeAlias
+    ]
+
+    private struct LoopContext {
+        let location: Location
+        let threshold: Int
+        let isPerformanceCritical: Bool
+        var allocationCount = 0
+        var reusableAllocations: Set<String> = []
+        var largestArrayLiteral = 0
+    }
+
     private let sourceFile: SourceFile
     private let ruleConfig: RuleSpecificConfiguration
     private let maxLoopAllocations: Int
-    private let checkStringConcatenation: Bool
     private let checkArrayGrowth: Bool
     private let checkClosureAllocation: Bool
     private let annotationTracker: AnnotationScopeTracker
+    private let shadowedAllocationNames: Set<String>
 
     var violations: [Violation] = []
-    private var inLoop: Bool = false
-    private var loopAllocations: Int = 0
-    private var currentFunction: String?
+    private var loopContexts: [LoopContext] = []
+
+    private var inLoop: Bool { !loopContexts.isEmpty }
 
     init(
         sourceFile: SourceFile,
         ruleConfig: RuleSpecificConfiguration,
         maxLoopAllocations: Int,
-        checkStringConcatenation: Bool,
         checkArrayGrowth: Bool,
         checkClosureAllocation: Bool,
         annotationTracker: AnnotationScopeTracker
@@ -150,114 +102,60 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         self.sourceFile = sourceFile
         self.ruleConfig = ruleConfig
         self.maxLoopAllocations = maxLoopAllocations
-        self.checkStringConcatenation = checkStringConcatenation
         self.checkArrayGrowth = checkArrayGrowth
         self.checkClosureAllocation = checkClosureAllocation
         self.annotationTracker = annotationTracker
+        self.shadowedAllocationNames = Set(sourceFile.symbols.compactMap { symbol in
+            guard Self.shadowingSymbolKinds.contains(symbol.kind),
+                  Self.allocationNames.contains(symbol.name) else {
+                return nil
+            }
+            return symbol.name
+        })
         super.init(viewMode: .sourceAccurate)
-    }
-
-    // MARK: - Function Context
-
-    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        currentFunction = node.name.text
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: FunctionDeclSyntax) {
-        currentFunction = nil
     }
 
     // MARK: - Loop Tracking
 
-    // In SwiftSyntax 600.0.0, ForInStmtSyntax was renamed to ForStmtSyntax
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
-        enterLoop()
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: ForStmtSyntax) {
+        // The sequence is evaluated once before iteration, so allocations there
+        // do not belong to the repeated body work.
+        walk(node.sequence)
+        enterLoop(at: node.positionAfterSkippingLeadingTrivia)
+        walk(node.pattern)
+        if let whereClause = node.whereClause {
+            walk(whereClause)
+        }
+        walk(node.body)
         exitLoop()
+        return .skipChildren
     }
 
     override func visit(_ node: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
-        enterLoop()
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: WhileStmtSyntax) {
+        enterLoop(at: node.positionAfterSkippingLeadingTrivia)
+        walk(node.conditions)
+        walk(node.body)
         exitLoop()
+        return .skipChildren
     }
 
     override func visit(_ node: RepeatStmtSyntax) -> SyntaxVisitorContinueKind {
-        enterLoop()
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: RepeatStmtSyntax) {
+        enterLoop(at: node.positionAfterSkippingLeadingTrivia)
+        walk(node.body)
+        walk(node.condition)
         exitLoop()
+        return .skipChildren
     }
 
     // MARK: - Allocation Pattern Analysis
 
-    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        guard let bindings = node.bindings.first else { return .skipChildren }
-
-        if let initializer = bindings.initializer {
-            // Check if this is an allocation pattern (e.g., let x = DateFormatter())
-            if let funcCall = initializer.value.as(FunctionCallExprSyntax.self) {
-                let calledFunction = funcCall.calledExpression.trimmedDescription
-                
-                if isAllocationPattern(calledFunction) {
-                    trackAllocation(location: node.position)
-                    analyzeAllocation(initializer.value, location: node.position)
-                    
-                    // Report expensive allocations inside loops
-                    if inLoop && isExpensiveLoopAllocation(calledFunction) {
-                        let locationInfo = sourceFile.location(of: node)
-                        let violation = ViolationBuilder(
-                            ruleId: "repeated-allocation",
-                            category: .performance,
-                            location: locationInfo
-                        )
-                        .message("Expensive allocation '\(calledFunction)' inside loop")
-                        .suggestFix("Move allocation outside loop and reuse the instance")
-                        .severity(.warning)
-                        .build()
-
-                        violations.append(violation)
-                    }
-                }
-            } else {
-                analyzeAllocation(initializer.value, location: node.position)
-            }
-        }
-
-        return .skipChildren
-    }
-
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let calledFunction = node.calledExpression.trimmedDescription
 
-        // Check for allocation patterns
-        if isAllocationPattern(calledFunction) {
+        if let allocationName = recognizedAllocationName(from: calledFunction) {
             trackAllocation(location: node.position)
-            analyzeAllocation(node.calledExpression, location: node.position)
-            
-            // Report expensive allocations inside loops even if below threshold
-            if inLoop && isExpensiveLoopAllocation(calledFunction) {
-                let locationInfo = sourceFile.location(of: node)
-                let violation = ViolationBuilder(
-                    ruleId: "repeated-allocation",
-                    category: .performance,
-                    location: locationInfo
-                )
-                .message("Expensive allocation '\(calledFunction)' inside loop")
-                .suggestFix("Move allocation outside loop and reuse the instance")
-                .severity(.warning)
-                .build()
-
-                violations.append(violation)
+            if inLoop && Self.reusableAllocationNames.contains(allocationName) {
+                loopContexts[loopContexts.count - 1].reusableAllocations.insert(allocationName)
             }
         }
 
@@ -273,22 +171,6 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
                 // Check if capture list has items that could cause heap allocation
                 if !captureList.items.isEmpty {
                     trackAllocation(location: node.position)
-                    
-                    // Only flag closures with explicit captures in loops as potentially problematic
-                    if inLoop {
-                        let locationInfo = sourceFile.location(of: node)
-                        let violation = ViolationBuilder(
-                            ruleId: "repeated-allocation",
-                            category: .performance,
-                            location: locationInfo
-                        )
-                        .message("Closure with capture list inside loop may cause performance issues")
-                        .suggestFix("Move closure outside loop or use capture lists effectively")
-                        .severity(.info)
-                        .build()
-
-                        violations.append(violation)
-                    }
                 }
             }
         }
@@ -298,7 +180,15 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
 
     override func visit(_ node: ArrayExprSyntax) -> SyntaxVisitorContinueKind {
         trackAllocation(location: node.position)
-        analyzeArrayLiteral(node, location: node.position)
+        if inLoop && checkArrayGrowth {
+            let maximum = ruleConfig.parameter("maxArrayLiteralSize", defaultValue: 10)
+            if node.elements.count > maximum {
+                loopContexts[loopContexts.count - 1].largestArrayLiteral = max(
+                    loopContexts[loopContexts.count - 1].largestArrayLiteral,
+                    node.elements.count
+                )
+            }
+        }
         return .skipChildren
     }
 
@@ -307,213 +197,124 @@ private class AllocationPatternAnalyzer: SyntaxAnyVisitor {
         return .skipChildren
     }
 
-    // MARK: - String Concatenation Analysis
-
-    override func visit(_ node: InfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
-        if checkStringConcatenation {
-            analyzeStringConcatenation(node)
-        }
-        return .visitChildren
-    }
-
     // MARK: - Helper Methods
 
-    private func enterLoop() {
-        inLoop = true
-        loopAllocations = 0
+    private func enterLoop(at position: AbsolutePosition) {
+        let location = sourceFile.location(for: position)
+        let isPerformanceCritical =
+            annotationTracker.isInScope(
+                annotation: .performanceCritical,
+                file: sourceFile.url,
+                line: location.line
+            ) || annotationTracker.isInScope(
+                annotation: .hotPath,
+                file: sourceFile.url,
+                line: location.line
+            )
+        loopContexts.append(
+            LoopContext(
+                location: location,
+                threshold: isPerformanceCritical ? max(1, maxLoopAllocations / 2) : maxLoopAllocations,
+                isPerformanceCritical: isPerformanceCritical
+            )
+        )
     }
 
     private func exitLoop() {
-        inLoop = false
-        loopAllocations = 0
+        guard let loop = loopContexts.popLast() else { return }
+        let reusable = loop.reusableAllocations.sorted()
+        guard let message = findingMessage(for: loop, reusable: reusable) else { return }
+
+        var builder = ViolationBuilder(
+            ruleId: "repeated-allocation",
+            category: .performance,
+            location: loop.location
+        )
+        .message(message)
+        .suggestFix(suggestion(hasReusableAllocations: !reusable.isEmpty))
+        .addSupportingContext(key: "allocationCount", value: String(loop.allocationCount))
+        .addSupportingContext(key: "maximum", value: String(loop.threshold))
+        if !reusable.isEmpty {
+            builder = builder.addSupportingContext(
+                key: "reusableAllocations",
+                value: reusable.joined(separator: ",")
+            )
+        }
+        if loop.largestArrayLiteral > 0 {
+            builder = builder.addSupportingContext(
+                key: "largestArrayLiteral",
+                value: String(loop.largestArrayLiteral)
+            )
+        }
+
+        violations.append(builder.severity(.warning).build())
+    }
+
+    private func findingMessage(for loop: LoopContext, reusable: [String]) -> String? {
+        // A raw constructor count does not prove that any value is invariant or
+        // reusable. Treat it as a lead only when the author explicitly marks
+        // the loop's scope as performance-critical.
+        let exceedsThreshold = loop.isPerformanceCritical && loop.allocationCount > loop.threshold
+        if exceedsThreshold {
+            var details: [String] = []
+            if !reusable.isEmpty {
+                details.append("reusable helpers: \(reusable.joined(separator: ", "))")
+            }
+            if loop.largestArrayLiteral > 0 {
+                details.append("largest array literal: \(loop.largestArrayLiteral) elements")
+            }
+            let contextNote = " (stricter threshold in @PerformanceCritical/@HotPath code)"
+            let detail = details.isEmpty ? "" : "; " + details.joined(separator: "; ")
+            return "Loop contains \(loop.allocationCount) allocation signals, " +
+                "exceeding maximum \(loop.threshold)\(contextNote)\(detail)"
+        }
+        if !reusable.isEmpty {
+            return "Loop constructs reusable helper allocations per iteration: " +
+                reusable.joined(separator: ", ")
+        }
+        if loop.largestArrayLiteral > 0 {
+            return "Loop creates a \(loop.largestArrayLiteral)-element array literal per iteration"
+        }
+        return nil
+    }
+
+    private func suggestion(hasReusableAllocations: Bool) -> String {
+        if hasReusableAllocations {
+            return "Construct reusable helpers before the loop and reuse them"
+        }
+        return "Move invariant allocations outside the loop or reuse allocated storage"
     }
 
     private func trackAllocation(location: AbsolutePosition) {
-        if inLoop {
-            let locationInfo = sourceFile.location(for: location)
-            
-            // Skip violations in @TestOnly code
-            if annotationTracker.isInScope(annotation: .testOnly, file: sourceFile.url, line: locationInfo.line) {
-                return
-            }
-            
-            loopAllocations += 1
-            
-            // Lower threshold in @PerformanceCritical or @HotPath code
-            let inPerformanceCriticalCode = annotationTracker.isInScope(annotation: .performanceCritical, file: sourceFile.url, line: locationInfo.line) ||
-                                           annotationTracker.isInScope(annotation: .hotPath, file: sourceFile.url, line: locationInfo.line)
-            let effectiveThreshold = inPerformanceCriticalCode ? max(1, maxLoopAllocations / 2) : maxLoopAllocations
+        guard !loopContexts.isEmpty else { return }
+        let locationInfo = sourceFile.location(for: location)
 
-            if loopAllocations > effectiveThreshold {
-                let contextNote = inPerformanceCriticalCode ? " (stricter threshold in @PerformanceCritical/@HotPath code)" : ""
-                let violation = ViolationBuilder(
-                    ruleId: "repeated-allocation",
-                    category: .performance,
-                    location: locationInfo
-                )
-                .message("Too many allocations in loop (\(loopAllocations), threshold: \(effectiveThreshold))\(contextNote)")
-                .suggestFix("Move allocations outside loop or use pooling/reuse patterns")
-                .severity(.warning)
-                .build()
-
-                violations.append(violation)
-            }
-        }
-    }
-
-    private func analyzeAllocation(_ expression: ExprSyntax, location: AbsolutePosition) {
-        // Only report expensive allocations when they're inside loops
-        // Non-loop allocations are generally fine for one-time operations
-        guard inLoop else { return }
-        
-        let expressionString = expression.trimmedDescription
-
-        // Check for expensive allocations (only flagged in loops)
-        if isExpensiveAllocation(expressionString) {
-            let locationInfo = sourceFile.location(for: location)
-            let violation = ViolationBuilder(
-                ruleId: "repeated-allocation",
-                category: .performance,
-                location: locationInfo
-            )
-            .message("Expensive allocation '\(expressionString)' inside loop")
-            .suggestFix("Consider caching, pooling, or lazy initialization")
-            .severity(.warning)
-            .build()
-
-            violations.append(violation)
-        }
-    }
-
-    private func analyzeArrayLiteral(_ arrayExpr: ArrayExprSyntax, location: AbsolutePosition) {
-        // Check for large array literals
-        let elementCount = arrayExpr.elements.count
-        let maxArrayLiteralSize = ruleConfig.parameter("maxArrayLiteralSize", defaultValue: 10)
-
-        if elementCount > maxArrayLiteralSize {
-            let locationInfo = sourceFile.location(for: location)
-            let violation = ViolationBuilder(
-                ruleId: "repeated-allocation",
-                category: .performance,
-                location: locationInfo
-            )
-            .message("Large array literal with \(elementCount) elements (threshold: \(maxArrayLiteralSize))")
-            .suggestFix("Consider using data files, lazy loading, or smaller initial arrays")
-            .severity(.info)
-            .build()
-
-            violations.append(violation)
-        }
-    }
-
-    private func analyzeStringConcatenation(_ binaryExpr: InfixOperatorExprSyntax) {
-        // Check the operator - look for + or += which are string concatenation operators
-        let operatorText = binaryExpr.operator.trimmedDescription
-        
-        // Only check + and += operators for string concatenation
-        guard operatorText == "+" || operatorText == "+=" else { return }
-        
-        // In SwiftSyntax 600.0.0, BinaryOperationExprSyntax structure has changed
-        let children = binaryExpr.children(viewMode: .sourceAccurate)
-        let childArray = Array(children)
-
-        var leftString = ""
-        var rightString = ""
-
-        if childArray.count >= 3 {
-            // First child should be the left side (LHS)
-            if let leftExpr = childArray[0].as(ExprSyntax.self) {
-                leftString = leftExpr.trimmedDescription
-            }
-
-            // Third child should be the right side (RHS)
-            if let rightExpr = childArray[2].as(ExprSyntax.self) {
-                rightString = rightExpr.trimmedDescription
-            }
+        // Skip aggregate accounting in @TestOnly code.
+        guard !annotationTracker.isInScope(
+            annotation: .testOnly,
+            file: sourceFile.url,
+            line: locationInfo.line
+        ) else {
+            return
         }
 
-        // Check for string concatenation in loops
-        // Detect patterns like: result += item, str = str + other, "a" + "b"
-        if isStringConcatenation(leftString, rightString, operator: operatorText) && inLoop {
-            let locationInfo = sourceFile.location(for: binaryExpr.position)
-            let violation = ViolationBuilder(
-                ruleId: "repeated-allocation",
-                category: .performance,
-                location: locationInfo
-            )
-            .message("String concatenation in loop causes repeated allocations")
-            .suggestFix("Use StringBuilder or pre-allocate string capacity")
-            .severity(.warning)
-            .build()
+        loopContexts[loopContexts.count - 1].allocationCount += 1
+    }
 
-            violations.append(violation)
+    private func recognizedAllocationName(from calledExpression: String) -> String? {
+        let components = calledExpression.split(separator: ".", omittingEmptySubsequences: false)
+        guard let leaf = components.last.map(String.init), Self.allocationNames.contains(leaf) else {
+            return nil
         }
-    }
-
-    private func isAllocationPattern(_ functionName: String) -> Bool {
-        // Common allocation patterns - note: functionName is just the called expression without ()
-        let allocationPatterns = [
-            "String", "Data", "Array", "Dictionary",
-            "Set", "NSMutableArray", "NSMutableDictionary",
-            "NSMutableData", "NSMutableString",
-            // Common expensive Foundation types
-            "DateFormatter", "NumberFormatter", "ByteCountFormatter",
-            "MeasurementFormatter", "PersonNameComponentsFormatter",
-            "DateComponentsFormatter", "DateIntervalFormatter",
-            "ISO8601DateFormatter", "RelativeDateTimeFormatter",
-            "JSONEncoder", "JSONDecoder", "PropertyListEncoder", "PropertyListDecoder",
-            "NSRegularExpression", "NSCache", "NSURLSession"
-        ]
-
-        // Check if functionName matches any allocation pattern
-        // We compare the end of the string to handle qualified names like Foundation.DateFormatter
-        return allocationPatterns.contains { pattern in 
-            functionName == pattern || functionName.hasSuffix(".\(pattern)")
+        if components.count == 1 {
+            return shadowedAllocationNames.contains(leaf) ? nil : leaf
         }
-    }
-
-    private func isExpensiveAllocation(_ expression: String) -> Bool {
-        // Check for expensive allocation patterns
-        let expensivePatterns = [
-            "Data(", "UIImage(", "UIViewController(",
-            "NSManagedObject", "CoreData", "Foundation.Data"
-        ]
-
-        return expensivePatterns.contains { expression.contains($0) }
-    }
-    
-    /// Check if an allocation is expensive when done inside a loop
-    private func isExpensiveLoopAllocation(_ functionName: String) -> Bool {
-        // These allocations are expensive when done repeatedly in loops
-        let expensiveLoopPatterns = [
-            // Formatters are expensive to create
-            "DateFormatter", "NumberFormatter", "ByteCountFormatter",
-            "MeasurementFormatter", "PersonNameComponentsFormatter",
-            "DateComponentsFormatter", "DateIntervalFormatter",
-            "ISO8601DateFormatter", "RelativeDateTimeFormatter",
-            // Coders are expensive
-            "JSONEncoder", "JSONDecoder", "PropertyListEncoder", "PropertyListDecoder",
-            // Regex compilation is expensive  
-            "NSRegularExpression",
-            // Network/Core Data
-            "NSURLSession", "NSManagedObject"
-        ]
-        
-        return expensiveLoopPatterns.contains { pattern in 
-            functionName == pattern || functionName.hasSuffix(".\(pattern)")
+        guard components.count == 2,
+              let qualifier = components.first.map(String.init),
+              Self.recognizedModuleQualifiers.contains(qualifier) else {
+            return nil
         }
+        return leaf
     }
 
-    private func isStringConcatenation(_ left: String, _ right: String, operator op: String) -> Bool {
-        // For += operator, it's likely a string accumulation pattern (result += item)
-        // This is a common inefficient pattern in loops
-        if op == "+=" {
-            return true  // Assume any += in a loop could be string concatenation
-        }
-        
-        // For + operator, check if operands look like strings
-        return (left.hasPrefix("\"") || right.hasPrefix("\"")) ||
-               (left.contains("String(") || right.contains("String(")) ||
-               (left.hasPrefix("\"") && right.hasPrefix("\""))
-    }
 }

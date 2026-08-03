@@ -199,16 +199,10 @@ public actor PatternStatistics {
     
     /// Load statistics from disk
     public func load() throws {
-        guard FileManager.default.fileExists(atPath: storageURL.path) else {
+        guard let storage = try LearningStorageFile.load(StatisticsStorage.self, from: storageURL) else {
             return
         }
-        
-        let data = try Data(contentsOf: storageURL)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        
-        let storage = try decoder.decode(StatisticsStorage.self, from: data)
-        
+
         self.ruleStats = Dictionary(uniqueKeysWithValues: storage.ruleStatistics.map { ($0.ruleId, $0) })
         self.patternStats = Dictionary(uniqueKeysWithValues: storage.patternStatistics.map { ($0.patternHash, $0) })
         isDirty = false
@@ -225,12 +219,7 @@ public actor PatternStatistics {
             patternStatistics: Array(patternStats.values)
         )
         
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        
-        let data = try encoder.encode(storage)
-        try data.write(to: storageURL, options: .atomic)
+        try LearningStorageFile.save(storage, to: storageURL)
         isDirty = false
     }
     

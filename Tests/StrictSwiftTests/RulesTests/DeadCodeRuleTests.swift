@@ -160,9 +160,9 @@ final class DeadCodeRuleTests: XCTestCase {
         XCTAssertFalse(violations.contains { $0.message.contains("'PrivateBuilder'") })
     }
     
-    // MARK: - Structured Fix Tests
+    // MARK: - Fix Guidance Tests
     
-    func testStructuredFixProvided() async throws {
+    func testDoesNotAdvertiseIncompleteStructuredRemoval() async throws {
         let sourceCode = """
         class MyClass {
             private func unusedMethod() {
@@ -186,10 +186,9 @@ final class DeadCodeRuleTests: XCTestCase {
         
         XCTAssertFalse(violations.isEmpty, "Should detect unused method")
         
-        // Check that a structured fix is provided
         let violation = violations.first { $0.message.contains("unusedMethod") }
-        XCTAssertFalse(violation?.structuredFixes.isEmpty ?? true, "Should provide structured fix for removal")
-        XCTAssertEqual(violation?.structuredFixes.first?.kind, .removeCode, "Fix should be removal")
+        XCTAssertTrue(violation?.structuredFixes.isEmpty == true)
+        XCTAssertFalse(violation?.suggestedFixes.isEmpty ?? true)
     }
     
     // MARK: - Rule Metadata Tests

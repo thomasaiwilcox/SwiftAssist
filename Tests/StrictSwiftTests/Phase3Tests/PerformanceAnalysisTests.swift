@@ -7,18 +7,19 @@ final class PerformanceAnalysisTests: XCTestCase {
 
     // MARK: - RepeatedAllocationRule Tests
 
-    func testRepeatedAllocationInLoops() async throws {
+    func testRepeatedAllocationThresholdAbstainsOutsideHotPath() async throws {
         let sourceCode = """
         import Foundation
 
         class PerformanceTest {
             func problematicLoop() {
                 for i in 0..<100 {
-                    let data = Data()  // Repeated allocation in loop
-                    let array = [String]()  // Another allocation
-                    let dictionary = [String: Any]()  // Yet another allocation
+                    let first = Data()
+                    let second = Data()
+                    let third = Data()
+                    let fourth = Data()  // Exceeds the configured maximum of three
 
-                    print("Iteration \\(i)")
+                    print("Iteration \\(i)", first, second, third, fourth)
                 }
             }
 
@@ -45,19 +46,11 @@ final class PerformanceAnalysisTests: XCTestCase {
 
         let violations = await rule.analyze(sourceFile, in: context)
 
-        // Should detect repeated allocations in loop
-        XCTAssertFalse(violations.isEmpty, "Should detect repeated allocation violations")
-
         let allocationViolations = violations.filter { $0.ruleId == "repeated-allocation" }
-        XCTAssertFalse(allocationViolations.isEmpty, "Should have repeated allocation violations")
-
-        // Verify location accuracy
-        for violation in allocationViolations {
-            XCTAssertGreaterThan(violation.location.line, 1, "Violation location should not be line 1")
-        }
+        XCTAssertTrue(allocationViolations.isEmpty)
     }
 
-    func testRepeatedAllocationStringConcatenation() async throws {
+    func testRepeatedAllocationDoesNotClaimUnknownTypedConcatenation() async throws {
         let sourceCode = """
         import Foundation
 
@@ -90,7 +83,6 @@ final class PerformanceAnalysisTests: XCTestCase {
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
         let rule = RepeatedAllocationRule()
 
-        // Use default configuration - string concatenation checking is enabled by default
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
@@ -99,15 +91,10 @@ final class PerformanceAnalysisTests: XCTestCase {
 
         let violations = await rule.analyze(sourceFile, in: context)
 
-        // Should detect repeated allocation violations in loop (string concatenation or general allocations)
-        let allocationViolations = violations.filter {
-            $0.ruleId == "repeated-allocation"
-        }
-        // Test passes if we detect ANY allocation-related violations in this code with loops
-        XCTAssertFalse(allocationViolations.isEmpty, "Should detect repeated allocation violations")
+        XCTAssertTrue(violations.isEmpty)
     }
 
-    func testRepeatedAllocationClosureCreation() async throws {
+    func testRepeatedAllocationDoesNotClaimImplicitClosureHeapAllocation() async throws {
         let sourceCode = """
         import Foundation
 
@@ -141,7 +128,6 @@ final class PerformanceAnalysisTests: XCTestCase {
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
         let rule = RepeatedAllocationRule()
 
-        // Use default configuration - closure allocation checking is enabled by default
         let context = AnalysisContext(
             sourceFiles: [sourceFile],
             workspace: URL(fileURLWithPath: "/tmp"),
@@ -150,12 +136,7 @@ final class PerformanceAnalysisTests: XCTestCase {
 
         let violations = await rule.analyze(sourceFile, in: context)
 
-        // Should detect closure allocations or general allocations in loop
-        let allocationViolations = violations.filter {
-            $0.ruleId == "repeated-allocation"
-        }
-        // Test passes if we detect ANY allocation-related violations
-        XCTAssertFalse(allocationViolations.isEmpty, "Should detect allocation violations in loop")
+        XCTAssertTrue(violations.isEmpty)
     }
 
     // MARK: - Consolidated LargeValueTypeRule Tests
@@ -372,7 +353,9 @@ final class PerformanceAnalysisTests: XCTestCase {
                 for j in 0..<10 {
                     let data = Data()
                     let array = [String]()
+                    let decoder = JSONDecoder()
                     let result = "test\(i)" + "iteration\\(j)"
+                    print(data, array, decoder, result)
                 }
             }
             """
@@ -392,12 +375,13 @@ final class PerformanceAnalysisTests: XCTestCase {
         )
 
         // Measure performance
-        let startTime = Date()
+        let clock = ContinuousClock()
+        let startTime = clock.now
         let violations = await allocationRule.analyze(sourceFile, in: context)
-        let timeElapsed = Date().timeIntervalSince(startTime)
+        let timeElapsed = startTime.duration(to: clock.now)
 
         // Should complete in reasonable time
-        XCTAssertLessThan(timeElapsed, 1.5, "Performance analysis should complete quickly")
+        XCTAssertLessThan(timeElapsed, .milliseconds(1_500), "Performance analysis should complete quickly")
         XCTAssertNotNil(violations, "Should complete performance analysis")
 
         // Should detect multiple performance issues

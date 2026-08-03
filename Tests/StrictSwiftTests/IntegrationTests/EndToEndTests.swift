@@ -257,11 +257,10 @@ final class EndToEndTests: XCTestCase {
             return violations // Don't filter if baseline is expired
         }
 
-        let baselineFingerprints = Set(baseline.violations)
+        let baselineIndex = ViolationBaselineIndex(baseline)
 
         return violations.filter { violation in
-            let fingerprint = ViolationFingerprint(violation: violation, projectRoot: projectRoot)
-            return !baselineFingerprints.contains(fingerprint)
+            !baselineIndex.contains(violation, projectRoot: projectRoot)
         }
     }
 }

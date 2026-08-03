@@ -2,6 +2,61 @@ import Foundation
 import XCTest
 
 final class CLIInspectionContractTests: XCTestCase {
+    func testStructuredCheckKeepsOperationalDiagnosticsOffStandardOutput() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-cli-streams-\(UUID().uuidString)")
+        let sources = root.appendingPathComponent("Sources/App")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let source = sources.appendingPathComponent("App.swift")
+        try "public struct App {}\n".write(to: source, atomically: true, encoding: .utf8)
+        let configuration = root.appendingPathComponent(".swiftassist.yml")
+        try """
+        schema: 2
+        profile: standard
+        semanticMode: off
+        """.write(to: configuration, atomically: true, encoding: .utf8)
+
+        let process = Process()
+        process.executableURL = try swiftAssistExecutable()
+        process.arguments = [
+            "check", source.path,
+            "--scope", "production",
+            "--source-role", "production",
+            "--target-name", "App",
+            "--config", configuration.path,
+            "--semantic", "off",
+            "--format", "json",
+            "--fail-on-error", "false",
+            "--verbose",
+            "--clear-cache",
+            "--cache-stats",
+            "--no-violation-cache",
+        ]
+        process.currentDirectoryURL = root
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        try process.run()
+        process.waitUntilExit()
+
+        let output = stdout.fileHandleForReading.readDataToEndOfFile()
+        let diagnostics = String(
+            decoding: stderr.fileHandleForReading.readDataToEndOfFile(),
+            as: UTF8.self
+        )
+        XCTAssertEqual(process.terminationStatus, 0, diagnostics)
+        let report = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: output) as? [String: Any]
+        )
+        XCTAssertEqual(report["format"] as? String, "strictswift-json")
+        XCTAssertTrue(diagnostics.contains("Cache cleared"), diagnostics)
+        XCTAssertTrue(diagnostics.contains("Cache Statistics"), diagnostics)
+        XCTAssertTrue(diagnostics.contains("Semantic mode resolution"), diagnostics)
+    }
+
     func testImpactAndContextCommandsDispatchToTheirNamedReportTypes() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiftassist-cli-inspect-\(UUID().uuidString)")

@@ -112,51 +112,77 @@ public struct TransformationIntentSchemaDescriptor: Codable, Hashable, Sendable 
                 }
                 continue
             }
-            try validate(value, field: field, path: field.name)
+            try validateValue(value, field: field, path: field.name)
         }
     }
 
-    private func validate(
+    private func validateValue(
         _ value: IntentValue,
         field: TransformationIntentField,
         path: String
     ) throws {
         switch field.kind {
         case .string:
-            guard let string = value.string else { throw wrongType(path, expected: field.kind) }
-            if !field.allowedStringValues.isEmpty,
-               !field.allowedStringValues.contains(string) {
-                throw TransformationError.invalidIntent(
-                    "\(path) must be one of: \(field.allowedStringValues.joined(separator: ", "))"
-                )
-            }
+            try validateString(value, field: field, path: path)
         case .integer:
             guard case .integer = value else { throw wrongType(path, expected: field.kind) }
         case .double:
             guard case .double = value else { throw wrongType(path, expected: field.kind) }
         case .number:
-            guard case .integer = value else {
-                guard case .double = value else { throw wrongType(path, expected: field.kind) }
-                return
-            }
+            try validateNumber(value, path: path)
         case .boolean:
             guard case .boolean = value else { throw wrongType(path, expected: field.kind) }
         case .stringArray:
-            guard let values = value.array,
-                  values.allSatisfy({ $0.string != nil }) else {
-                throw wrongType(path, expected: field.kind)
-            }
+            try validateStringArray(value, path: path)
         case .object:
             guard let object = value.object else { throw wrongType(path, expected: field.kind) }
             try validateObject(object, fields: field.fields, path: path)
         case .objectArray:
-            guard let values = value.array else { throw wrongType(path, expected: field.kind) }
-            for (index, element) in values.enumerated() {
-                guard let object = element.object else {
-                    throw wrongType("\(path)[\(index)]", expected: .object)
-                }
-                try validateObject(object, fields: field.fields, path: "\(path)[\(index)]")
+            try validateObjectArray(value, fields: field.fields, path: path)
+        }
+    }
+
+    private func validateString(
+        _ value: IntentValue,
+        field: TransformationIntentField,
+        path: String
+    ) throws {
+        guard let string = value.string else { throw wrongType(path, expected: field.kind) }
+        if !field.allowedStringValues.isEmpty,
+           !field.allowedStringValues.contains(string) {
+            throw TransformationError.invalidIntent(
+                "\(path) must be one of: \(field.allowedStringValues.joined(separator: ", "))"
+            )
+        }
+    }
+
+    private func validateNumber(_ value: IntentValue, path: String) throws {
+        switch value {
+        case .integer, .double:
+            return
+        default:
+            throw wrongType(path, expected: .number)
+        }
+    }
+
+    private func validateStringArray(_ value: IntentValue, path: String) throws {
+        guard let values = value.array,
+              values.allSatisfy({ $0.string != nil }) else {
+            throw wrongType(path, expected: .stringArray)
+        }
+    }
+
+    private func validateObjectArray(
+        _ value: IntentValue,
+        fields: [TransformationIntentField],
+        path: String
+    ) throws {
+        guard let values = value.array else { throw wrongType(path, expected: .objectArray) }
+        for (index, element) in values.enumerated() {
+            guard let object = element.object else {
+                throw wrongType("\(path)[\(index)]", expected: .object)
             }
+            try validateObject(object, fields: fields, path: "\(path)[\(index)]")
         }
     }
 
@@ -181,7 +207,7 @@ public struct TransformationIntentSchemaDescriptor: Codable, Hashable, Sendable 
                 }
                 continue
             }
-            try validate(value, field: field, path: "\(path).\(field.name)")
+            try validateValue(value, field: field, path: "\(path).\(field.name)")
         }
     }
 

@@ -503,49 +503,60 @@ public enum OpportunityEventDocument {
                 throw OpportunityDocumentError.invalidDocument("event validity must end after occurrence")
             }
         }
-        switch event.payload.kind {
-        case .observationRecorded:
-            try require(!event.payload.observationSHA256.isEmpty, "observation-recorded requires an observation")
-        case .candidateProposed, .candidateDesignApproved, .recipeScaffolded,
-             .recipeImplementationReviewed:
-            try require(event.payload.assessmentSHA256 != nil, "event requires an assessment binding")
-        case .evidenceAttached:
-            try require(event.payload.attachment != nil && event.payload.evidenceGrade != nil,
-                        "evidence-attached requires an attachment and grade")
-            try require(
-                event.payload.evidenceGrade.map {
-                    ![OpportunityEvidenceGrade.exemplary, .rejected, .superseded].contains($0)
-                } ?? false,
-                "observer evidence attachments cannot establish exemplary, rejected, or superseded status"
-            )
-        case .commentAppended:
-            break
-        case .opportunitiesMerged:
-            try require(!event.payload.sourceTopics.isEmpty && event.payload.targetTopic != nil,
-                        "opportunities-merged requires source and target topics")
-        case .opportunitySplit:
-            try require(!event.payload.assignments.isEmpty,
-                        "opportunity-split requires observation assignments")
-        case .implementationMarkedExemplary:
-            try require(!event.payload.observationSHA256.isEmpty && event.payload.evidenceGrade == .exemplary,
-                        "mark-exemplar requires observations and the exemplary grade")
-        case .opportunityClassified:
-            try require(event.payload.classification != nil, "classification event requires a destination")
-        case .decisionSuperseded:
-            try require(event.payload.supersedesEventSHA256 != nil,
-                        "decision-superseded requires an event hash")
-        case .recipeAdmitted, .recipeDeprecated, .recipeRevoked:
-            try require(event.payload.assessmentSHA256 != nil,
-                        "recipe lifecycle events require an assessment binding")
-        case .opportunityRejected:
-            break
-        }
+        try validateKindRequirements(event.payload)
         let privileged = event.payload.role != .observer
         guard privileged == !event.signatures.isEmpty else {
             throw OpportunityDocumentError.invalidDocument(
                 privileged ? "privileged events require signatures" : "observer events must not carry authority signatures"
             )
         }
+    }
+
+    private static func validateKindRequirements(
+        _ payload: OpportunityEventPayload
+    ) throws {
+        switch payload.kind {
+        case .observationRecorded:
+            try require(!payload.observationSHA256.isEmpty, "observation-recorded requires an observation")
+        case .candidateProposed, .candidateDesignApproved, .recipeScaffolded,
+             .recipeImplementationReviewed:
+            try require(payload.assessmentSHA256 != nil, "event requires an assessment binding")
+        case .evidenceAttached:
+            try validateEvidenceAttachment(payload)
+        case .commentAppended:
+            break
+        case .opportunitiesMerged:
+            try require(!payload.sourceTopics.isEmpty && payload.targetTopic != nil,
+                        "opportunities-merged requires source and target topics")
+        case .opportunitySplit:
+            try require(!payload.assignments.isEmpty,
+                        "opportunity-split requires observation assignments")
+        case .implementationMarkedExemplary:
+            try require(!payload.observationSHA256.isEmpty && payload.evidenceGrade == .exemplary,
+                        "mark-exemplar requires observations and the exemplary grade")
+        case .opportunityClassified:
+            try require(payload.classification != nil, "classification event requires a destination")
+        case .decisionSuperseded:
+            try require(payload.supersedesEventSHA256 != nil,
+                        "decision-superseded requires an event hash")
+        case .recipeAdmitted, .recipeDeprecated, .recipeRevoked:
+            try require(payload.assessmentSHA256 != nil,
+                        "recipe lifecycle events require an assessment binding")
+        case .opportunityRejected:
+            break
+        }
+    }
+
+    private static func validateEvidenceAttachment(
+        _ payload: OpportunityEventPayload
+    ) throws {
+        try require(payload.attachment != nil && payload.evidenceGrade != nil,
+                    "evidence-attached requires an attachment and grade")
+        let privilegedGrades: Set<OpportunityEvidenceGrade> = [.exemplary, .rejected, .superseded]
+        try require(
+            payload.evidenceGrade.map { !privilegedGrades.contains($0) } ?? false,
+            "observer evidence attachments cannot establish exemplary, rejected, or superseded status"
+        )
     }
 
     public static func permission(for kind: OpportunityEventKind) -> OpportunityPermission {
@@ -663,9 +674,9 @@ public enum OpportunityEventDocument {
                 "opportunity event collections are duplicated, unsorted, or contain invalid topics"
             )
         }
-        if payload.kind == .opportunitiesMerged {
-            guard let target = payload.targetTopic,
-                  !payload.sourceTopics.contains(target) else {
+        if payload.kind == .opportunitiesMerged,
+           let target = payload.targetTopic {
+            guard !payload.sourceTopics.contains(target) else {
                 throw OpportunityDocumentError.invalidDocument(
                     "a merge target must differ from every source topic"
                 )

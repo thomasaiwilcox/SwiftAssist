@@ -1,0 +1,8 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-02-explicit-block
+recipe: add-enum-case@1
+target: { symbol: TaskStatus }
+enumCase: { name: archived }
+switchPolicy: { unprovenCompleteness: block }
+ownership: in-place

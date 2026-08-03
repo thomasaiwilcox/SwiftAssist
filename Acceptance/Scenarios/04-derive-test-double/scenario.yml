@@ -12,6 +12,9 @@ variants:
     intent: Intent/drift-regeneration.yml
     expected: Expected/drift-regeneration.plan.json
     overlay: Variants/drift-regeneration
+  - id: outside-test-root
+    intent: Intent/outside-test-root.yml
+    expected: Expected/outside-test-root.plan.json
   - id: overload-collision
     intent: Intent/overload-collision.yml
     expected: Expected/overload-collision.plan.json
@@ -21,6 +24,10 @@ variants:
     expected: Expected/supported-protocol.proof.json
     approvals:
       managed-test-double: scenario-SA-SCENARIO-04
+  - id: unowned-output
+    intent: Intent/unowned-output.yml
+    expected: Expected/unowned-output.plan.json
+    overlay: Variants/unowned-output
   - id: unsupported-requirement
     intent: Intent/unsupported-requirement.yml
     expected: Expected/unsupported-requirement.plan.json

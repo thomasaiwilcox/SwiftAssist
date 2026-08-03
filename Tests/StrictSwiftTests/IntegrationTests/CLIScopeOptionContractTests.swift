@@ -4,19 +4,20 @@ import XCTest
 final class CLIScopeOptionContractTests: XCTestCase {
     func testCheckAndCISourceRoleTestDefaultsScopeToTests() throws {
         let fixture = try makeFixture()
+        let sharedArguments = [
+            fixture.source.path,
+            "--source-role", "test",
+            "--test-policy", "test-rules-only",
+            "--semantic", "off",
+            "--config", fixture.configuration.path,
+            "--format", "json",
+            "--fail-on-error", "false",
+        ]
 
         for command in ["check", "ci"] {
             let result = try runCLI(
-                [
-                    command,
-                    fixture.source.path,
-                    "--source-role", "test",
-                    "--test-policy", "test-rules-only",
-                    "--semantic", "off",
-                    "--config", fixture.configuration.path,
-                    "--format", "json",
-                    "--fail-on-error", "false",
-                ] + (command == "check" ? ["--no-cache", "--no-violation-cache"] : []),
+                [command] + sharedArguments
+                    + (command == "check" ? ["--no-cache", "--no-violation-cache"] : []),
                 workingDirectory: fixture.root
             )
 

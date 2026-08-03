@@ -187,159 +187,179 @@ extension Configuration {
     }
 
     private static func validateKnownNestedKeys(in document: [String: Any]) throws {
-        if let baseline = document["baseline"] as? [String: Any] {
+        try validateBaselineKeys(in: document)
+        try validateRuleKeys(in: document)
+        try validateAdvancedKeys(in: document)
+        try validateRecompositionKeys(in: document)
+    }
+
+    private static func validateBaselineKeys(in document: [String: Any]) throws {
+        guard let baseline = document["baseline"] as? [String: Any] else { return }
+        try rejectUnknownKeys(
+            in: baseline,
+            allowed: ["schemaVersion", "created", "expires", "violations"],
+            path: "baseline"
+        )
+        guard let violations = baseline["violations"] as? [[String: Any]] else { return }
+        for (index, violation) in violations.enumerated() {
             try rejectUnknownKeys(
-                in: baseline,
-                allowed: ["schemaVersion", "created", "expires", "violations"],
-                path: "baseline"
+                in: violation,
+                allowed: ["ruleId", "file", "line", "fingerprint", "stableId", "sourceRole"],
+                path: "baseline.violations[\(index)]"
             )
-            if let violations = baseline["violations"] as? [[String: Any]] {
-                for (index, violation) in violations.enumerated() {
-                    try rejectUnknownKeys(
-                        in: violation,
-                        allowed: ["ruleId", "file", "line", "fingerprint", "sourceRole"],
-                        path: "baseline.violations[\(index)]"
-                    )
-                }
-            }
         }
+    }
 
-        if let rules = document["rules"] as? [String: Any] {
-            let categories: Set<String> = [
-                "memory", "concurrency", "architecture", "safety", "performance",
-                "complexity", "monolith", "dependency", "security", "testing", "duplication"
-            ]
-            try rejectUnknownKeys(in: rules, allowed: categories, path: "rules")
-            for (category, value) in rules {
-                if let settings = value as? [String: Any] {
-                    try rejectUnknownKeys(
-                        in: settings,
-                        allowed: ["severity", "enabled", "options"],
-                        path: "rules.\(category)"
-                    )
-                }
-            }
-        }
-
-        if let advanced = document["advanced"] as? [String: Any] {
+    private static func validateRuleKeys(in document: [String: Any]) throws {
+        guard let rules = document["rules"] as? [String: Any] else { return }
+        let categories: Set<String> = [
+            "memory", "concurrency", "architecture", "safety", "performance",
+            "complexity", "monolith", "dependency", "security", "testing", "duplication"
+        ]
+        try rejectUnknownKeys(in: rules, allowed: categories, path: "rules")
+        for (category, value) in rules {
+            guard let settings = value as? [String: Any] else { continue }
             try rejectUnknownKeys(
-                in: advanced,
+                in: settings,
+                allowed: ["severity", "enabled", "options"],
+                path: "rules.\(category)"
+            )
+        }
+    }
+
+    private static func validateAdvancedKeys(in document: [String: Any]) throws {
+        guard let advanced = document["advanced"] as? [String: Any] else { return }
+        try rejectUnknownKeys(
+            in: advanced,
+            allowed: [
+                "ruleSettings", "conditionalSettings", "thresholds",
+                "performanceSettings", "scopeSettings"
+            ],
+            path: "advanced"
+        )
+        if let ruleSettings = advanced["ruleSettings"] as? [String: Any] {
+            try validateRuleSettingMappings(ruleSettings, path: "advanced.ruleSettings")
+        }
+        try validateConditionalSettings(in: advanced)
+        try validateAdvancedSettings(in: advanced)
+    }
+
+    private static func validateConditionalSettings(in advanced: [String: Any]) throws {
+        guard let conditionals = advanced["conditionalSettings"] as? [[String: Any]] else { return }
+        for (index, conditional) in conditionals.enumerated() {
+            let path = "advanced.conditionalSettings[\(index)]"
+            try rejectUnknownKeys(
+                in: conditional,
+                allowed: ["name", "condition", "ruleOverrides", "priority"],
+                path: path
+            )
+            if let overrides = conditional["ruleOverrides"] as? [String: Any] {
+                try validateRuleSettingMappings(overrides, path: "\(path).ruleOverrides")
+            }
+        }
+    }
+
+    private static func validateAdvancedSettings(in advanced: [String: Any]) throws {
+        if let thresholds = advanced["thresholds"] as? [String: Any] {
+            try rejectUnknownKeys(
+                in: thresholds,
                 allowed: [
-                    "ruleSettings", "conditionalSettings", "thresholds",
-                    "performanceSettings", "scopeSettings"
+                    "maxCyclomaticComplexity", "maxMethodLength", "maxTypeComplexity",
+                    "maxNestingDepth", "maxParameterCount", "maxPropertyCount", "maxFileLength"
                 ],
-                path: "advanced"
+                path: "advanced.thresholds"
             )
-
-            if let ruleSettings = advanced["ruleSettings"] as? [String: Any] {
-                try validateRuleSettingMappings(ruleSettings, path: "advanced.ruleSettings")
-            }
-            if let conditionals = advanced["conditionalSettings"] as? [[String: Any]] {
-                for (index, conditional) in conditionals.enumerated() {
-                    try rejectUnknownKeys(
-                        in: conditional,
-                        allowed: ["name", "condition", "ruleOverrides", "priority"],
-                        path: "advanced.conditionalSettings[\(index)]"
-                    )
-                    if let overrides = conditional["ruleOverrides"] as? [String: Any] {
-                        try validateRuleSettingMappings(
-                            overrides,
-                            path: "advanced.conditionalSettings[\(index)].ruleOverrides"
-                        )
-                    }
-                }
-            }
-            if let thresholds = advanced["thresholds"] as? [String: Any] {
-                try rejectUnknownKeys(
-                    in: thresholds,
-                    allowed: [
-                        "maxCyclomaticComplexity", "maxMethodLength", "maxTypeComplexity",
-                        "maxNestingDepth", "maxParameterCount", "maxPropertyCount", "maxFileLength"
-                    ],
-                    path: "advanced.thresholds"
-                )
-            }
-            if let performance = advanced["performanceSettings"] as? [String: Any] {
-                try rejectUnknownKeys(
-                    in: performance,
-                    allowed: [
-                        "enableParallelAnalysis", "maxParallelFiles", "memoryThresholdMB",
-                        "enableIncrementalAnalysis", "cacheAnalysisResults", "analysisTimeoutSeconds"
-                    ],
-                    path: "advanced.performanceSettings"
-                )
-            }
-            if let scope = advanced["scopeSettings"] as? [String: Any] {
-                try rejectUnknownKeys(
-                    in: scope,
-                    allowed: [
-                        "scope", "testPolicy", "roleMappings", "analyzeTests",
-                        "analyzeExtensions", "analyzeGeneratedCode",
-                        "minFileSizeLines", "maxFileSizeLines", "excludeEmptyFiles", "excludeVendorCode"
-                    ],
-                    path: "advanced.scopeSettings"
-                )
-                if scope["scope"] != nil, scope["analyzeTests"] != nil {
-                    throw ConfigurationError.invalidRuleConfiguration(
-                        "advanced.scopeSettings cannot contain both 'scope' and deprecated 'analyzeTests'"
-                    )
-                }
-                if let mappings = scope["roleMappings"] as? [[String: Any]] {
-                    for (index, mapping) in mappings.enumerated() {
-                        try rejectUnknownKeys(
-                            in: mapping,
-                            allowed: ["role", "paths"],
-                            path: "advanced.scopeSettings.roleMappings[\(index)]"
-                        )
-                    }
-                }
-            }
         }
-
-        if let recomposition = document["recomposition"] as? [String: Any] {
+        if let performance = advanced["performanceSettings"] as? [String: Any] {
             try rejectUnknownKeys(
-                in: recomposition,
+                in: performance,
                 allowed: [
-                    "inference", "minimumFragments", "maximumOutputLines",
-                    "rewriteLayoutComments", "protectedPaths", "protectedSymbols",
-                    "families", "verification"
+                    "enableParallelAnalysis", "maxParallelFiles", "memoryThresholdMB",
+                    "enableIncrementalAnalysis", "cacheAnalysisResults", "analysisTimeoutSeconds"
                 ],
-                path: "recomposition"
+                path: "advanced.performanceSettings"
             )
-            if let families = recomposition["families"] as? [[String: Any]] {
-                for (index, family) in families.enumerated() {
-                    try rejectUnknownKeys(
-                        in: family,
-                        allowed: [
-                            "id", "target", "owner", "destination",
-                            "include", "exclude", "policy"
-                        ],
-                        path: "recomposition.families[\(index)]"
-                    )
-                }
-            }
-            if let verification = recomposition["verification"] as? [String: Any] {
-                try rejectUnknownKeys(
-                    in: verification,
-                    allowed: [
-                        "requireBuild", "requireTests", "requireAPIStability",
-                        "requireStrictSwift", "allowMissingTests", "commands"
-                    ],
-                    path: "recomposition.verification"
-                )
-                if let commands = verification["commands"] as? [[String: Any]] {
-                    for (index, command) in commands.enumerated() {
-                        try rejectUnknownKeys(
-                            in: command,
-                            allowed: [
-                                "name", "executable", "arguments",
-                                "workingDirectory", "environment", "timeoutSeconds"
-                            ],
-                            path: "recomposition.verification.commands[\(index)]"
-                        )
-                    }
-                }
-            }
+        }
+        if let scope = advanced["scopeSettings"] as? [String: Any] {
+            try validateScopeSettings(scope)
+        }
+    }
+
+    private static func validateScopeSettings(_ scope: [String: Any]) throws {
+        try rejectUnknownKeys(
+            in: scope,
+            allowed: [
+                "scope", "testPolicy", "roleMappings", "analyzeTests",
+                "analyzeExtensions", "analyzeGeneratedCode",
+                "minFileSizeLines", "maxFileSizeLines", "excludeEmptyFiles", "excludeVendorCode"
+            ],
+            path: "advanced.scopeSettings"
+        )
+        if scope["scope"] != nil, scope["analyzeTests"] != nil {
+            throw ConfigurationError.invalidRuleConfiguration(
+                "advanced.scopeSettings cannot contain both 'scope' and deprecated 'analyzeTests'"
+            )
+        }
+        guard let mappings = scope["roleMappings"] as? [[String: Any]] else { return }
+        for (index, mapping) in mappings.enumerated() {
+            try rejectUnknownKeys(
+                in: mapping,
+                allowed: ["role", "paths"],
+                path: "advanced.scopeSettings.roleMappings[\(index)]"
+            )
+        }
+    }
+
+    private static func validateRecompositionKeys(in document: [String: Any]) throws {
+        guard let recomposition = document["recomposition"] as? [String: Any] else { return }
+        try rejectUnknownKeys(
+            in: recomposition,
+            allowed: [
+                "inference", "minimumFragments", "maximumOutputLines",
+                "rewriteLayoutComments", "protectedPaths", "protectedSymbols",
+                "families", "verification"
+            ],
+            path: "recomposition"
+        )
+        if let families = recomposition["families"] as? [[String: Any]] {
+            try validateRecompositionFamilies(families)
+        }
+        if let verification = recomposition["verification"] as? [String: Any] {
+            try validateRecompositionVerification(verification)
+        }
+    }
+
+    private static func validateRecompositionFamilies(_ families: [[String: Any]]) throws {
+        for (index, family) in families.enumerated() {
+            try rejectUnknownKeys(
+                in: family,
+                allowed: ["id", "target", "owner", "destination", "include", "exclude", "policy"],
+                path: "recomposition.families[\(index)]"
+            )
+        }
+    }
+
+    private static func validateRecompositionVerification(
+        _ verification: [String: Any]
+    ) throws {
+        try rejectUnknownKeys(
+            in: verification,
+            allowed: [
+                "requireBuild", "requireTests", "requireAPIStability",
+                "requireStrictSwift", "allowMissingTests", "commands"
+            ],
+            path: "recomposition.verification"
+        )
+        guard let commands = verification["commands"] as? [[String: Any]] else { return }
+        for (index, command) in commands.enumerated() {
+            try rejectUnknownKeys(
+                in: command,
+                allowed: [
+                    "name", "executable", "arguments",
+                    "workingDirectory", "environment", "timeoutSeconds"
+                ],
+                path: "recomposition.verification.commands[\(index)]"
+            )
         }
     }
 

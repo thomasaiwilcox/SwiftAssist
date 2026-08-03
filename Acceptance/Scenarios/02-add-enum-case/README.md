@@ -9,7 +9,9 @@ does not invent branch behavior, UI labels, filtering rules, or persistence raw
 values.
 
 The variants prove successful bounded addition, decisions-required without a
-switch policy, an idempotent existing case, and failed shadow verification when
-an affected exhaustive switch is deliberately left incomplete.
+switch policy, explicit blocking, an idempotent exact existing case, and failed
+shadow verification when an affected exhaustive switch is deliberately left
+incomplete. Associated-value syntax is validated as one declaration and exact
+case shape is rechecked by the recipe verifier.
 
 Normative contract: [SA-SCENARIO-02](../../../swiftassist-executable-scenario-library-proposal-v0.1.md#sa-scenario-02--add-an-enum-case-and-expose-switch-consequences).

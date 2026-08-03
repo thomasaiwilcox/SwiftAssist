@@ -75,38 +75,38 @@ public actor SourceKitClient {
             case `subscript` = "source.lang.swift.decl.function.subscript"
             case accessor = "source.lang.swift.decl.function.accessor.getter"
             case unknown
+
+            private static let knownKinds: [String: Self] = [
+                Self.class.rawValue: .class,
+                Self.struct.rawValue: .struct,
+                Self.enum.rawValue: .enum,
+                Self.protocol.rawValue: .protocol,
+                Self.actor.rawValue: .actor,
+                Self.function.rawValue: .function,
+                Self.method.rawValue: .method,
+                Self.staticMethod.rawValue: .staticMethod,
+                Self.classMethod.rawValue: .classMethod,
+                Self.property.rawValue: .property,
+                Self.staticProperty.rawValue: .staticProperty,
+                Self.classProperty.rawValue: .classProperty,
+                Self.globalVariable.rawValue: .globalVariable,
+                Self.localVariable.rawValue: .localVariable,
+                Self.parameter.rawValue: .parameter,
+                Self.typealias.rawValue: .typealias,
+                Self.associatedType.rawValue: .associatedType,
+                Self.genericTypeParam.rawValue: .genericTypeParam,
+                Self.extension.rawValue: .extension,
+                Self.enumCase.rawValue: .enumCase,
+                Self.initializer.rawValue: .initializer,
+                Self.deinit.rawValue: .deinit,
+                Self.subscript.rawValue: .subscript
+            ]
             
             public init(rawValue: String) {
-                switch rawValue {
-                case "source.lang.swift.decl.class": self = .class
-                case "source.lang.swift.decl.struct": self = .struct
-                case "source.lang.swift.decl.enum": self = .enum
-                case "source.lang.swift.decl.protocol": self = .protocol
-                case "source.lang.swift.decl.actor": self = .actor
-                case "source.lang.swift.decl.function.free": self = .function
-                case "source.lang.swift.decl.function.method.instance": self = .method
-                case "source.lang.swift.decl.function.method.static": self = .staticMethod
-                case "source.lang.swift.decl.function.method.class": self = .classMethod
-                case "source.lang.swift.decl.var.instance": self = .property
-                case "source.lang.swift.decl.var.static": self = .staticProperty
-                case "source.lang.swift.decl.var.class": self = .classProperty
-                case "source.lang.swift.decl.var.global": self = .globalVariable
-                case "source.lang.swift.decl.var.local": self = .localVariable
-                case "source.lang.swift.decl.var.parameter": self = .parameter
-                case "source.lang.swift.decl.typealias": self = .typealias
-                case "source.lang.swift.decl.associatedtype": self = .associatedType
-                case "source.lang.swift.decl.generic_type_param": self = .genericTypeParam
-                case "source.lang.swift.decl.extension": self = .extension
-                case "source.lang.swift.decl.enumelement": self = .enumCase
-                case "source.lang.swift.decl.function.constructor": self = .initializer
-                case "source.lang.swift.decl.function.destructor": self = .deinit
-                case "source.lang.swift.decl.function.subscript": self = .subscript
-                default:
-                    if rawValue.contains("accessor") {
-                        self = .accessor
-                    } else {
-                        self = .unknown
-                    }
+                if let knownKind = Self.knownKinds[rawValue] {
+                    self = knownKind
+                } else {
+                    self = rawValue.contains("accessor") ? .accessor : .unknown
                 }
             }
         }
@@ -150,8 +150,9 @@ public actor SourceKitClient {
     private let compilerArguments: [String]
     private let buildContext: SwiftPMBuildContext
     private let sourceFilesByPath: [String: SourceFile]
-    private let semanticDeadline: Date?
+    private let totalBudget: TimeInterval?
     private let queryExecutor: QueryExecutor?
+    private var semanticDeadline: Date?
     
     /// The underlying SourceKit service (uses C API)
     private var service: SourceKitDService?
@@ -187,6 +188,7 @@ public actor SourceKitClient {
         self.compilerArguments = compilerArguments
         self.buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
         self.sourceFilesByPath = [:]
+        self.totalBudget = nil
         self.semanticDeadline = nil
         self.queryExecutor = nil
     }
@@ -206,6 +208,7 @@ public actor SourceKitClient {
         self.compilerArguments = compilerArguments
         self.buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
         self.sourceFilesByPath = [:]
+        self.totalBudget = nil
         self.semanticDeadline = nil
         self.queryExecutor = nil
     }
@@ -225,8 +228,9 @@ public actor SourceKitClient {
                 ($0.url.standardizedFileURL.path, $0)
             }
         )
-        self.semanticDeadline = totalBudget.map { Date().addingTimeInterval($0) }
+        self.totalBudget = totalBudget
         self.queryExecutor = queryExecutor
+        self.semanticDeadline = nil
     }
     
     /// Create a SourceKitClient using auto-detected configuration
@@ -282,6 +286,9 @@ public actor SourceKitClient {
             throw SourceKitError.queryFailed(
                 "SourceKit preflight returned no declaration information"
             )
+        }
+        if semanticDeadline == nil, let totalBudget {
+            semanticDeadline = Date().addingTimeInterval(totalBudget)
         }
     }
 
@@ -476,7 +483,8 @@ public actor SourceKitClient {
             return QueryInput(
                 sourceText: sourceFile.source(),
                 offset: offset,
-                compilerArguments: arguments.compilerArguments
+                compilerArguments: arguments.compilerArguments +
+                    arguments.moduleSources.filter { $0 != standardizedPath }
             )
         }
 

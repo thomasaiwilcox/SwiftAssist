@@ -2,6 +2,11 @@ import Foundation
 
 /// Engine that executes a validated, immutable set of analysis rules.
 public actor RuleEngine: Sendable {
+    private typealias ApplicableRule = (
+        rule: any Rule,
+        configuration: RuleSpecificConfiguration
+    )
+
     private let registry: RuleRegistry
 
     public init(rules: [Rule] = RuleEngine.defaultRules) throws {
@@ -78,13 +83,7 @@ public actor RuleEngine: Sendable {
                 sourceFile: applicableFile
             )
             guard !missing.isEmpty else { continue }
-            context.recordSkippedRule(
-                SkippedRule(
-                    ruleId: rule.id,
-                    missingCapabilities: missing,
-                    reason: "Required capabilities unavailable: \(missing.map(\.rawValue).sorted().joined(separator: ", "))"
-                )
-            )
+            context.recordSkippedRule(Self.skippedRule(rule.id, missing: missing))
         }
     }
 
@@ -205,117 +204,178 @@ public actor RuleEngine: Sendable {
         in context: AnalysisContext,
         configuration: Configuration
     ) async -> [Violation] {
-        let applicableRules: [(rule: Rule, configuration: RuleSpecificConfiguration)] =
-            registry.rules.compactMap { rule in
-                guard let ruleConfiguration = Self.applicableConfiguration(
-                    for: rule,
-                    sourceFile: sourceFile,
-                    configuration: configuration
-                ) else {
-                    return nil
-                }
+        let applicableRules = applicableRules(
+            for: sourceFile,
+            in: context,
+            configuration: configuration
+        )
+        let violations = await Self.executeRules(
+            applicableRules,
+            on: sourceFile,
+            in: context
+        )
+        return ViolationOrdering.deduplicated(
+            Self.removingSuppressedFindings(
+                violations,
+                analyzedFile: sourceFile,
+                context: context
+            )
+        )
+    }
 
-                let missing = context.missingCapabilities(
-                    for: rule.descriptor,
-                    sourceFile: sourceFile
-                )
-                guard missing.isEmpty else {
-                    context.recordSkippedRule(
-                        SkippedRule(
-                            ruleId: rule.id,
-                            missingCapabilities: missing,
-                            reason: "Required capabilities unavailable: \(missing.map(\.rawValue).sorted().joined(separator: ", "))"
-                        )
-                    )
-                    return nil
-                }
-                return (rule: rule, configuration: ruleConfiguration)
+    private func applicableRules(
+        for sourceFile: SourceFile,
+        in context: AnalysisContext,
+        configuration: Configuration
+    ) -> [ApplicableRule] {
+        registry.rules.compactMap { rule in
+            guard let ruleConfiguration = Self.applicableConfiguration(
+                for: rule,
+                sourceFile: sourceFile,
+                configuration: configuration
+            ) else {
+                return nil
             }
+            let missing = context.missingCapabilities(
+                for: rule.descriptor,
+                sourceFile: sourceFile
+            )
+            guard missing.isEmpty else {
+                context.recordSkippedRule(Self.skippedRule(rule.id, missing: missing))
+                return nil
+            }
+            return (rule: rule, configuration: ruleConfiguration)
+        }
+    }
 
-        let violations = await withTaskGroup(of: [Violation].self) { group in
-            for (rule, ruleConfiguration) in applicableRules {
-                let descriptor = rule.descriptor
+    private static func skippedRule(
+        _ ruleID: String,
+        missing capabilities: Set<AnalysisCapability>
+    ) -> SkippedRule {
+        SkippedRule(
+            ruleId: ruleID,
+            missingCapabilities: capabilities,
+            reason: "Required capabilities unavailable: " +
+                capabilities.map(\.rawValue).sorted().joined(separator: ", ")
+        )
+    }
+
+    private static func executeRules(
+        _ applicableRules: [ApplicableRule],
+        on sourceFile: SourceFile,
+        in context: AnalysisContext
+    ) async -> [Violation] {
+        await withTaskGroup(of: [Violation].self) { group in
+            for applicableRule in applicableRules {
                 group.addTask {
-                    let rawViolations: [Violation]
-                    if descriptor.provenance == .compiler {
-                        rawViolations = context.compilerViolations(
-                            for: descriptor,
-                            sourceFile: sourceFile,
-                            severity: ruleConfiguration.severity
-                        )
-                    } else if descriptor.requiredCapabilities.contains(.projectEvidence) {
-                        rawViolations = context.projectEvidenceViolations(
-                            for: descriptor,
-                            sourceFile: sourceFile,
-                            severity: ruleConfiguration.severity
-                        )
-                    } else {
-                        rawViolations = await rule.analyze(sourceFile, in: context)
-                    }
-                    return rawViolations.map { violation in
-                        var supportingContext = violation.supportingContext
-                        supportingContext["ruleName"] = descriptor.name
-                        supportingContext["requiredCapabilities"] = descriptor.requiredCapabilities
-                            .map(\.rawValue)
-                            .sorted()
-                            .joined(separator: ",")
-                        return Violation(
-                            ruleId: descriptor.id,
-                            category: descriptor.category,
-                            severity: ruleConfiguration.severity,
-                            message: violation.message,
-                            location: violation.location,
-                            relatedLocations: violation.relatedLocations,
-                            suggestedFixes: violation.suggestedFixes,
-                            structuredFixes: descriptor.fixPolicy == .reviewOnly
-                                ? violation.structuredFixes.filter { $0.safety == .reviewRequired }
-                                : [],
-                            context: violation.context,
-                            evidence: descriptor.evidence,
-                            provenance: violation.provenance == .syntax
-                                ? descriptor.provenance
-                                : violation.provenance,
-                            gateable: descriptor.gateable,
-                            matchedConstruct: violation.matchedConstruct ?? Self.sourceLine(
-                                for: violation,
-                                analyzedFile: sourceFile,
-                                context: context
-                            ),
-                            supportingContext: supportingContext,
-                            duplication: violation.duplication,
-                            recomposition: violation.recomposition,
-                            stableIdentityKey: violation.stableIdentityKey,
-                            sourceRole: violation.sourceRole ?? sourceFile.sourceRole,
-                            targetName: violation.targetName ?? sourceFile.targetName
-                        )
-                    }
+                    await executeRule(applicableRule, on: sourceFile, in: context)
                 }
             }
-
             var collected: [Violation] = []
             for await findings in group {
                 collected.append(contentsOf: findings)
             }
             return collected
         }
+    }
 
-        let unsuppressed = violations.filter { violation in
-            if violation.location.file == sourceFile.url {
-                return !sourceFile.suppressionTracker.isSuppressed(
-                    ruleId: violation.ruleId,
-                    line: violation.location.line
-                )
-            }
-            if let targetFile = context.sourceFile(at: violation.location.file) {
-                return !targetFile.suppressionTracker.isSuppressed(
-                    ruleId: violation.ruleId,
-                    line: violation.location.line
-                )
-            }
-            return true
+    private static func executeRule(
+        _ applicableRule: ApplicableRule,
+        on sourceFile: SourceFile,
+        in context: AnalysisContext
+    ) async -> [Violation] {
+        let descriptor = applicableRule.rule.descriptor
+        let rawViolations: [Violation]
+        if descriptor.provenance == .compiler {
+            rawViolations = context.compilerViolations(
+                for: descriptor,
+                sourceFile: sourceFile,
+                severity: applicableRule.configuration.severity
+            )
+        } else if descriptor.requiredCapabilities.contains(.projectEvidence) {
+            rawViolations = context.projectEvidenceViolations(
+                for: descriptor,
+                sourceFile: sourceFile,
+                severity: applicableRule.configuration.severity
+            )
+        } else {
+            rawViolations = await applicableRule.rule.analyze(sourceFile, in: context)
         }
+        return rawViolations.map {
+            normalized(
+                $0,
+                descriptor: descriptor,
+                severity: applicableRule.configuration.severity,
+                analyzedFile: sourceFile,
+                context: context
+            )
+        }
+    }
 
-        return Self.deduplicatedAndSorted(unsuppressed)
+    private static func normalized(
+        _ violation: Violation,
+        descriptor: RuleDescriptor,
+        severity: DiagnosticSeverity,
+        analyzedFile: SourceFile,
+        context: AnalysisContext
+    ) -> Violation {
+        var supportingContext = violation.supportingContext
+        supportingContext["ruleName"] = descriptor.name
+        supportingContext["requiredCapabilities"] = descriptor.requiredCapabilities
+            .map(\.rawValue)
+            .sorted()
+            .joined(separator: ",")
+        return Violation(
+            ruleId: descriptor.id,
+            category: descriptor.category,
+            severity: severity,
+            message: violation.message,
+            location: violation.location,
+            relatedLocations: violation.relatedLocations,
+            suggestedFixes: violation.suggestedFixes,
+            structuredFixes: descriptor.fixPolicy == .reviewOnly
+                ? violation.structuredFixes.filter { $0.safety == .reviewRequired }
+                : [],
+            context: violation.context,
+            evidence: descriptor.evidence,
+            provenance: violation.provenance == .syntax
+                ? descriptor.provenance
+                : violation.provenance,
+            gateable: descriptor.gateable,
+            matchedConstruct: violation.matchedConstruct ?? sourceLine(
+                for: violation,
+                analyzedFile: analyzedFile,
+                context: context
+            ),
+            supportingContext: supportingContext,
+            duplication: violation.duplication,
+            recomposition: violation.recomposition,
+            stableIdentityKey: violation.stableIdentityKey,
+            sourceRole: violation.sourceRole ?? analyzedFile.sourceRole,
+            targetName: violation.targetName ?? analyzedFile.targetName
+        )
+    }
+
+    private static func removingSuppressedFindings(
+        _ violations: [Violation],
+        analyzedFile: SourceFile,
+        context: AnalysisContext
+    ) -> [Violation] {
+        violations.filter { violation in
+            if violation.location.file == analyzedFile.url {
+                return !analyzedFile.suppressionTracker.isSuppressed(
+                    ruleId: violation.ruleId,
+                    line: violation.location.line
+                )
+            }
+            guard let targetFile = context.sourceFile(at: violation.location.file) else {
+                return true
+            }
+            return !targetFile.suppressionTracker.isSuppressed(
+                ruleId: violation.ruleId,
+                line: violation.location.line
+            )
+        }
     }
 
     /// Analyze multiple files with bounded concurrency and deterministic output ordering.
@@ -350,27 +410,7 @@ public actor RuleEngine: Sendable {
             return collected
         }
 
-        return Self.deduplicatedAndSorted(violations)
-    }
-
-    private static func deduplicatedAndSorted(_ violations: [Violation]) -> [Violation] {
-        var seen = Set<String>()
-        return violations
-            .sorted(by: findingOrder)
-            .filter { finding in
-                let key = "\(finding.ruleId)|\(finding.location.file.path)|\(finding.location.line)|\(finding.location.column)|\(finding.message)"
-                return seen.insert(key).inserted
-            }
-    }
-
-    private static func findingOrder(_ lhs: Violation, _ rhs: Violation) -> Bool {
-        let left = (lhs.location.file.path, lhs.location.line, lhs.location.column, lhs.ruleId, lhs.message)
-        let right = (rhs.location.file.path, rhs.location.line, rhs.location.column, rhs.ruleId, rhs.message)
-        if left.0 != right.0 { return left.0 < right.0 }
-        if left.1 != right.1 { return left.1 < right.1 }
-        if left.2 != right.2 { return left.2 < right.2 }
-        if left.3 != right.3 { return left.3 < right.3 }
-        return left.4 < right.4
+        return ViolationOrdering.deduplicated(violations)
     }
 
     private static func sourceLine(

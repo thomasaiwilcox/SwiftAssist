@@ -55,6 +55,21 @@ struct RecompositionCandidate {
     let discoveryEvidence: [String]
 }
 
+private struct RecompositionAssessmentContext {
+    let candidate: RecompositionCandidate
+    let members: [SourceDocumentInventory]
+    let movingMembers: [SourceDocumentInventory]
+    let destinationInventory: SourceDocumentInventory?
+    let topologies: [RecompositionResolvedTopology]
+    let target: String
+    let modules: [String]
+    let module: String
+    let role: SourceRole
+    let provenance: RecompositionTopologyProvenance
+    let importSets: Set<Set<String>>
+    let destinationDeclaresOwner: Bool
+}
+
 struct RecompositionPlanner {
     private let projectRoot: URL
     private let configuration: Configuration
@@ -431,6 +446,82 @@ struct RecompositionPlanner {
         _ candidate: RecompositionCandidate,
         topologyByPath: [String: RecompositionResolvedTopology]
     ) -> (family: RecompositionFamily, operations: [RecompositionOperation]) {
+        let context = makeAssessmentContext(
+            candidate,
+            topologyByPath: topologyByPath
+        )
+
+        var evidence = candidate.discoveryEvidence
+        var cautions: [String] = []
+        var blockers: [String] = []
+        var protections: [String] = []
+
+        validateContainedPaths(context, blockers: &blockers)
+        collectProtections(context, protections: &protections)
+        validateTopology(context, blockers: &blockers)
+        validateMechanicalBoundaries(
+            context,
+            blockers: &blockers,
+            protections: &protections
+        )
+        validateCollisionSafety(context, blockers: &blockers)
+
+        validateDestination(
+            context,
+            cautions: &cautions,
+            blockers: &blockers
+        )
+
+        let renderedContent = render(
+            context,
+            blockers: &blockers,
+            protections: protections
+        )
+
+        let metrics = makeMetrics(
+            context,
+            renderedContent: renderedContent,
+            blockers: &blockers
+        )
+        let assessment = makeAssessment(
+            context,
+            metrics: metrics,
+            blockers: blockers,
+            protections: protections,
+            evidence: &evidence
+        )
+
+        let familyID = context.candidate.configuredFamily?.id ??
+            Self.stableFamilyID(
+                target: context.target,
+                owner: context.candidate.owner,
+                destination: context.candidate.destination
+            )
+        let operations = makeOperations(
+            context,
+            assessment: assessment,
+            renderedContent: renderedContent,
+            familyID: familyID
+        )
+
+        let family = makeFamily(
+            context,
+            topologyByPath: topologyByPath,
+            familyID: familyID,
+            assessment: assessment,
+            evidence: evidence,
+            cautions: cautions,
+            blockers: blockers + protections,
+            metrics: metrics,
+            operations: operations
+        )
+        return (family, operations)
+    }
+
+    private func makeAssessmentContext(
+        _ candidate: RecompositionCandidate,
+        topologyByPath: [String: RecompositionResolvedTopology]
+    ) -> RecompositionAssessmentContext {
         let members = candidate.inventories.sorted { $0.relativePath < $1.relativePath }
         let destinationInventory = members.first {
             $0.relativePath == candidate.destination
@@ -444,38 +535,55 @@ struct RecompositionPlanner {
                 fallback: topologyByPath[$0.relativePath]?.target ?? target
             )
         }
-        let module = Set(modules).count == 1 ? modules[0] : "Unknown"
-        let role = topologies.first?.role ?? .production
+        let module = Set(modules).count == 1 ? modules.first ?? "Unknown" : "Unknown"
         let provenance = topologies.map(\.provenance).min {
             Self.provenanceRank($0) < Self.provenanceRank($1)
         } ?? .conventional
+        return RecompositionAssessmentContext(
+            candidate: candidate,
+            members: members,
+            movingMembers: members.filter { $0.relativePath != candidate.destination },
+            destinationInventory: destinationInventory,
+            topologies: topologies,
+            target: target,
+            modules: modules,
+            module: module,
+            role: topologies.first?.role ?? .production,
+            provenance: provenance,
+            importSets: Set(members.map { Set($0.imports.map(\.source)) }),
+            destinationDeclaresOwner: destinationInventory?.topLevelNominalNames
+                .contains(candidate.owner) == true
+        )
+    }
 
-        var evidence = candidate.discoveryEvidence
-        var cautions: [String] = []
-        var blockers: [String] = []
-        var protections: [String] = []
-        let movingMembers = members.filter {
-            $0.relativePath != candidate.destination
-        }
-
+    private func validateContainedPaths(
+        _ context: RecompositionAssessmentContext,
+        blockers: inout [String]
+    ) {
         do {
             _ = try topologyResolver.containedURL(
-                for: candidate.destination,
-                allowMissingLeaf: destinationInventory == nil
+                for: context.candidate.destination,
+                allowMissingLeaf: context.destinationInventory == nil
             )
-            for member in members {
+            for member in context.members {
                 _ = try topologyResolver.containedURL(for: member.relativePath)
             }
         } catch {
             blockers.append("A member or destination path escapes the project root.")
         }
-        if candidate.configuredFamily?.policy == .protected {
+    }
+
+    private func collectProtections(
+        _ context: RecompositionAssessmentContext,
+        protections: inout [String]
+    ) {
+        if context.candidate.configuredFamily?.policy == .protected {
             protections.append("The project configuration marks this family as protected.")
         }
-        if configuration.recomposition.protectedSymbols.contains(candidate.owner) {
+        if configuration.recomposition.protectedSymbols.contains(context.candidate.owner) {
             protections.append("The owner is listed in recomposition.protectedSymbols.")
         }
-        if members.contains(where: {
+        if context.members.contains(where: {
             RecompositionTopologyResolver.matchesAny(
                 $0.relativePath,
                 patterns: configuration.recomposition.protectedPaths
@@ -483,46 +591,60 @@ struct RecompositionPlanner {
         }) {
             protections.append("At least one member matches recomposition.protectedPaths.")
         }
-        if topologies.count != members.count || Set(topologies.map(\.target)).count != 1 {
+    }
+
+    private func validateTopology(
+        _ context: RecompositionAssessmentContext,
+        blockers: inout [String]
+    ) {
+        let targets = Set(context.topologies.map(\.target))
+        if context.topologies.count != context.members.count || targets.count != 1 {
             blockers.append("Members do not have one resolved target.")
         }
-        if let configuredTarget = candidate.configuredFamily?.target,
-           Set(topologies.map(\.target)) != Set([configuredTarget]) {
+        if let configuredTarget = context.candidate.configuredFamily?.target,
+           targets != Set([configuredTarget]) {
             blockers.append(
                 "Configured target '\(configuredTarget)' does not match authoritative member target membership."
             )
         }
-        if Set(modules).count != 1 {
+        if Set(context.modules).count != 1 {
             blockers.append("Members do not have one resolved Swift module.")
         }
-        if Set(topologies.map(\.role)).count != 1 {
+        if Set(context.topologies.map(\.role)).count != 1 {
             blockers.append("Members cross production and test roles.")
         }
-        if topologies.contains(where: { !$0.isAuthoritative }) {
+        if context.topologies.contains(where: { !$0.isAuthoritative }) {
             blockers.append("Authoritative target membership is unavailable.")
         }
-        if !candidate.directoryMoveApproved,
-           Set(members.map {
-               $0.sourceFile.url.deletingLastPathComponent().standardizedFileURL.path
-           }).count != 1 {
+        let directories = Set(context.members.map {
+            $0.sourceFile.url.deletingLastPathComponent().standardizedFileURL.path
+        })
+        if !context.candidate.directoryMoveApproved, directories.count != 1 {
             blockers.append("Inferred families may not cross directories.")
         }
-        if members.contains(where: \.hasGeneratedBoundary) {
+    }
+
+    private func validateMechanicalBoundaries(
+        _ context: RecompositionAssessmentContext,
+        blockers: inout [String],
+        protections: inout [String]
+    ) {
+        if context.members.contains(where: \.hasGeneratedBoundary) {
             protections.append("Generated source boundaries are preserved.")
         }
-        if members.contains(where: \.hasPlatformCompilation) {
+        if context.members.contains(where: \.hasPlatformCompilation) {
             protections.append("Platform or conditional-compilation boundaries are preserved.")
         }
-        if members.contains(where: \.hasMacroBoundary) {
+        if context.members.contains(where: \.hasMacroBoundary) {
             protections.append("Macro expansion boundaries are preserved.")
         }
-        if movingMembers.contains(where: \.hasSourceLocationLiteral) {
+        if context.movingMembers.contains(where: \.hasSourceLocationLiteral) {
             blockers.append("A source-location literal would change value after moving.")
         }
-        if movingMembers.contains(where: {
+        if context.movingMembers.contains(where: {
             RecompositionRenderer.hasUnsupportedImportComments(
                 in: $0,
-                owner: candidate.owner,
+                owner: context.candidate.owner,
                 layoutPolicy: configuration.recomposition.rewriteLayoutComments
             )
         }) {
@@ -530,207 +652,255 @@ struct RecompositionPlanner {
                 "A moved file has an import-attached comment that cannot be preserved mechanically."
             )
         }
-        if movingMembers.flatMap(\.items).contains(where: {
-            switch $0.kind {
-            case .operatorDeclaration, .precedenceGroupDeclaration:
-                return true
-            default:
-                return false
-            }
-        }) {
+        let movingItems = context.movingMembers.flatMap(\.items)
+        if movingItems.contains(where: Self.isOperatorOrPrecedenceGroup) {
             blockers.append("Operator or precedence-group declarations cannot be recomposed.")
         }
-        if movingMembers.flatMap(\.items).contains(where: {
-            if case .other = $0.kind { return true }
-            return false
-        }) {
+        if movingItems.contains(where: Self.isTopLevelExecutableStatement) {
             blockers.append("Top-level executable statements cannot be recomposed.")
         }
-        if !candidate.suggestionOnly,
-           movingMembers.contains(where: { $0.movableItems.isEmpty }) {
+        if !context.candidate.suggestionOnly,
+           context.movingMembers.contains(where: { $0.movableItems.isEmpty }) {
             blockers.append(
                 "A standalone import/comment anchor contains no declaration to move and cannot be deleted."
             )
         }
-        if movingMembers.flatMap(\.extensionFacts).contains(where: {
+        if context.movingMembers.flatMap(\.extensionFacts).contains(where: {
             $0.hasConformance || $0.hasGenericWhereClause || $0.hasConditionalCompilation
         }) {
             protections.append("Conformance, conditional, and constrained extensions are intentional seams.")
         }
+    }
 
-        let legalHeaders = Set(members.compactMap(\.legalHeader))
-        if legalHeaders.count > 1 {
+    private func validateCollisionSafety(
+        _ context: RecompositionAssessmentContext,
+        blockers: inout [String]
+    ) {
+        if Set(context.members.compactMap(\.legalHeader)).count > 1 {
             blockers.append("Legal headers differ across family members.")
         }
-        if Self.hasPrivateCollision(members) {
+        if Self.hasPrivateCollision(context.members) {
             blockers.append("Moving declarations would combine duplicate private/fileprivate symbol names.")
         }
-        if Self.hasTopLevelCollision(members, destination: candidate.destination) {
+        if Self.hasTopLevelCollision(context.members) {
             blockers.append("Moving declarations would introduce a top-level name collision.")
         }
+    }
 
-        let importSets = Set(members.map { Set($0.imports.map(\.source)) })
-        if importSets.count > 1 {
+    private func validateDestination(
+        _ context: RecompositionAssessmentContext,
+        cautions: inout [String],
+        blockers: inout [String]
+    ) {
+        if context.importSets.count > 1 {
             cautions.append(
                 "Import sets differ; semantic reference and overload-resolution verification is required."
             )
         }
-        if !candidate.exactOwnerFamily {
+        if !context.candidate.exactOwnerFamily {
             cautions.append(
                 "This prefix cluster contains mixed owners or sibling declarations; review its responsibility boundary."
             )
         }
-        let destinationDeclaresOwner =
-            destinationInventory?.topLevelNominalNames.contains(candidate.owner) == true
-        if !destinationDeclaresOwner {
+        if !context.destinationDeclaresOwner {
             cautions.append(
                 "The destination does not declare the exact owner; the family cannot be automatically eligible."
             )
         }
-        if destinationInventory == nil,
-           candidate.configuredFamily == nil,
-           !candidate.suggestionOnly {
+        if context.destinationInventory == nil,
+           context.candidate.configuredFamily == nil,
+           !context.candidate.suggestionOnly {
             blockers.append("A destination may be created only by explicit family configuration.")
         }
-        if destinationInventory == nil, !candidate.suggestionOnly {
-            if let destinationTopology = topologyResolver.authoritativeTopology(
-                forNewPath: candidate.destination
-            ) {
-                if destinationTopology.target != target ||
-                    destinationTopology.role != role {
-                    blockers.append(
-                        "The new destination does not belong to the family target and source role."
-                    )
-                }
-            } else {
-                blockers.append(
-                    "Authoritative project-system membership is unavailable for the new destination."
-                )
-            }
+        guard context.destinationInventory == nil,
+              !context.candidate.suggestionOnly else {
+            return
         }
-
-        let render = blockers.isEmpty && protections.isEmpty && !candidate.suggestionOnly
-            ? RecompositionRenderer.render(
-                candidate: candidate,
-                destination: destinationInventory,
-                layoutPolicy: configuration.recomposition.rewriteLayoutComments
+        guard let topology = topologyResolver.authoritativeTopology(
+            forNewPath: context.candidate.destination
+        ) else {
+            blockers.append(
+                "Authoritative project-system membership is unavailable for the new destination."
             )
-            : .failure("Rendering was not attempted because the family is not mechanically movable.")
-        let renderedContent: String?
-        switch render {
-        case .success(let content):
-            renderedContent = content
-        case .failure(let detail):
-            renderedContent = nil
-            if blockers.isEmpty && protections.isEmpty && !candidate.suggestionOnly {
-                blockers.append(detail)
-            }
+            return
         }
+        if topology.target != context.target || topology.role != context.role {
+            blockers.append(
+                "The new destination does not belong to the family target and source role."
+            )
+        }
+    }
 
-        let totalLines = members.reduce(0) { $0 + $1.lineCount }
+    private func render(
+        _ context: RecompositionAssessmentContext,
+        blockers: inout [String],
+        protections: [String]
+    ) -> String? {
+        guard blockers.isEmpty,
+              protections.isEmpty,
+              !context.candidate.suggestionOnly else {
+            return nil
+        }
+        switch RecompositionRenderer.render(
+            candidate: context.candidate,
+            destination: context.destinationInventory,
+            layoutPolicy: configuration.recomposition.rewriteLayoutComments
+        ) {
+        case .success(let content):
+            return content
+        case .failure(let detail):
+            blockers.append(detail)
+            return nil
+        }
+    }
+
+    private func makeMetrics(
+        _ context: RecompositionAssessmentContext,
+        renderedContent: String?,
+        blockers: inout [String]
+    ) -> RecompositionMetrics {
+        let totalLines = context.members.reduce(0) { $0 + $1.lineCount }
         let outputLines = renderedContent?.split(
             separator: "\n",
             omittingEmptySubsequences: false
         ).count ?? totalLines
-        if outputLines > configuration.recomposition.maximumLines(in: configuration) {
+        let maximumLines = configuration.recomposition.maximumLines(in: configuration)
+        if outputLines > maximumLines {
             blockers.append(
-                "The destination would contain \(outputLines) lines, exceeding the configured \(configuration.recomposition.maximumLines(in: configuration))-line limit."
+                "The destination would contain \(outputLines) lines, exceeding the configured \(maximumLines)-line limit."
             )
         }
-        let metrics = RecompositionMetrics(
-            sourceFileCountBefore: members.count,
-            sourceFileCountAfter: renderedContent == nil && !candidate.suggestionOnly
-                ? members.count
+        return RecompositionMetrics(
+            sourceFileCountBefore: context.members.count,
+            sourceFileCountAfter: renderedContent == nil && !context.candidate.suggestionOnly
+                ? context.members.count
                 : 1,
             totalLinesBefore: totalLines,
             destinationLinesAfter: outputLines
         )
+    }
 
-        let assessment: RecompositionAssessment
+    private func makeAssessment(
+        _ context: RecompositionAssessmentContext,
+        metrics: RecompositionMetrics,
+        blockers: [String],
+        protections: [String],
+        evidence: inout [String]
+    ) -> RecompositionAssessment {
         if !blockers.isEmpty {
-            assessment = .blocked
-        } else if !protections.isEmpty {
-            assessment = .protected
-        } else if candidate.exactOwnerFamily,
-                  destinationDeclaresOwner,
-                  importSets.count == 1,
-                  metrics.traversalReduction >= 2 {
-            assessment = .automatic
-            evidence.append("Every automatic hard predicate is satisfied.")
-            evidence.append("Source traversal decreases by \(metrics.traversalReduction) files.")
-        } else {
-            assessment = .review
+            return .blocked
         }
-
-        let familyID = candidate.configuredFamily?.id ??
-            Self.stableFamilyID(
-                target: target,
-                owner: candidate.owner,
-                destination: candidate.destination
-            )
-        var operations: [RecompositionOperation] = []
-        if (assessment == .automatic || assessment == .review),
-           let renderedContent,
-           destinationInventory?.source != renderedContent ||
-            members.contains(where: { $0.relativePath != candidate.destination }) {
-            let destinationKind: RecompositionOperationKind =
-                destinationInventory == nil ? .create : .replace
-            let replaceID = "\(familyID):\(destinationKind.rawValue):\(candidate.destination)"
-            operations.append(
-                RecompositionOperation(
-                    id: replaceID,
-                    familyID: familyID,
-                    kind: destinationKind,
-                    path: candidate.destination,
-                    expectedSHA256: destinationInventory?.sourceFile.contentSHA256,
-                    outputSHA256: SHA256Digest.hexDigest(renderedContent),
-                    newContent: renderedContent
-                )
-            )
-            for member in members where member.relativePath != candidate.destination {
-                operations.append(
-                    RecompositionOperation(
-                        id: "\(familyID):delete:\(member.relativePath)",
-                        familyID: familyID,
-                        kind: .delete,
-                        path: member.relativePath,
-                        expectedSHA256: member.sourceFile.contentSHA256
-                    )
-                )
-            }
+        if !protections.isEmpty {
+            return .protected
         }
+        guard context.candidate.exactOwnerFamily,
+              context.destinationDeclaresOwner,
+              context.importSets.count == 1,
+              metrics.traversalReduction >= 2 else {
+            return .review
+        }
+        evidence.append("Every automatic hard predicate is satisfied.")
+        evidence.append("Source traversal decreases by \(metrics.traversalReduction) files.")
+        return .automatic
+    }
 
-        let publicMembers = members.map { inventory in
-            RecompositionMember(
+    private func makeFamily(
+        _ context: RecompositionAssessmentContext,
+        topologyByPath: [String: RecompositionResolvedTopology],
+        familyID: String,
+        assessment: RecompositionAssessment,
+        evidence: [String],
+        cautions: [String],
+        blockers: [String],
+        metrics: RecompositionMetrics,
+        operations: [RecompositionOperation]
+    ) -> RecompositionFamily {
+        let members = context.members.map { inventory in
+            let topology = topologyByPath[inventory.relativePath]
+            return RecompositionMember(
                 path: inventory.relativePath,
                 sha256: inventory.sourceFile.contentSHA256,
                 lineCount: inventory.lineCount,
-                target: topologyByPath[inventory.relativePath]?.target ?? "Unknown",
+                target: topology?.target ?? "Unknown",
                 module: Self.moduleName(
                     for: inventory,
-                    fallback: topologyByPath[inventory.relativePath]?.target ?? "Unknown"
+                    fallback: topology?.target ?? "Unknown"
                 ),
-                sourceRole: topologyByPath[inventory.relativePath]?.role ?? .production,
+                sourceRole: topology?.role ?? .production,
                 ranges: inventory.items.map(\.range)
             )
         }
-        let family = RecompositionFamily(
+        return RecompositionFamily(
             id: familyID,
-            owner: candidate.owner,
-            target: target,
-            module: module,
-            sourceRole: role,
-            topologyProvenance: provenance,
-            destination: candidate.destination,
-            members: publicMembers,
+            owner: context.candidate.owner,
+            target: context.target,
+            module: context.module,
+            sourceRole: context.role,
+            topologyProvenance: context.provenance,
+            destination: context.candidate.destination,
+            members: members,
             assessment: assessment,
             evidence: evidence.sorted(),
             cautions: cautions.sorted(),
-            blockers: (blockers + protections).sorted(),
+            blockers: blockers.sorted(),
             metrics: metrics,
             operationIDs: operations.map(\.id).sorted()
         )
-        return (family, operations)
+    }
+
+    private func makeOperations(
+        _ context: RecompositionAssessmentContext,
+        assessment: RecompositionAssessment,
+        renderedContent: String?,
+        familyID: String
+    ) -> [RecompositionOperation] {
+        guard assessment == .automatic || assessment == .review,
+              let renderedContent,
+              context.destinationInventory?.source != renderedContent ||
+                !context.movingMembers.isEmpty else {
+            return []
+        }
+        let kind: RecompositionOperationKind =
+            context.destinationInventory == nil ? .create : .replace
+        var operations = [
+            RecompositionOperation(
+                id: "\(familyID):\(kind.rawValue):\(context.candidate.destination)",
+                familyID: familyID,
+                kind: kind,
+                path: context.candidate.destination,
+                expectedSHA256: context.destinationInventory?.sourceFile.contentSHA256,
+                outputSHA256: SHA256Digest.hexDigest(renderedContent),
+                newContent: renderedContent
+            )
+        ]
+        operations.append(contentsOf: context.movingMembers.map { member in
+            RecompositionOperation(
+                id: "\(familyID):delete:\(member.relativePath)",
+                familyID: familyID,
+                kind: .delete,
+                path: member.relativePath,
+                expectedSHA256: member.sourceFile.contentSHA256
+            )
+        })
+        return operations
+    }
+
+    private static func isOperatorOrPrecedenceGroup(
+        _ item: SourceDocumentInventory.Item
+    ) -> Bool {
+        switch item.kind {
+        case .operatorDeclaration, .precedenceGroupDeclaration:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isTopLevelExecutableStatement(
+        _ item: SourceDocumentInventory.Item
+    ) -> Bool {
+        if case .other = item.kind { return true }
+        return false
     }
 
     private static func isExactExtensionFragment(
@@ -776,15 +946,11 @@ struct RecompositionPlanner {
     }
 
     private static func hasTopLevelCollision(
-        _ inventories: [SourceDocumentInventory],
-        destination: String
+        _ inventories: [SourceDocumentInventory]
     ) -> Bool {
         var observed = Set<String>()
         for inventory in inventories {
-            // The destination's owner declaration remains in place. Extensions
-            // do not declare a new top-level name.
-            for name in inventory.topLevelDeclaredNames
-            where inventory.relativePath != destination || !observed.isEmpty {
+            for name in inventory.topLevelDeclaredNames {
                 if !observed.insert(name).inserted {
                     return true
                 }

@@ -68,7 +68,7 @@
   ],
   "ownership" : "managed",
   "recipe" : "derive-test-double@1",
-  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
   "schema" : 2,
   "sourceSnapshotSHA256" : "72c250075764ede614630f0291580a15787adb7e85f74bfabf3cdeb836990020",
   "topologySHA256" : "1981315a7817fa44ffe48909a673347a3b932308c077827122a63acadac04d71",

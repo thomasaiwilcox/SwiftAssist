@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import Yams
 
 /// A schema-v2 recipe for turning already-exported Apple build artifacts into
 /// project evidence. StrictSwift deliberately does not invoke Xcode or SwiftPM.
@@ -111,6 +112,15 @@ public enum EvidenceProductionError: Error, LocalizedError, Equatable {
 }
 
 public enum ProjectEvidenceProducer {
+    private static let specKeys: Set<String> = ["schema", "format", "producer", "targets"]
+    private static let targetKeys: Set<String> = [
+        "id", "name", "productType", "platform", "configuration",
+        "sources", "coveredRuleIds", "buildSettings", "entitlements",
+        "infoPlist", "privacyManifest", "resources", "persistence",
+        "additionalInputs",
+    ]
+    private static let additionalInputKeys: Set<String> = ["kind", "path"]
+
     private static let projectRuleIds: Set<String> = [
         "apple-build-configuration",
         "apple-bundle-resource",
@@ -158,7 +168,7 @@ public enum ProjectEvidenceProducer {
         var targets: [ProjectTargetEvidence] = []
         var coveredTargetIds: [String: [String]] = [:]
         for target in spec.targets.sorted(by: { $0.id < $1.id }) {
-            let evidence = try generate(target: target, projectRoot: root)
+            let evidence = try generateTarget(target, projectRoot: root)
             targets.append(evidence)
             for ruleId in target.coveredRuleIds {
                 coveredTargetIds[ruleId, default: []].append(target.id)
@@ -179,8 +189,8 @@ public enum ProjectEvidenceProducer {
         )
     }
 
-    private static func generate(
-        target: ProjectEvidenceGenerationTarget,
+    private static func generateTarget(
+        _ target: ProjectEvidenceGenerationTarget,
         projectRoot: URL
     ) throws -> ProjectTargetEvidence {
         for value in [target.id, target.name, target.productType, target.platform, target.configuration] {
@@ -211,50 +221,24 @@ public enum ProjectEvidenceProducer {
             return ProjectEvidenceSource(path: path, sha256: SHA256Digest.hexDigest(data))
         }
 
-        var inputs: [ProjectEvidenceInput] = []
-        func record(_ kind: ProjectEvidenceInputKind, _ path: String?) throws -> Data? {
-            guard let path else { return nil }
-            let data = try EvidenceInputPath.read(path, projectRoot: projectRoot)
-            inputs.append(ProjectEvidenceInput(
-                kind: kind,
-                path: path,
-                sha256: SHA256Digest.hexDigest(data)
-            ))
-            return data
-        }
+        let artifacts = try readArtifacts(for: target, projectRoot: projectRoot)
 
-        let buildSettingsData = try record(.buildSettings, target.buildSettings)
-        let entitlementsData = try record(.entitlements, target.entitlements)
-        let infoPlistData = try record(.infoPlist, target.infoPlist)
-        let privacyData = try record(.privacyManifest, target.privacyManifest)
-        let resourcesData = try record(.validationOutput, target.resources)
-        let persistenceData = try record(.dataModel, target.persistence)
-        for additional in target.additionalInputs ?? [] {
-            _ = try record(additional.kind, additional.path)
-        }
-        let paths = inputs.map(\.path)
-        guard Set(paths).count == paths.count else {
-            throw EvidenceProductionError.invalidSpec(
-                "target '\(target.id)' references the same input path more than once"
-            )
-        }
-
-        let buildSettings = try parseArtifact(buildSettingsData, path: target.buildSettings) {
+        let buildSettings = try parseArtifact(artifacts.buildSettings, path: target.buildSettings) {
             try parseBuildSettings($0, path: $1, targetName: target.name)
         } ?? [:]
-        let entitlements = try parseArtifact(entitlementsData, path: target.entitlements) {
+        let entitlements = try parseArtifact(artifacts.entitlements, path: target.entitlements) {
             try parseFlattenedPlist($0, path: $1)
         } ?? [:]
-        let infoPlist = try parseArtifact(infoPlistData, path: target.infoPlist) {
+        let infoPlist = try parseArtifact(artifacts.infoPlist, path: target.infoPlist) {
             try parseFlattenedPlist($0, path: $1)
         } ?? [:]
-        let privacyTypes = try parseArtifact(privacyData, path: target.privacyManifest) {
+        let privacyTypes = try parseArtifact(artifacts.privacyManifest, path: target.privacyManifest) {
             try parsePrivacyAccessedAPITypes($0, path: $1)
         } ?? []
-        let resources = try parseArtifact(resourcesData, path: target.resources) {
+        let resources = try parseArtifact(artifacts.resources, path: target.resources) {
             try parseStringList($0, path: $1, objectKey: "resources")
         } ?? []
-        let persistence = try parseArtifact(persistenceData, path: target.persistence) {
+        let persistence = try parseArtifact(artifacts.persistence, path: target.persistence) {
             try parseStringDictionary($0, path: $1)
         } ?? [:]
 
@@ -281,9 +265,61 @@ public enum ProjectEvidenceProducer {
             factsSHA256: try facts.canonicalSHA256(),
             facts: facts,
             sources: sources,
-            inputs: inputs.sorted { lhs, rhs in
+            inputs: artifacts.inputs.sorted { lhs, rhs in
                 lhs.path == rhs.path ? lhs.kind.rawValue < rhs.kind.rawValue : lhs.path < rhs.path
             }
+        )
+    }
+
+    private struct TargetArtifacts {
+        let inputs: [ProjectEvidenceInput]
+        let buildSettings: Data?
+        let entitlements: Data?
+        let infoPlist: Data?
+        let privacyManifest: Data?
+        let resources: Data?
+        let persistence: Data?
+    }
+
+    private static func readArtifacts(
+        for target: ProjectEvidenceGenerationTarget,
+        projectRoot: URL
+    ) throws -> TargetArtifacts {
+        var inputs: [ProjectEvidenceInput] = []
+        func record(_ kind: ProjectEvidenceInputKind, _ path: String?) throws -> Data? {
+            guard let path else { return nil }
+            let data = try EvidenceInputPath.read(path, projectRoot: projectRoot)
+            inputs.append(ProjectEvidenceInput(
+                kind: kind,
+                path: path,
+                sha256: SHA256Digest.hexDigest(data)
+            ))
+            return data
+        }
+
+        let buildSettings = try record(.buildSettings, target.buildSettings)
+        let entitlements = try record(.entitlements, target.entitlements)
+        let infoPlist = try record(.infoPlist, target.infoPlist)
+        let privacyManifest = try record(.privacyManifest, target.privacyManifest)
+        let resources = try record(.validationOutput, target.resources)
+        let persistence = try record(.dataModel, target.persistence)
+        for additional in target.additionalInputs ?? [] {
+            _ = try record(additional.kind, additional.path)
+        }
+        let paths = inputs.map(\.path)
+        guard Set(paths).count == paths.count else {
+            throw EvidenceProductionError.invalidSpec(
+                "target '\(target.id)' references the same input path more than once"
+            )
+        }
+        return TargetArtifacts(
+            inputs: inputs,
+            buildSettings: buildSettings,
+            entitlements: entitlements,
+            infoPlist: infoPlist,
+            privacyManifest: privacyManifest,
+            resources: resources,
+            persistence: persistence
         )
     }
 
@@ -528,6 +564,9 @@ public enum ProjectEvidenceProducer {
     }
 
     private static func jsonObject(_ data: Data, path: String) throws -> Any {
+        try rejectDuplicateJSONKeys(data) {
+            EvidenceProductionError.invalidArtifact(path: path, detail: $0)
+        }
         do {
             return try JSONSerialization.jsonObject(with: data)
         } catch {
@@ -554,6 +593,7 @@ public enum ProjectEvidenceProducer {
     }
 
     private static func validateSpecShape(_ data: Data) throws {
+        try rejectDuplicateJSONKeys(data) { EvidenceProductionError.invalidSpec($0) }
         let raw: Any
         do {
             raw = try JSONSerialization.jsonObject(with: data)
@@ -571,31 +611,40 @@ public enum ProjectEvidenceProducer {
         }
         try rejectUnknownKeys(
             object,
-            allowed: ["schema", "format", "producer", "targets"],
+            allowed: specKeys,
             path: "spec"
         )
         if let targets = object["targets"] as? [[String: Any]] {
             for (index, target) in targets.enumerated() {
                 try rejectUnknownKeys(
                     target,
-                    allowed: [
-                        "id", "name", "productType", "platform", "configuration",
-                        "sources", "coveredRuleIds", "buildSettings", "entitlements",
-                        "infoPlist", "privacyManifest", "resources", "persistence",
-                        "additionalInputs",
-                    ],
+                    allowed: targetKeys,
                     path: "targets[\(index)]"
                 )
                 if let inputs = target["additionalInputs"] as? [[String: Any]] {
                     for (inputIndex, input) in inputs.enumerated() {
                         try rejectUnknownKeys(
                             input,
-                            allowed: ["kind", "path"],
+                            allowed: additionalInputKeys,
                             path: "targets[\(index)].additionalInputs[\(inputIndex)]"
                         )
                     }
                 }
             }
+        }
+    }
+
+    private static func rejectDuplicateJSONKeys(
+        _ data: Data,
+        error makeError: (String) -> EvidenceProductionError
+    ) throws {
+        guard let source = String(data: data, encoding: .utf8) else {
+            throw makeError("JSON is not valid UTF-8")
+        }
+        do {
+            _ = try Yams.load(yaml: source)
+        } catch {
+            throw makeError(error.localizedDescription)
         }
     }
 

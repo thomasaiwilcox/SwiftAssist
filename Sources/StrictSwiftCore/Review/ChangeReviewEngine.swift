@@ -36,232 +36,11 @@ public struct ChangeReviewEngine: Sendable {
     }
 
     public func review(_ request: ChangeReviewRequest) async throws -> ChangeReviewReport {
-        guard isValidISODate(request.evaluationDate) else {
-            throw ReviewError.invalidRequest("evaluationDate must be a valid YYYY-MM-DD date")
-        }
-        guard (request.baseRevision == nil) != (request.beforeDirectory == nil) else {
-            throw ReviewError.invalidRequest("select exactly one of baseRevision or beforeDirectory")
-        }
-        let candidateRoot = request.projectRoot.resolvingSymlinksInPath().standardizedFileURL
-        let configuration = try Configuration.discoverAndLoad(in: candidateRoot)
-        let policy: ReviewPolicy?
-        if let explicit = request.policy {
-            policy = explicit
-        } else {
-            policy = try ReviewDocumentLoader.discoverPolicy(in: candidateRoot)
-        }
-
-        let shadow: VerificationWorkspace?
-        let baseRoot: URL
-        let baseLabel: String
-        if let beforeDirectory = request.beforeDirectory {
-            shadow = nil
-            baseRoot = beforeDirectory.resolvingSymlinksInPath().standardizedFileURL
-            baseLabel = baseRoot.path
-        } else if let revision = request.baseRevision {
-            do {
-                let materialized = try VerificationWorkspace.create(
-                    projectRoot: candidateRoot,
-                    revision: revision,
-                    overlayCurrentContent: false
-                )
-                shadow = materialized
-                baseRoot = materialized.root
-                baseLabel = materialized.revisionIdentity ?? revision
-            } catch {
-                throw ReviewError.baselineUnavailable(error.localizedDescription)
-            }
-        } else {
-            throw ReviewError.invalidRequest("a baseline is required")
-        }
-        defer { shadow?.cleanup() }
-
-        let baseContent = try contentSnapshot(at: baseRoot)
-        let candidateContent = try contentSnapshot(at: candidateRoot)
-        let loader = WorkspaceLoader()
-        async let baseWorkspaceValue = loader.load(projectRoot: baseRoot, configuration: configuration)
-        async let candidateWorkspaceValue = loader.load(projectRoot: candidateRoot, configuration: configuration)
-        let (baseWorkspace, candidateWorkspace) = try await (baseWorkspaceValue, candidateWorkspaceValue)
-        for reference in request.benchmarkRuns {
-            try reference.run.validate()
-            guard SHA256Digest.isCanonicalHexDigest(reference.sha256) else {
-                throw ReviewError.invalidRequest("benchmark '\(reference.path)' has an invalid artifact hash")
-            }
-            guard reference.run.sourceSnapshotSHA256 == candidateWorkspace.sourceSnapshotSHA256 else {
-                throw ReviewError.invalidRequest("benchmark '\(reference.path)' is stale for the candidate source snapshot")
-            }
-        }
-        let lineage = try validatedLineage(in: candidateWorkspace)
-        let configuredGeneratedRoots = try configuredGeneratedRoots(in: candidateRoot)
-        let representationRegistry = try RepresentationRegistry.discover(in: candidateRoot)
-
-        let fileDeltas = classify(
-            fileDeltas(base: baseContent.entries, candidate: candidateContent.entries),
-            base: baseWorkspace,
-            candidate: candidateWorkspace,
-            managedPaths: Set(lineage.managedPaths),
-            configuredGeneratedRoots: configuredGeneratedRoots
-        )
-        let declarationDeltas = declarationDeltas(
-            base: baseWorkspace,
-            candidate: candidateWorkspace
-        )
-        let conformanceDeltas = conformanceDeltas(base: baseWorkspace, candidate: candidateWorkspace)
-        let dependencyDeltas = dependencyDeltas(base: baseWorkspace, candidate: candidateWorkspace)
-        let changedPaths = Set(fileDeltas.compactMap { $0.kind == .removed ? nil : $0.path })
-        let analysis = try await Analyzer(
-            configuration: configuration,
-            projectRoot: candidateRoot
-        ).analyzeDetailed(snapshot: candidateWorkspace)
-        let findings = analysis.violations.compactMap { violation -> ReviewFindingLead? in
-            let path = WorkspaceLoader.relativePath(violation.location.file, from: candidateRoot)
-            guard changedPaths.contains(path) else { return nil }
-            return ReviewFindingLead(
-                stableID: violation.stableId,
-                ruleID: violation.ruleId,
-                path: path,
-                line: violation.location.line,
-                message: violation.message,
-                evidence: violation.evidence,
-                provenance: violation.provenance,
-                gateable: violation.gateable
-            )
-        }.sorted { ($0.path, $0.line, $0.ruleID) < ($1.path, $1.line, $1.ruleID) }
-        let duplicationPackets = uniqueDuplicationPackets(analysis.violations)
-        let fragmentationPackets = uniqueFragmentationPackets(analysis.violations)
-
-        let metrics = metrics(
-            files: fileDeltas,
-            declarations: declarationDeltas,
-            dependencies: dependencyDeltas,
-            base: baseWorkspace,
-            candidate: candidateWorkspace
-        )
-        let policyResults = evaluate(
-            policy: policy,
-            metrics: metrics,
-            workspace: candidateWorkspace,
-            evaluationDate: request.evaluationDate
-        )
-        let requirements = evaluate(
-            specification: request.specification,
-            metrics: metrics,
-            declarations: declarationDeltas,
-            workspace: candidateWorkspace,
-            changedPaths: Array(Set(fileDeltas.flatMap { [$0.path, $0.previousPath].compactMap { $0 } })).sorted()
-        )
-        let advisory = advisoryLeads(
-            declarationDeltas: declarationDeltas,
-            metrics: metrics,
-            workspace: candidateWorkspace
-        )
-        let patternComparisons = patternComparisons(
-            declarationDeltas: declarationDeltas, workspace: candidateWorkspace,
-            policy: policy, evaluationDate: request.evaluationDate
-        )
-        let conceptualOverlap = conceptualOverlapCandidates(
-            declarationDeltas: declarationDeltas, workspace: candidateWorkspace,
-            representations: representationRegistry, policy: policy
-        )
-        let evidenceRecords = reviewEvidenceRecords(
-            files: fileDeltas, findings: findings, policyResults: policyResults,
-            requirements: requirements, lineage: lineage.artifacts,
-            benchmarks: request.benchmarkRuns
-        )
-        let health = healthReport(
-            workspace: candidateWorkspace,
-            configuration: configuration,
-            policy: policy,
-            analysis: analysis,
-            featureFileCount: request.specification == nil ? nil : fileDeltas.filter { $0.kind != .removed }.count,
-            managedBytes: lineage.managedBytes,
-            benchmarkRuns: request.benchmarkRuns,
-            executionDurations: lineage.commandDurationsMilliseconds,
-            conceptualOverlapCount: conceptualOverlap.count
-        )
-        var limitations = [
-            "Architectural similarity and disproportionate-change leads are syntax-derived and advisory.",
-            "Product behaviour is unproven unless a feature requirement names independently executed evidence.",
-            "Finding IDs are reported for correlation; unmatched findings are not labelled newly introduced.",
-            "The review command is read-only and does not authorise transformations.",
-        ]
-        limitations += candidateWorkspace.capabilities.filter { !$0.authoritative }.map {
-            "Capability \($0.capability.rawValue) is \($0.availability.rawValue) and non-authoritative: \($0.detail)"
-        }
-        limitations += analysis.skippedRules.map {
-            "Rule \($0.ruleId) abstained: \($0.reason)"
-        }
-        limitations += analysis.classificationWarnings
-        if let reason = analysis.semanticStatus.degradationReason {
-            limitations.append(
-                "Semantic analysis degraded from \(analysis.semanticStatus.requestedMode.rawValue) to \(analysis.semanticStatus.effectiveMode.rawValue): \(reason)"
-            )
-        }
-        if repositoryUsesGitLFS(candidateRoot) {
-            limitations.append(
-                "Git LFS objects are never fetched by review; repository-content identity binds the pointer or materialized bytes present in each local snapshot."
-            )
-        }
-        limitations = Array(Set(limitations)).sorted()
-        return ChangeReviewReport(
-            schemaVersion: ChangeReviewReport.currentSchemaVersion,
-            format: "swiftassist-change-review",
-            proposalReference: ReviewProposalReference(
-                relevantSections: [
-                    "§6.1 review change", "§7 Persisted artifacts and bindings",
-                    "§10 Change inventory and proportionality", "§15 Evidence and gating model",
-                ]
-            ),
-            toolVersion: SwiftAssistVersion.current,
-            base: baseLabel,
-            candidate: candidateRoot.path,
-            evaluationDate: request.evaluationDate,
-            baseSnapshotSHA256: baseContent.sha256,
-            candidateSnapshotSHA256: candidateContent.sha256,
-            baseSourceSnapshotSHA256: baseWorkspace.sourceSnapshotSHA256,
-            candidateSourceSnapshotSHA256: candidateWorkspace.sourceSnapshotSHA256,
-            baseTopologySHA256: baseWorkspace.topologySHA256,
-            candidateTopologySHA256: candidateWorkspace.topologySHA256,
-            analysisConfigurationSHA256: configurationIdentity(configuration, root: candidateRoot),
-            ruleRegistrySHA256: SHA256Digest.hexDigest(RuleEngine.defaultRegistry.fingerprint),
-            reviewPolicySHA256: documentIdentity(policy),
-            featureSpecificationSHA256: request.specification.map { documentIdentity($0) },
-            benchmarkSHA256: request.benchmarkRuns.map(\.sha256).sorted(),
-            excludedRoots: Self.excludedComponents.sorted() + [
-                ".swiftassist/artifacts", ".swiftassist/runs",
-                ".swiftassist/reviews", ".strictswift/artifacts",
-                ".strictswift/runs", ".strictswift/reviews",
-            ],
-            files: fileDeltas,
-            declarations: declarationDeltas,
-            conformances: conformanceDeltas,
-            dependencies: dependencyDeltas,
-            metrics: metrics,
-            policyResults: policyResults,
-            requirements: requirements,
-            findings: findings,
-            capabilities: candidateWorkspace.capabilities.sorted { $0.capability.rawValue < $1.capability.rawValue },
-            skippedRules: analysis.skippedRules,
-            semanticStatus: ReviewSemanticStatus(
-                requestedMode: analysis.semanticStatus.requestedMode,
-                effectiveMode: analysis.semanticStatus.effectiveMode,
-                configurationSource: analysis.semanticStatus.configurationSource,
-                degradationReason: analysis.semanticStatus.degradationReason
-            ),
-            evidenceRecords: evidenceRecords,
-            duplicationPackets: duplicationPackets,
-            fragmentationPackets: fragmentationPackets,
-            linkedArtifacts: lineage.artifacts,
-            linkedBenchmarks: request.benchmarkRuns.sorted { ($0.run.taskID, $0.run.method.rawValue, $0.path) < ($1.run.taskID, $1.run.method.rawValue, $1.path) },
-            patternComparisons: patternComparisons,
-            conceptualOverlap: conceptualOverlap,
-            advisoryLeads: advisory,
-            limitations: limitations,
-            health: health,
-            passed: policyResults.allSatisfy(\.passed) &&
-                requirements.allSatisfy { $0.outcome != .violated } &&
-                !findings.contains(where: \.gateable)
-        )
+        let prepared = try prepareReview(request)
+        defer { prepared.shadow?.cleanup() }
+        let inventory = try await buildInventory(request: request, prepared: prepared)
+        let evidence = try await collectEvidence(request: request, prepared: prepared, inventory: inventory)
+        return makeReport(request: request, prepared: prepared, inventory: inventory, evidence: evidence)
     }
 
     public static func compare(
@@ -369,6 +148,63 @@ public struct ChangeReviewEngine: Sendable {
 }
 
 private extension ChangeReviewEngine {
+    struct PreparedReview {
+        let candidateRoot: URL
+        let configuration: Configuration
+        let policy: ReviewPolicy?
+        let baseRoot: URL
+        let baseLabel: String
+        let shadow: VerificationWorkspace?
+    }
+
+    struct ReviewInventory {
+        let baseContent: ContentSnapshot
+        let candidateContent: ContentSnapshot
+        let baseWorkspace: WorkspaceSnapshot
+        let candidateWorkspace: WorkspaceSnapshot
+        let lineage: ValidatedLineage
+        let representations: RepresentationRegistry?
+        let files: [ReviewFileDelta]
+        let declarations: [ReviewDeclarationDelta]
+        let conformances: [ReviewConformanceDelta]
+        let dependencies: [ReviewDependencyDelta]
+    }
+
+    struct ReviewEvidence {
+        let analysis: AnalyzerResult
+        let findings: [ReviewFindingLead]
+        let duplicationPackets: [DuplicationDecisionPacket]
+        let fragmentationPackets: [RecompositionDecisionPacket]
+        let metrics: ReviewMetrics
+        let policyResults: [ReviewPolicyResult]
+        let requirements: [ReviewRequirementResult]
+        let advisory: [String]
+        let patternComparisons: [ReviewPatternComparison]
+        let conceptualOverlap: [ReviewConceptualOverlapCandidate]
+        let evidenceRecords: [ReviewEvidenceRecord]
+        let health: RepositoryHealthReport
+        let limitations: [String]
+    }
+
+    struct RepositoryHealthIdentity {
+        let scopeSHA256: String
+        let policySHA256: String
+        let configurationSHA256: String
+        let registrySHA256: String
+    }
+
+    struct RepositoryHealthCounts {
+        let productionLines: Int
+        let publicSymbols: Int
+        let protocols: Int
+        let singleConformerProtocols: Int
+        let dependencyEdges: Int
+        let dependencyCycles: Int
+        let topologyIsAuthoritative: Bool
+        let duplicationPackets: [DuplicationDecisionPacket]
+        let fragmentationPackets: Int
+    }
+
     struct ContentSnapshot {
         let entries: [ReviewContentEntry]
         let sha256: String
@@ -386,14 +222,327 @@ private extension ChangeReviewEngine {
         "DerivedData", "Carthage", "Pods", "node_modules",
     ]
 
-    func isValidISODate(_ value: String) -> Bool {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .iso8601)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.isLenient = false
-        return formatter.date(from: value).map { formatter.string(from: $0) == value } ?? false
+    func prepareReview(_ request: ChangeReviewRequest) throws -> PreparedReview {
+        guard isValidReviewDate(request.evaluationDate) else {
+            throw ReviewError.invalidRequest("evaluationDate must be a valid YYYY-MM-DD date")
+        }
+        guard (request.baseRevision == nil) != (request.beforeDirectory == nil) else {
+            throw ReviewError.invalidRequest("select exactly one of baseRevision or beforeDirectory")
+        }
+        if let policy = request.policy {
+            try ReviewDocumentLoader.validate(policy)
+        }
+        if let specification = request.specification {
+            try ReviewDocumentLoader.validate(specification)
+        }
+
+        let candidateRoot = request.projectRoot.resolvingSymlinksInPath().standardizedFileURL
+        let configuration = try Configuration.discoverAndLoad(in: candidateRoot)
+        let policy = try request.policy ?? ReviewDocumentLoader.discoverPolicy(in: candidateRoot)
+        if let beforeDirectory = request.beforeDirectory {
+            let baseRoot = beforeDirectory.resolvingSymlinksInPath().standardizedFileURL
+            return PreparedReview(
+                candidateRoot: candidateRoot, configuration: configuration, policy: policy,
+                baseRoot: baseRoot, baseLabel: baseRoot.path, shadow: nil
+            )
+        }
+        guard let revision = request.baseRevision else {
+            throw ReviewError.invalidRequest("a baseline is required")
+        }
+        do {
+            let shadow = try VerificationWorkspace.create(
+                projectRoot: candidateRoot,
+                revision: revision,
+                overlayCurrentContent: false
+            )
+            return PreparedReview(
+                candidateRoot: candidateRoot, configuration: configuration, policy: policy,
+                baseRoot: shadow.root, baseLabel: shadow.revisionIdentity ?? revision, shadow: shadow
+            )
+        } catch {
+            throw ReviewError.baselineUnavailable(error.localizedDescription)
+        }
+    }
+
+    func buildInventory(
+        request: ChangeReviewRequest,
+        prepared: PreparedReview
+    ) async throws -> ReviewInventory {
+        let baseContent = try contentSnapshot(at: prepared.baseRoot)
+        let candidateContent = try contentSnapshot(at: prepared.candidateRoot)
+        let loader = WorkspaceLoader()
+        let baseRoot = prepared.baseRoot
+        let candidateRoot = prepared.candidateRoot
+        let configuration = prepared.configuration
+        async let baseValue = loader.load(
+            projectRoot: baseRoot,
+            configuration: configuration
+        )
+        async let candidateValue = loader.load(
+            projectRoot: candidateRoot,
+            configuration: configuration
+        )
+        let (baseWorkspace, candidateWorkspace) = try await (baseValue, candidateValue)
+        try validateBenchmarks(request.benchmarkRuns, candidate: candidateWorkspace)
+
+        let lineage = try validatedLineage(in: candidateWorkspace)
+        let generatedRoots = try configuredGeneratedRoots(in: prepared.candidateRoot)
+        let files = classify(
+            fileDeltas(base: baseContent.entries, candidate: candidateContent.entries),
+            base: baseWorkspace,
+            candidate: candidateWorkspace,
+            managedPaths: Set(lineage.managedPaths),
+            configuredGeneratedRoots: generatedRoots
+        )
+        return ReviewInventory(
+            baseContent: baseContent,
+            candidateContent: candidateContent,
+            baseWorkspace: baseWorkspace,
+            candidateWorkspace: candidateWorkspace,
+            lineage: lineage,
+            representations: try RepresentationRegistry.discover(in: prepared.candidateRoot),
+            files: files,
+            declarations: declarationDeltas(base: baseWorkspace, candidate: candidateWorkspace),
+            conformances: conformanceDeltas(base: baseWorkspace, candidate: candidateWorkspace),
+            dependencies: dependencyDeltas(base: baseWorkspace, candidate: candidateWorkspace)
+        )
+    }
+
+    func validateBenchmarks(
+        _ references: [ReviewBenchmarkReference],
+        candidate: WorkspaceSnapshot
+    ) throws {
+        for reference in references {
+            try reference.run.validate()
+            guard SHA256Digest.isCanonicalHexDigest(reference.sha256) else {
+                throw ReviewError.invalidRequest("benchmark '\(reference.path)' has an invalid artifact hash")
+            }
+            guard reference.run.sourceSnapshotSHA256 == candidate.sourceSnapshotSHA256 else {
+                throw ReviewError.invalidRequest("benchmark '\(reference.path)' is stale for the candidate source snapshot")
+            }
+        }
+    }
+
+    func collectEvidence(
+        request: ChangeReviewRequest,
+        prepared: PreparedReview,
+        inventory: ReviewInventory
+    ) async throws -> ReviewEvidence {
+        let analysis = try await Analyzer(
+            configuration: prepared.configuration,
+            projectRoot: prepared.candidateRoot
+        ).analyzeDetailed(snapshot: inventory.candidateWorkspace)
+        let findings = changedFindings(
+            violations: analysis.violations,
+            files: inventory.files,
+            candidateRoot: prepared.candidateRoot
+        )
+        let metrics = metrics(
+            files: inventory.files,
+            declarations: inventory.declarations,
+            dependencies: inventory.dependencies,
+            base: inventory.baseWorkspace,
+            candidate: inventory.candidateWorkspace
+        )
+        let policyResults = evaluate(
+            policy: prepared.policy,
+            metrics: metrics,
+            workspace: inventory.candidateWorkspace,
+            evaluationDate: request.evaluationDate
+        )
+        let requirements = evaluate(
+            specification: request.specification,
+            metrics: metrics,
+            declarations: inventory.declarations,
+            workspace: inventory.candidateWorkspace,
+            changedPaths: allChangedPaths(inventory.files)
+        )
+        let comparisons = patternComparisons(
+            declarationDeltas: inventory.declarations,
+            workspace: inventory.candidateWorkspace,
+            policy: prepared.policy,
+            evaluationDate: request.evaluationDate
+        )
+        let overlap = conceptualOverlapCandidates(
+            declarationDeltas: inventory.declarations,
+            workspace: inventory.candidateWorkspace,
+            representations: inventory.representations,
+            policy: prepared.policy
+        )
+        return ReviewEvidence(
+            analysis: analysis,
+            findings: findings,
+            duplicationPackets: uniqueDuplicationPackets(analysis.violations),
+            fragmentationPackets: uniqueFragmentationPackets(analysis.violations),
+            metrics: metrics,
+            policyResults: policyResults,
+            requirements: requirements,
+            advisory: advisoryLeads(
+                declarationDeltas: inventory.declarations,
+                metrics: metrics,
+                workspace: inventory.candidateWorkspace
+            ),
+            patternComparisons: comparisons,
+            conceptualOverlap: overlap,
+            evidenceRecords: reviewEvidenceRecords(
+                files: inventory.files,
+                findings: findings,
+                policyResults: policyResults,
+                requirements: requirements,
+                lineage: inventory.lineage.artifacts,
+                benchmarks: request.benchmarkRuns
+            ),
+            health: healthReport(
+                workspace: inventory.candidateWorkspace,
+                configuration: prepared.configuration,
+                policy: prepared.policy,
+                analysis: analysis,
+                featureFileCount: request.specification == nil
+                    ? nil
+                    : inventory.files.filter { $0.kind != .removed }.count,
+                managedBytes: inventory.lineage.managedBytes,
+                benchmarkRuns: request.benchmarkRuns,
+                executionDurations: inventory.lineage.commandDurationsMilliseconds,
+                conceptualOverlapCount: overlap.count
+            ),
+            limitations: reviewLimitations(
+                analysis: analysis,
+                workspace: inventory.candidateWorkspace,
+                candidateRoot: prepared.candidateRoot
+            )
+        )
+    }
+
+    func changedFindings(
+        violations: [Violation],
+        files: [ReviewFileDelta],
+        candidateRoot: URL
+    ) -> [ReviewFindingLead] {
+        let changedPaths = Set(files.compactMap { $0.kind == .removed ? nil : $0.path })
+        return violations.compactMap { violation -> ReviewFindingLead? in
+            let path = WorkspaceLoader.relativePath(violation.location.file, from: candidateRoot)
+            guard changedPaths.contains(path) else { return nil }
+            return ReviewFindingLead(
+                stableID: violation.stableId,
+                ruleID: violation.ruleId,
+                path: path,
+                line: violation.location.line,
+                message: violation.message,
+                evidence: violation.evidence,
+                provenance: violation.provenance,
+                gateable: violation.gateable
+            )
+        }.sorted { ($0.path, $0.line, $0.ruleID) < ($1.path, $1.line, $1.ruleID) }
+    }
+
+    func allChangedPaths(_ files: [ReviewFileDelta]) -> [String] {
+        Array(Set(files.flatMap { [$0.path, $0.previousPath].compactMap { $0 } })).sorted()
+    }
+
+    func reviewLimitations(
+        analysis: AnalyzerResult,
+        workspace: WorkspaceSnapshot,
+        candidateRoot: URL
+    ) -> [String] {
+        var limitations = [
+            "Architectural similarity and disproportionate-change leads are syntax-derived and advisory.",
+            "Product behaviour is unproven unless a feature requirement names independently executed evidence.",
+            "Finding IDs are reported for correlation; unmatched findings are not labelled newly introduced.",
+            "The review command is read-only and does not authorise transformations.",
+        ]
+        limitations += workspace.capabilities.filter { !$0.authoritative }.map {
+            "Capability \($0.capability.rawValue) is \($0.availability.rawValue) and non-authoritative: \($0.detail)"
+        }
+        limitations += analysis.skippedRules.map {
+            "Rule \($0.ruleId) abstained: \($0.reason)"
+        }
+        limitations += analysis.classificationWarnings
+        if let reason = analysis.semanticStatus.degradationReason {
+            limitations.append(
+                "Semantic analysis degraded from \(analysis.semanticStatus.requestedMode.rawValue) to \(analysis.semanticStatus.effectiveMode.rawValue): \(reason)"
+            )
+        }
+        if repositoryUsesGitLFS(candidateRoot) {
+            limitations.append(
+                "Git LFS objects are never fetched by review; repository-content identity binds the pointer or materialized bytes present in each local snapshot."
+            )
+        }
+        return Array(Set(limitations)).sorted()
+    }
+
+    func makeReport(
+        request: ChangeReviewRequest,
+        prepared: PreparedReview,
+        inventory: ReviewInventory,
+        evidence: ReviewEvidence
+    ) -> ChangeReviewReport {
+        ChangeReviewReport(
+            schemaVersion: ChangeReviewReport.currentSchemaVersion,
+            format: "swiftassist-change-review",
+            proposalReference: ReviewProposalReference(
+                relevantSections: [
+                    "§6.1 review change", "§7 Persisted artifacts and bindings",
+                    "§10 Change inventory and proportionality", "§15 Evidence and gating model",
+                ]
+            ),
+            toolVersion: SwiftAssistVersion.current,
+            base: prepared.baseLabel,
+            candidate: prepared.candidateRoot.path,
+            evaluationDate: request.evaluationDate,
+            baseSnapshotSHA256: inventory.baseContent.sha256,
+            candidateSnapshotSHA256: inventory.candidateContent.sha256,
+            baseSourceSnapshotSHA256: inventory.baseWorkspace.sourceSnapshotSHA256,
+            candidateSourceSnapshotSHA256: inventory.candidateWorkspace.sourceSnapshotSHA256,
+            baseTopologySHA256: inventory.baseWorkspace.topologySHA256,
+            candidateTopologySHA256: inventory.candidateWorkspace.topologySHA256,
+            analysisConfigurationSHA256: configurationIdentity(
+                prepared.configuration,
+                root: prepared.candidateRoot
+            ),
+            ruleRegistrySHA256: SHA256Digest.hexDigest(RuleEngine.defaultRegistry.fingerprint),
+            reviewPolicySHA256: documentIdentity(prepared.policy),
+            featureSpecificationSHA256: request.specification.map { documentIdentity($0) },
+            benchmarkSHA256: request.benchmarkRuns.map(\.sha256).sorted(),
+            excludedRoots: Self.excludedComponents.sorted() + [
+                ".swiftassist/artifacts", ".swiftassist/runs",
+                ".swiftassist/reviews", ".strictswift/artifacts",
+                ".strictswift/runs", ".strictswift/reviews",
+            ],
+            files: inventory.files,
+            declarations: inventory.declarations,
+            conformances: inventory.conformances,
+            dependencies: inventory.dependencies,
+            metrics: evidence.metrics,
+            policyResults: evidence.policyResults,
+            requirements: evidence.requirements,
+            findings: evidence.findings,
+            capabilities: inventory.candidateWorkspace.capabilities.sorted {
+                $0.capability.rawValue < $1.capability.rawValue
+            },
+            skippedRules: evidence.analysis.skippedRules,
+            semanticStatus: ReviewSemanticStatus(
+                requestedMode: evidence.analysis.semanticStatus.requestedMode,
+                effectiveMode: evidence.analysis.semanticStatus.effectiveMode,
+                configurationSource: evidence.analysis.semanticStatus.configurationSource,
+                degradationReason: evidence.analysis.semanticStatus.degradationReason
+            ),
+            evidenceRecords: evidence.evidenceRecords,
+            duplicationPackets: evidence.duplicationPackets,
+            fragmentationPackets: evidence.fragmentationPackets,
+            linkedArtifacts: inventory.lineage.artifacts,
+            linkedBenchmarks: request.benchmarkRuns.sorted {
+                ($0.run.taskID, $0.run.method.rawValue, $0.path) <
+                    ($1.run.taskID, $1.run.method.rawValue, $1.path)
+            },
+            patternComparisons: evidence.patternComparisons,
+            conceptualOverlap: evidence.conceptualOverlap,
+            advisoryLeads: evidence.advisory,
+            limitations: evidence.limitations,
+            health: evidence.health,
+            passed: evidence.policyResults.allSatisfy(\.passed) &&
+                evidence.requirements.allSatisfy { $0.outcome != .violated } &&
+                !evidence.findings.contains(where: \.gateable)
+        )
     }
 
     func validatedLineage(in workspace: WorkspaceSnapshot) throws -> ValidatedLineage {
@@ -405,6 +554,7 @@ private extension ChangeReviewEngine {
         }
         var plans: [String: SavedPlan] = [:]
         var proofValues: [(path: String, data: Data, proof: TransformationProofBundle)] = []
+        let decoder = JSONDecoder()
         for directoryName in [".swiftassist", ".strictswift"] {
             let directory = workspace.projectRoot.appendingPathComponent(directoryName)
             guard let enumerator = FileManager.default.enumerator(
@@ -416,7 +566,7 @@ private extension ChangeReviewEngine {
                 guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
                 let data = try Data(contentsOf: url)
                 let path = WorkspaceLoader.relativePath(url, from: workspace.projectRoot)
-                if let plan = try? JSONDecoder().decode(TransformationPlan.self, from: data),
+                if let plan = try? decoder.decode(TransformationPlan.self, from: data),
                    (try? plan.validateContract()) != nil, plan.ownership == .managed {
                     let hash = SHA256Digest.hexDigest(data)
                     let managed = plan.operations.compactMap { operation -> String? in
@@ -435,7 +585,7 @@ private extension ChangeReviewEngine {
                     plans[hash] = SavedPlan(
                         plan: plan, path: path, sha256: hash, managedPaths: managed.sorted()
                     )
-                } else if let proof = try? JSONDecoder().decode(TransformationProofBundle.self, from: data),
+                } else if let proof = try? decoder.decode(TransformationProofBundle.self, from: data),
                           proof.schemaVersion == 1,
                           proof.format == "swiftassist-transformation-proof",
                           SHA256Digest.isCanonicalHexDigest(proof.planSHA256),
@@ -1027,7 +1177,26 @@ private extension ChangeReviewEngine {
         workspace: WorkspaceSnapshot, changedPaths: [String]
     ) -> [ReviewRequirementResult] {
         guard let specification else { return [] }
-        var result = specification.requirements.map { requirement in
+        var result = declaredRequirementResults(specification)
+        if let scope = featureScopeResult(specification, changedPaths: changedPaths) {
+            result.append(scope)
+        }
+        result += specification.constraints.map {
+            evaluateConstraint(
+                $0,
+                specification: specification,
+                metrics: metrics,
+                declarations: declarations,
+                workspace: workspace
+            )
+        }
+        return result
+    }
+
+    func declaredRequirementResults(
+        _ specification: FeatureSpecification
+    ) -> [ReviewRequirementResult] {
+        specification.requirements.map { requirement in
             let declared = (specification.requiredEvidence ?? []).filter { $0.requirement == requirement.id }
             return ReviewRequirementResult(
                 id: requirement.id, description: requirement.description,
@@ -1037,55 +1206,118 @@ private extension ChangeReviewEngine {
                     : declared.map { "Evidence \($0.id) requires runner \($0.runner) with selector \($0.selector); no bound execution record was supplied." }
             )
         }
-        if let allowed = specification.scope?.allowedPaths, !allowed.isEmpty {
-            let outside = changedPaths.filter { !matchesAny($0, patterns: allowed) }
-            result.append(ReviewRequirementResult(
-                id: "feature-scope",
-                description: "Changed paths remain within the declared feature scope.",
-                outcome: outside.isEmpty ? .satisfied : .violated,
-                evidence: outside.isEmpty
-                    ? ["Every changed candidate path matches the declared allowedPaths."]
-                    : outside.sorted().map { "Outside declared scope: \($0)" }
-            ))
+    }
+
+    func featureScopeResult(
+        _ specification: FeatureSpecification,
+        changedPaths: [String]
+    ) -> ReviewRequirementResult? {
+        guard let allowed = specification.scope?.allowedPaths, !allowed.isEmpty else { return nil }
+        let outside = changedPaths.filter { !matchesAny($0, patterns: allowed) }
+        return ReviewRequirementResult(
+            id: "feature-scope",
+            description: "Changed paths remain within the declared feature scope.",
+            outcome: outside.isEmpty ? .satisfied : .violated,
+            evidence: outside.isEmpty
+                ? ["Every changed candidate path matches the declared allowedPaths."]
+                : outside.sorted().map { "Outside declared scope: \($0)" }
+        )
+    }
+
+    func evaluateConstraint(
+        _ constraint: FeatureConstraint,
+        specification: FeatureSpecification,
+        metrics: ReviewMetrics,
+        declarations: [ReviewDeclarationDelta],
+        workspace: WorkspaceSnapshot
+    ) -> ReviewRequirementResult {
+        let evaluation: (ReviewRequirementResult.Outcome, [String])
+        switch constraint.kind {
+        case .maximumPublicSymbols:
+            evaluation = evaluatePublicAPIGrowthConstraint(
+                constraint, metrics: metrics, declarations: declarations
+            )
+        case .forbiddenImport:
+            evaluation = evaluateForbiddenImportConstraint(constraint, workspace: workspace)
+        case .requiredEvidence:
+            evaluation = evaluateRequiredEvidenceConstraint(constraint, specification: specification)
         }
-        for constraint in specification.constraints {
-            let evaluation: (ReviewRequirementResult.Outcome, [String])
-            switch constraint.kind {
-            case .maximumPublicSymbols:
-                guard let maximum = constraint.maximum else {
-                    evaluation = (.unassessable, ["Constraint is missing maximum."]); break
-                }
-                let selectedModules = Set(constraint.modules ?? [])
-                let actual = declarations.filter { $0.kind == .added }.compactMap(\.after).filter {
-                    $0.isPublic && (selectedModules.isEmpty || selectedModules.contains($0.module))
-                }.count
-                evaluation = (actual <= maximum ? .satisfied : .violated,
-                              ["Observed \(actual) public symbols in the selected modules; maximum \(maximum)."])
-            case .forbiddenImport:
-                guard let imported = constraint.value, let paths = constraint.paths, !paths.isEmpty else {
-                    evaluation = (.unassessable, ["Constraint requires paths and value."]); break
-                }
-                let matches = workspace.sourceFiles.filter { file in
-                    let path = WorkspaceLoader.relativePath(file.url, from: workspace.projectRoot)
-                    return matchesAny(path, patterns: paths) && file.imports.contains { $0.moduleName == imported }
-                }
-                evaluation = (matches.isEmpty ? .satisfied : .violated,
-                              [matches.isEmpty ? "No selected source imports \(imported)." : "Selected paths import \(imported) in \(matches.count) source file(s)."])
-            case .requiredEvidence:
-                guard let evidenceID = constraint.evidence else {
-                    evaluation = (.unassessable, ["Constraint is missing evidence."]); break
-                }
-                let declared = (specification.requiredEvidence ?? []).contains { $0.id == evidenceID }
-                evaluation = (.unproven, [declared
-                    ? "Evidence \(evidenceID) is declared but no bound execution record was supplied."
-                    : "Evidence \(evidenceID) is not declared."])
-            }
-            result.append(ReviewRequirementResult(
-                id: constraint.id, description: "Feature constraint \(constraint.kind.rawValue)",
-                outcome: evaluation.0, evidence: evaluation.1
-            ))
+        return ReviewRequirementResult(
+            id: constraint.id,
+            description: "Feature constraint \(constraint.kind.rawValue)",
+            outcome: evaluation.0,
+            evidence: evaluation.1
+        )
+    }
+
+    func evaluatePublicAPIGrowthConstraint(
+        _ constraint: FeatureConstraint,
+        metrics: ReviewMetrics,
+        declarations: [ReviewDeclarationDelta]
+    ) -> (ReviewRequirementResult.Outcome, [String]) {
+        guard let maximum = constraint.maximum else {
+            return (.unassessable, ["Constraint is missing maximum."])
         }
-        return result
+        let selectedModules = Set(constraint.modules ?? [])
+        let growth = selectedModules.isEmpty
+            ? metrics.syntaxPublicAPIGrowth
+            : syntaxPublicAPIGrowth(declarations, modules: selectedModules)
+        let actual = max(0, growth)
+        return (
+            actual <= maximum ? .satisfied : .violated,
+            ["Observed \(actual) syntax-public API growth in the selected modules; maximum \(maximum)."]
+        )
+    }
+
+    func syntaxPublicAPIGrowth(
+        _ declarations: [ReviewDeclarationDelta],
+        modules: Set<String>
+    ) -> Int {
+        declarations.reduce(0) { growth, declaration in
+            let before = declaration.before.map {
+                $0.isPublic && modules.contains($0.module) ? 1 : 0
+            } ?? 0
+            let after = declaration.after.map {
+                $0.isPublic && modules.contains($0.module) ? 1 : 0
+            } ?? 0
+            return growth + after - before
+        }
+    }
+
+    func evaluateForbiddenImportConstraint(
+        _ constraint: FeatureConstraint,
+        workspace: WorkspaceSnapshot
+    ) -> (ReviewRequirementResult.Outcome, [String]) {
+        guard let imported = constraint.value, let paths = constraint.paths, !paths.isEmpty else {
+            return (.unassessable, ["Constraint requires paths and value."])
+        }
+        let matches = workspace.sourceFiles.filter { file in
+            let path = WorkspaceLoader.relativePath(file.url, from: workspace.projectRoot)
+            return matchesAny(path, patterns: paths) &&
+                file.imports.contains { $0.moduleName == imported }
+        }
+        return (
+            matches.isEmpty ? .satisfied : .violated,
+            [matches.isEmpty
+                ? "No selected source imports \(imported)."
+                : "Selected paths import \(imported) in \(matches.count) source file(s)."]
+        )
+    }
+
+    func evaluateRequiredEvidenceConstraint(
+        _ constraint: FeatureConstraint,
+        specification: FeatureSpecification
+    ) -> (ReviewRequirementResult.Outcome, [String]) {
+        guard let evidenceID = constraint.evidence else {
+            return (.unassessable, ["Constraint is missing evidence."])
+        }
+        let declared = (specification.requiredEvidence ?? []).contains { $0.id == evidenceID }
+        return (
+            .unproven,
+            [declared
+                ? "Evidence \(evidenceID) is declared but no bound execution record was supplied."
+                : "Evidence \(evidenceID) is not declared."]
+        )
     }
 
     func matchesAny(_ path: String, patterns: [String]) -> Bool {
@@ -1343,15 +1575,59 @@ private extension ChangeReviewEngine {
         executionDurations: [String: Int],
         conceptualOverlapCount: Int
     ) -> RepositoryHealthReport {
-        let declarations = workspace.index.declarations
-        let publicSymbolCount = workspace.sourceFiles.flatMap(\.symbols).filter {
-            $0.accessibility == .public || $0.accessibility == .open
-        }.count
-        let protocols = declarations.filter { $0.kind == .protocol }
-        let singleConformerCount = protocols.filter { value in
-            let leaf = value.qualifiedName.split(separator: ".").last.map(String.init) ?? value.qualifiedName
-            return workspace.index.conformers(of: leaf).count <= 1
-        }.count
+        let identity = repositoryHealthIdentity(
+            workspace: workspace,
+            configuration: configuration,
+            policy: policy
+        )
+        let counts = repositoryHealthCounts(workspace: workspace, analysis: analysis)
+        let metrics = repositoryHealthMetrics(
+            workspace: workspace,
+            configuration: configuration,
+            policy: policy,
+            analysis: analysis,
+            featureFileCount: featureFileCount,
+            managedBytes: managedBytes,
+            benchmarkRuns: benchmarkRuns,
+            executionDurations: executionDurations,
+            conceptualOverlapCount: conceptualOverlapCount,
+            identity: identity,
+            counts: counts
+        )
+        let leads = counts.singleConformerProtocols > 0
+            ? ["Single-conformer protocol candidates exist; syntax completeness does not establish whether each seam is justified."]
+            : []
+        return RepositoryHealthReport(
+            schemaVersion: 1, format: "swiftassist-repository-health",
+            proposalReference: ReviewProposalReference(relevantSections: ["§13 Longitudinal repository health"]),
+            snapshotSHA256: workspace.sourceSnapshotSHA256,
+            scopeIdentitySHA256: identity.scopeSHA256,
+            policySHA256: identity.policySHA256,
+            configurationSHA256: identity.configurationSHA256,
+            registrySHA256: identity.registrySHA256,
+            productionLines: counts.productionLines,
+            sourceFiles: workspace.sourceFiles.count,
+            declarations: workspace.index.declarations.count,
+            publicSymbols: counts.publicSymbols,
+            protocols: counts.protocols,
+            singleConformerProtocols: counts.singleConformerProtocols,
+            dependencyEdges: counts.dependencyEdges,
+            metrics: metrics,
+            reviewLeads: leads,
+            notEstablished: [
+                "Whether observed boundaries are justified by ownership, deployment, or build constraints.",
+                "Files per feature unless a feature specification explicitly defines the current change.",
+                "Agent context cost unless a matched benchmark artifact is explicitly linked.",
+                "Dependency cycles unless authoritative project topology is available.",
+            ]
+        )
+    }
+
+    func repositoryHealthIdentity(
+        workspace: WorkspaceSnapshot,
+        configuration: Configuration,
+        policy: ReviewPolicy?
+    ) -> RepositoryHealthIdentity {
         let scopeIdentity = [
             configuration.advanced.scopeSettings.scope.rawValue,
             configuration.include.sorted().joined(separator: "\0"),
@@ -1365,14 +1641,34 @@ private extension ChangeReviewEngine {
         } else {
             policyData = Data("none".utf8)
         }
-        let configurationSHA = configurationIdentity(configuration, root: workspace.projectRoot)
-        let registrySHA = SHA256Digest.hexDigest(RuleEngine.defaultRegistry.fingerprint)
+        return RepositoryHealthIdentity(
+            scopeSHA256: SHA256Digest.hexDigest(scopeIdentity),
+            policySHA256: SHA256Digest.hexDigest(policyData),
+            configurationSHA256: configurationIdentity(configuration, root: workspace.projectRoot),
+            registrySHA256: SHA256Digest.hexDigest(RuleEngine.defaultRegistry.fingerprint)
+        )
+    }
+
+    func repositoryHealthCounts(
+        workspace: WorkspaceSnapshot,
+        analysis: AnalyzerResult
+    ) -> RepositoryHealthCounts {
+        let declarations = workspace.index.declarations
+        let publicSymbolCount = workspace.sourceFiles.flatMap(\.symbols).filter {
+            $0.accessibility == .public || $0.accessibility == .open
+        }.count
+        let protocols = declarations.filter { $0.kind == .protocol }
+        let singleConformerCount = protocols.filter { value in
+            let leaf = value.qualifiedName.split(separator: ".").last.map(String.init) ?? value.qualifiedName
+            return workspace.index.conformers(of: leaf).count <= 1
+        }.count
+        let dependencyEdges = edges(workspace)
         let dependencyGraph = DependencyGraph()
         let internalModules = Set(workspace.sourceFiles.map(\.moduleName))
         for module in internalModules.sorted() {
             dependencyGraph.addNode(DependencyNode(name: module, type: .module, filePath: ""))
         }
-        for edge in edges(workspace)
+        for edge in dependencyEdges
         where internalModules.contains(edge.sourceModule) &&
             internalModules.contains(edge.importedModule) &&
             edge.sourceModule != edge.importedModule {
@@ -1384,55 +1680,170 @@ private extension ChangeReviewEngine {
         let topologyIsAuthoritative = workspace.capabilities.contains {
             $0.capability == .projectGraph && $0.authoritative
         }
+        return RepositoryHealthCounts(
+            productionLines: productionLines(workspace),
+            publicSymbols: publicSymbolCount,
+            protocols: protocols.count,
+            singleConformerProtocols: singleConformerCount,
+            dependencyEdges: dependencyEdges.count,
+            dependencyCycles: dependencyGraph.findCycles().count,
+            topologyIsAuthoritative: topologyIsAuthoritative,
+            duplicationPackets: uniqueDuplicationPackets(analysis.violations),
+            fragmentationPackets: uniqueFragmentationPackets(analysis.violations).count
+        )
+    }
+
+    func repositoryHealthMetric(
+        _ id: String,
+        _ value: Int,
+        workspace: WorkspaceSnapshot,
+        identity: RepositoryHealthIdentity,
+        unit: String = "count",
+        scope: String = "configured-workspace",
+        completeness: ImpactCompleteness = .authoritative,
+        provenance: String = "workspace-snapshot"
+    ) -> RepositoryHealthMetric {
+        RepositoryHealthMetric(
+            id: id,
+            value: Double(value),
+            unit: unit,
+            sourceScope: scope,
+            evidence: .deterministic,
+            provenance: provenance,
+            completeness: completeness,
+            configurationSHA256: identity.configurationSHA256,
+            registrySHA256: identity.registrySHA256,
+            snapshotSHA256: workspace.sourceSnapshotSHA256
+        )
+    }
+
+    func repositoryHealthMetrics(
+        workspace: WorkspaceSnapshot,
+        configuration: Configuration,
+        policy: ReviewPolicy?,
+        analysis: AnalyzerResult,
+        featureFileCount: Int?,
+        managedBytes: Int,
+        benchmarkRuns: [ReviewBenchmarkReference],
+        executionDurations: [String: Int],
+        conceptualOverlapCount: Int,
+        identity: RepositoryHealthIdentity,
+        counts: RepositoryHealthCounts
+    ) -> [RepositoryHealthMetric] {
+        var detailed = workspaceRepositoryHealthMetrics(
+            workspace: workspace, identity: identity, counts: counts
+        )
+        detailed += analysisRepositoryHealthMetrics(
+            workspace: workspace, configuration: configuration, policy: policy,
+            analysis: analysis, managedBytes: managedBytes,
+            conceptualOverlapCount: conceptualOverlapCount, identity: identity, counts: counts
+        )
+        detailed += repositoryHealthBreakdowns(
+            workspace: workspace, analysis: analysis, identity: identity, counts: counts
+        )
+        detailed += repositoryHealthExecutionMetrics(
+            workspace: workspace, benchmarkRuns: benchmarkRuns,
+            executionDurations: executionDurations, identity: identity
+        )
+        if let featureFileCount {
+            detailed.append(repositoryHealthMetric(
+                "feature.changed-files", featureFileCount,
+                workspace: workspace, identity: identity, scope: "declared-feature"
+            ))
+        }
+        return detailed.sorted { $0.id < $1.id }
+    }
+
+    func workspaceRepositoryHealthMetrics(
+        workspace: WorkspaceSnapshot,
+        identity: RepositoryHealthIdentity,
+        counts: RepositoryHealthCounts
+    ) -> [RepositoryHealthMetric] {
         func metric(
             _ id: String, _ value: Int, unit: String = "count",
             scope: String = "configured-workspace", completeness: ImpactCompleteness = .authoritative,
             provenance: String = "workspace-snapshot"
         ) -> RepositoryHealthMetric {
-            RepositoryHealthMetric(
-                id: id, value: Double(value), unit: unit, sourceScope: scope,
-                evidence: .deterministic, provenance: provenance,
-                completeness: completeness, configurationSHA256: configurationSHA,
-                registrySHA256: registrySHA, snapshotSHA256: workspace.sourceSnapshotSHA256
+            repositoryHealthMetric(
+                id, value, workspace: workspace, identity: identity,
+                unit: unit, scope: scope, completeness: completeness, provenance: provenance
             )
         }
-        var detailed: [RepositoryHealthMetric] = [
-            metric("production-lines", productionLines(workspace), unit: "lines", scope: "production"),
+        return [
+            metric("production-lines", counts.productionLines, unit: "lines", scope: "production"),
             metric("source-files", workspace.sourceFiles.count),
             metric("source-files.production", workspace.sourceFiles.filter { $0.sourceRole == .production }.count, scope: "production"),
             metric("source-files.test", workspace.sourceFiles.filter { $0.sourceRole == .test }.count, scope: "test"),
-            metric("declarations", declarations.count),
-            metric("syntax-public-declarations", publicSymbolCount, completeness: .notProvenComplete),
-            metric("protocols", protocols.count),
-            metric("single-conformer-protocol-candidates", singleConformerCount, completeness: .conservative),
-            metric("import-edges", edges(workspace).count),
+            metric("declarations", workspace.index.declarations.count),
+            metric("syntax-public-declarations", counts.publicSymbols, completeness: .notProvenComplete),
+            metric("protocols", counts.protocols),
+            metric("single-conformer-protocol-candidates", counts.singleConformerProtocols, completeness: .conservative),
+            metric("import-edges", counts.dependencyEdges),
             metric(
-                "dependency-cycle-candidates", dependencyGraph.findCycles().count,
-                completeness: topologyIsAuthoritative ? .authoritative : .conservative,
-                provenance: topologyIsAuthoritative ? "project-graph" : "syntax-imports"
+                "dependency-cycle-candidates", counts.dependencyCycles,
+                completeness: counts.topologyIsAuthoritative ? .authoritative : .conservative,
+                provenance: counts.topologyIsAuthoritative ? "project-graph" : "syntax-imports"
             ),
+        ]
+    }
+
+    func analysisRepositoryHealthMetrics(
+        workspace: WorkspaceSnapshot,
+        configuration: Configuration,
+        policy: ReviewPolicy?,
+        analysis: AnalyzerResult,
+        managedBytes: Int,
+        conceptualOverlapCount: Int,
+        identity: RepositoryHealthIdentity,
+        counts: RepositoryHealthCounts
+    ) -> [RepositoryHealthMetric] {
+        func metric(
+            _ id: String, _ value: Int, unit: String = "count",
+            completeness: ImpactCompleteness = .authoritative,
+            provenance: String = "workspace-snapshot"
+        ) -> RepositoryHealthMetric {
+            repositoryHealthMetric(
+                id, value, workspace: workspace, identity: identity,
+                unit: unit, completeness: completeness, provenance: provenance
+            )
+        }
+        return [
             metric("analysis-findings", analysis.violations.count, provenance: "analysis-result"),
             metric("analysis-findings.deterministic", analysis.violations.filter { $0.evidence == .deterministic }.count, provenance: "analysis-result"),
             metric("analysis-findings.advisory", analysis.violations.filter { $0.evidence == .advisory }.count, provenance: "analysis-result"),
-            metric(
-                "suppressions",
-                workspace.sourceFiles.reduce(0) {
-                    $0 + SuppressionParser
-                        .parse(source: $1.source())
-                        .count
-                }
-            ),
+            metric("suppressions", workspace.sourceFiles.reduce(0) {
+                $0 + $1.suppressionTracker.directiveCount
+            }),
             metric("baselined-findings", configuration.baseline?.violations.count ?? 0, provenance: "analysis-configuration"),
             metric("review-exceptions", policy?.exceptions.count ?? 0, provenance: "review-policy"),
             metric("managed-generated-bytes", managedBytes, unit: "bytes", provenance: "validated-transformation-lineage"),
-            metric("fragmentation-packets", uniqueFragmentationPackets(analysis.violations).count, completeness: .conservative, provenance: "analysis-result"),
-            metric("duplication-packets", uniqueDuplicationPackets(analysis.violations).count, completeness: .conservative, provenance: "analysis-result"),
+            metric("fragmentation-packets", counts.fragmentationPackets, completeness: .conservative, provenance: "analysis-result"),
+            metric("duplication-packets", counts.duplicationPackets.count, completeness: .conservative, provenance: "analysis-result"),
             metric("conceptual-overlap-candidates", conceptualOverlapCount, completeness: .conservative, provenance: "advisory-review-analysis"),
         ]
+    }
+
+    func repositoryHealthBreakdowns(
+        workspace: WorkspaceSnapshot,
+        analysis: AnalyzerResult,
+        identity: RepositoryHealthIdentity,
+        counts: RepositoryHealthCounts
+    ) -> [RepositoryHealthMetric] {
+        func metric(
+            _ id: String, _ value: Int, scope: String = "configured-workspace",
+            completeness: ImpactCompleteness = .authoritative,
+            provenance: String = "workspace-snapshot"
+        ) -> RepositoryHealthMetric {
+            repositoryHealthMetric(
+                id, value, workspace: workspace, identity: identity,
+                scope: scope, completeness: completeness, provenance: provenance
+            )
+        }
+        var detailed: [RepositoryHealthMetric] = []
         for classification in DuplicationClassification.allCases {
             detailed.append(metric(
                 "duplication-packets.\(classification.rawValue)",
-                uniqueDuplicationPackets(analysis.violations).filter { $0.classification == classification }.count,
+                counts.duplicationPackets.filter { $0.classification == classification }.count,
                 completeness: .conservative, provenance: "analysis-result"
             ))
         }
@@ -1450,7 +1861,7 @@ private extension ChangeReviewEngine {
                 scope: role.rawValue, provenance: "analysis-result"
             ))
         }
-        detailed += Dictionary(grouping: declarations, by: \.kind).map { kind, values in
+        detailed += Dictionary(grouping: workspace.index.declarations, by: \.kind).map { kind, values in
             metric("declarations.\(kind.rawValue)", values.count)
         }
         detailed += Dictionary(grouping: workspace.sourceFiles) {
@@ -1458,51 +1869,33 @@ private extension ChangeReviewEngine {
         }.map { group, values in
             metric("source-files.\(group)", values.count, scope: group)
         }
-        if let featureFileCount {
-            detailed.append(metric("feature.changed-files", featureFileCount, scope: "declared-feature"))
-        }
+        return detailed
+    }
+
+    func repositoryHealthExecutionMetrics(
+        workspace: WorkspaceSnapshot,
+        benchmarkRuns: [ReviewBenchmarkReference],
+        executionDurations: [String: Int],
+        identity: RepositoryHealthIdentity
+    ) -> [RepositoryHealthMetric] {
+        var detailed: [RepositoryHealthMetric] = []
         for benchmark in benchmarkRuns {
-            detailed.append(metric(
+            detailed.append(repositoryHealthMetric(
                 "agent-context-bytes.\(benchmark.run.taskID).\(benchmark.run.method.rawValue)",
-                benchmark.run.metrics.agentVisibleSourceBytes, unit: "bytes",
+                benchmark.run.metrics.agentVisibleSourceBytes,
+                workspace: workspace, identity: identity, unit: "bytes",
                 scope: "matched-benchmark:\(benchmark.run.pairID)",
                 completeness: .authoritative, provenance: "agent-benchmark-run"
             ))
         }
         for phase in executionDurations.keys.sorted() {
-            detailed.append(metric(
+            detailed.append(repositoryHealthMetric(
                 "transformation-command-duration.\(phase)", executionDurations[phase] ?? 0,
+                workspace: workspace, identity: identity,
                 unit: "milliseconds", scope: "validated-transformation-proofs",
                 completeness: .authoritative, provenance: "transformation-proof"
             ))
         }
-        detailed.sort { $0.id < $1.id }
-        let leads = singleConformerCount > 0
-            ? ["Single-conformer protocol candidates exist; syntax completeness does not establish whether each seam is justified."]
-            : []
-        return RepositoryHealthReport(
-            schemaVersion: 1, format: "swiftassist-repository-health",
-            proposalReference: ReviewProposalReference(relevantSections: ["§13 Longitudinal repository health"]),
-            snapshotSHA256: workspace.sourceSnapshotSHA256,
-            scopeIdentitySHA256: SHA256Digest.hexDigest(scopeIdentity),
-            policySHA256: SHA256Digest.hexDigest(policyData),
-            configurationSHA256: configurationSHA,
-            registrySHA256: registrySHA,
-            productionLines: productionLines(workspace),
-            sourceFiles: workspace.sourceFiles.count,
-            declarations: declarations.count,
-            publicSymbols: publicSymbolCount,
-            protocols: protocols.count,
-            singleConformerProtocols: singleConformerCount,
-            dependencyEdges: edges(workspace).count,
-            metrics: detailed,
-            reviewLeads: leads,
-            notEstablished: [
-                "Whether observed boundaries are justified by ownership, deployment, or build constraints.",
-                "Files per feature unless a feature specification explicitly defines the current change.",
-                "Agent context cost unless a matched benchmark artifact is explicitly linked.",
-                "Dependency cycles unless authoritative project topology is available.",
-            ]
-        )
+        return detailed
     }
 }

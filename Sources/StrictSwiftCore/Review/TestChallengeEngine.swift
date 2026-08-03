@@ -68,232 +68,17 @@ public struct TestChallengeEngine: Sendable {
     public init() {}
 
     public func challenge(_ request: TestChallengeRequest) throws -> TestChallengeReport {
-        guard request.maximumMutations > 0 else {
-            throw ReviewError.invalidRequest("maximumMutations must be greater than zero")
+        let context = try prepareChallenge(request)
+        let report: TestChallengeReport
+        do {
+            report = try executeChallenge(request, context: context)
+        } catch {
+            let executionError = error
+            try verifyActiveCandidate(request, context: context)
+            throw executionError
         }
-        let root = request.projectRoot.resolvingSymlinksInPath().standardizedFileURL
-        guard try ChangeReviewEngine().repositoryContentSHA256(at: root) == request.review.candidateSnapshotSHA256 else {
-            throw ReviewError.invalidRequest("review artifact is stale for the current repository-content snapshot")
-        }
-        guard documentIdentity(request.policy) == request.review.reviewPolicySHA256 else {
-            throw ReviewError.invalidRequest("review policy does not match the review artifact")
-        }
-        let specificationIdentity = request.specification.map { documentIdentity($0) }
-        guard specificationIdentity == request.review.featureSpecificationSHA256 else {
-            throw ReviewError.invalidRequest("feature specification does not match the review artifact")
-        }
-        if request.allowNetworkPackageResolution && request.policy?.allowNetworkPackageResolution != true {
-            throw ReviewError.invalidRequest(
-                "network package resolution requires allowNetworkPackageResolution in the bound review policy"
-            )
-        }
-        let selectedOperators = request.operatorIDs.isEmpty
-            ? Set(Self.operators.map(\.id))
-            : request.operatorIDs
-        let known = Set(Self.operators.map(\.id))
-        let unknown = selectedOperators.subtracting(known)
-        guard unknown.isEmpty else {
-            throw ReviewError.invalidRequest("unknown mutation operator(s): \(unknown.sorted().joined(separator: ", "))")
-        }
-        let changedSwift = request.review.files.filter {
-            ($0.kind == .added || $0.kind == .modified) &&
-                $0.path.hasSuffix(".swift") && $0.sourceRole == .production
-        }
-        for delta in changedSwift {
-            guard let expected = delta.afterSHA256 else { continue }
-            let data = try Data(contentsOf: root.appendingPathComponent(delta.path))
-            guard SHA256Digest.hexDigest(data) == expected else {
-                throw ReviewError.invalidRequest("review artifact is stale for '\(delta.path)'")
-            }
-        }
-        let candidates = try mutationCandidates(
-            root: root,
-            paths: changedSwift.map(\.path),
-            selectedOperators: selectedOperators
-        ).prefix(request.maximumMutations)
-        let controlShadow = try VerificationWorkspace.create(projectRoot: root)
-        defer { controlShadow.cleanup() }
-        let controlCommands = try testCommands(root: controlShadow.root, request: request)
-        let controls: [(BoundTestCommand, VerificationProcessResult)] = try controlCommands.map { bound in
-            let result = try runTests(
-                root: controlShadow.root, command: bound.argv,
-                denyNetwork: !request.allowNetworkPackageResolution,
-                protectedRoot: bound.protectActiveWrites ? root : nil,
-                timeoutSeconds: min(request.timeoutSeconds, bound.timeoutSeconds)
-            )
-            return (bound, result)
-        }
-        let controlRecords = controls.map { commandRecord(.control, $0.0.argv, $0.1) }
-        var executionOutputs: [String: String] = [:]
-        for control in controls {
-            executionOutputs[SHA256Digest.hexDigest(control.1.output)] = control.1.output
-        }
-        let registryIdentity = Self.operators.map {
-            "\($0.id)|\($0.version)|\($0.summary)|\($0.supportedShape)"
-        }.joined(separator: "\n")
-        let testScopeSHA256 = testScopeIdentity(request)
-        if controls.contains(where: { $0.1.exitCode != 0 }) {
-            let timedOut = controls.contains { $0.1.timedOut }
-            let unavailable = candidates.map { candidate in
-                ReviewMutationResult(
-                    id: mutationID(candidate), operatorID: candidate.operatorID,
-                    path: candidate.path, line: candidate.line,
-                    original: candidate.original, mutation: candidate.replacement,
-                    outcome: .unassessable, commands: controlRecords,
-                    detail: timedOut
-                        ? "The unmutated control timed out; mutation evidence is unavailable."
-                        : "The unmutated control was not green; mutation evidence is unavailable."
-                )
-            }
-            return TestChallengeReport(
-                schemaVersion: 1, format: "swiftassist-test-challenge",
-                proposalReference: ReviewProposalReference(
-                    relevantSections: ["§6.2 review challenge", "§12 Test evidence", "§18.2 Mutation gates"]
-                ),
-                reviewSnapshotSHA256: request.review.candidateSnapshotSHA256,
-                operatorRegistrySHA256: SHA256Digest.hexDigest(registryIdentity),
-                testScopeSHA256: testScopeSHA256,
-                baselineTestsPassed: false, testMode: request.testMode.rawValue,
-                controlCommands: controlRecords,
-                requirementEvidence: request.testMode == .selected
-                    ? requirementResults(specification: request.specification, controls: controls)
-                    : [],
-                mutations: unavailable, outputs: encodedOutputs(executionOutputs),
-                killed: 0, survived: 0,
-                limitations: ["Mutation interpretation requires a green unmutated control."] + generatedLineageLimitations(request),
-                passed: false
-            )
-        }
-        var results: [ReviewMutationResult] = []
-        for candidate in candidates {
-            do {
-                let shadow = try VerificationWorkspace.create(projectRoot: root)
-                defer { shadow.cleanup() }
-                let url = shadow.root.appendingPathComponent(candidate.path)
-                var data = try Data(contentsOf: url)
-                guard data.count >= candidate.endOffset else { continue }
-                data.replaceSubrange(candidate.startOffset..<candidate.endOffset, with: Data(candidate.replacement.utf8))
-                try data.write(to: url, options: .atomic)
-                let source = String(decoding: data, as: UTF8.self)
-                let parseFailed = Parser.parse(source: source).hasError
-                let parseRecord = ReviewCommandRecord(
-                    phase: .parse, argv: ["swift-parser", candidate.path],
-                    exitCode: parseFailed ? 1 : 0, timedOut: false,
-                    durationSeconds: 0,
-                    output: parseFailed ? "Parser recovery nodes detected in \(candidate.path)." : ""
-                )
-                executionOutputs[parseRecord.outputSHA256] = parseRecord.outputExcerpt
-                if MutationOutcomeClassifier.outcome(parseFailed: parseFailed, build: nil, tests: nil) == .invalid {
-                    results.append(ReviewMutationResult(
-                        id: mutationID(candidate), operatorID: candidate.operatorID,
-                        path: candidate.path, line: candidate.line,
-                        original: candidate.original, mutation: candidate.replacement,
-                        outcome: .invalid, commands: [parseRecord],
-                        detail: "The mutated source did not parse."
-                    ))
-                    continue
-                }
-                guard let buildCommand = buildCommand(root: shadow.root) else {
-                    results.append(ReviewMutationResult(
-                        id: mutationID(candidate), operatorID: candidate.operatorID,
-                        path: candidate.path, line: candidate.line,
-                        original: candidate.original, mutation: candidate.replacement,
-                        outcome: .unassessable, commands: [parseRecord],
-                        detail: "No typed build capability is available for this repository."
-                    ))
-                    continue
-                }
-                let build = try runCommand(
-                    root: shadow.root, command: buildCommand,
-                    denyNetwork: !request.allowNetworkPackageResolution,
-                    protectedRoot: root,
-                    timeoutSeconds: request.timeoutSeconds
-                )
-                let buildRecord = commandRecord(.build, buildCommand, build)
-                executionOutputs[buildRecord.outputSHA256] = build.output
-                if let terminal = MutationOutcomeClassifier.outcome(
-                    parseFailed: false,
-                    build: MutationPhaseObservation(exitCode: build.exitCode, timedOut: build.timedOut),
-                    tests: nil
-                ) {
-                    results.append(ReviewMutationResult(
-                        id: mutationID(candidate), operatorID: candidate.operatorID,
-                        path: candidate.path, line: candidate.line,
-                        original: candidate.original, mutation: candidate.replacement,
-                        outcome: terminal,
-                        commands: [parseRecord, buildRecord],
-                        detail: build.timedOut ? "The mutation build timed out." : "The mutation did not compile."
-                    ))
-                    continue
-                }
-                var testRecords: [ReviewCommandRecord] = []
-                var testObservations: [MutationPhaseObservation] = []
-                for bound in try testCommands(root: shadow.root, request: request) {
-                    let run = try runTests(
-                        root: shadow.root, command: bound.argv,
-                        denyNetwork: !request.allowNetworkPackageResolution,
-                        protectedRoot: bound.protectActiveWrites ? root : nil,
-                        timeoutSeconds: min(request.timeoutSeconds, bound.timeoutSeconds)
-                    )
-                    testRecords.append(commandRecord(.test, bound.argv, run))
-                    executionOutputs[SHA256Digest.hexDigest(run.output)] = run.output
-                    testObservations.append(MutationPhaseObservation(exitCode: run.exitCode, timedOut: run.timedOut))
-                    if run.timedOut || run.exitCode != 0 { break }
-                }
-                let outcome = MutationOutcomeClassifier.outcome(
-                    parseFailed: false,
-                    build: MutationPhaseObservation(exitCode: build.exitCode, timedOut: build.timedOut),
-                    tests: testObservations
-                ) ?? .unassessable
-                results.append(ReviewMutationResult(
-                    id: mutationID(candidate),
-                    operatorID: candidate.operatorID,
-                    path: candidate.path,
-                    line: candidate.line,
-                    original: candidate.original,
-                    mutation: candidate.replacement,
-                    outcome: outcome,
-                    commands: [parseRecord, buildRecord] + testRecords,
-                    detail: outcome == .survived ? "The mutation compiled and selected tests passed." :
-                        outcome == .killed ? "The mutation compiled and selected tests failed." : "The test command timed out."
-                ))
-            }
-        }
-        let killed = results.filter { $0.outcome == .killed }.count
-        let survived = results.filter { $0.outcome == .survived }.count
-        guard try ChangeReviewEngine().repositoryContentSHA256(at: root) == request.review.candidateSnapshotSHA256 else {
-            throw ReviewError.invalidRequest("active candidate changed while mutation challenge was running")
-        }
-        let requirementEvidence = request.testMode == .selected
-            ? requirementResults(specification: request.specification, controls: controls)
-            : []
-        return TestChallengeReport(
-            schemaVersion: 1,
-            format: "swiftassist-test-challenge",
-            proposalReference: ReviewProposalReference(
-                relevantSections: ["§6.2 review challenge", "§12 Test evidence", "§18.2 Mutation gates"]
-            ),
-            reviewSnapshotSHA256: request.review.candidateSnapshotSHA256,
-            operatorRegistrySHA256: SHA256Digest.hexDigest(registryIdentity),
-            testScopeSHA256: testScopeSHA256,
-            baselineTestsPassed: true,
-            testMode: request.testMode.rawValue,
-            controlCommands: controlRecords,
-            requirementEvidence: requirementEvidence,
-            mutations: results,
-            outputs: encodedOutputs(executionOutputs),
-            killed: killed,
-            survived: survived,
-            limitations: [
-                "Operators are syntax-token bounded and restricted to files changed by the supplied review artifact.",
-                request.testMode == .full
-                    ? "The full configured test command is used."
-                    : "Selected tests come only from explicit feature-specification selectors; no name-based completeness is claimed.",
-                "Compile-invalid mutations are reported separately and do not count as killed.",
-                "Mutations execute only in disposable shadow workspaces and are never published.",
-            ] + generatedLineageLimitations(request),
-            passed: survived == 0
-        )
+        try verifyActiveCandidate(request, context: context)
+        return report
     }
 }
 
@@ -313,6 +98,432 @@ private extension TestChallengeEngine {
         let endOffset: Int
         let original: String
         let replacement: String
+    }
+
+    struct ChallengeContext {
+        let root: URL
+        let candidates: [Candidate]
+        let operatorRegistrySHA256: String
+        let testScopeSHA256: String
+    }
+
+    struct ControlExecution {
+        let observations: [(BoundTestCommand, VerificationProcessResult)]
+        let records: [ReviewCommandRecord]
+        let outputs: [String: String]
+
+        var passed: Bool { observations.allSatisfy { $0.1.exitCode == 0 } }
+        var timedOut: Bool { observations.contains { $0.1.timedOut } }
+    }
+
+    struct MutationExecution {
+        let result: ReviewMutationResult
+        let outputs: [String: String]
+    }
+
+    struct MutationCampaignExecution {
+        let results: [ReviewMutationResult]
+        let outputs: [String: String]
+    }
+
+    struct TestExecution {
+        let records: [ReviewCommandRecord]
+        let observations: [MutationPhaseObservation]
+        let outputs: [String: String]
+    }
+
+    func prepareChallenge(_ request: TestChallengeRequest) throws -> ChallengeContext {
+        guard request.maximumMutations > 0 else {
+            throw ReviewError.invalidRequest("maximumMutations must be greater than zero")
+        }
+        guard request.timeoutSeconds > 0 else {
+            throw ReviewError.invalidRequest("timeoutSeconds must be greater than zero")
+        }
+        try request.review.validateContract()
+        let root = request.projectRoot.resolvingSymlinksInPath().standardizedFileURL
+        guard try ChangeReviewEngine().repositoryContentSHA256(at: root) == request.review.candidateSnapshotSHA256 else {
+            throw ReviewError.invalidRequest("review artifact is stale for the current repository-content snapshot")
+        }
+        guard documentIdentity(request.policy) == request.review.reviewPolicySHA256 else {
+            throw ReviewError.invalidRequest("review policy does not match the review artifact")
+        }
+        let specificationIdentity = request.specification.map { documentIdentity($0) }
+        guard specificationIdentity == request.review.featureSpecificationSHA256 else {
+            throw ReviewError.invalidRequest("feature specification does not match the review artifact")
+        }
+        if request.allowNetworkPackageResolution && request.policy?.allowNetworkPackageResolution != true {
+            throw ReviewError.invalidRequest(
+                "network package resolution requires allowNetworkPackageResolution in the bound review policy"
+            )
+        }
+
+        let selectedOperators = request.operatorIDs.isEmpty
+            ? Set(Self.operators.map(\.id))
+            : request.operatorIDs
+        let unknownOperators = selectedOperators.subtracting(Self.operators.map(\.id))
+        guard unknownOperators.isEmpty else {
+            throw ReviewError.invalidRequest(
+                "unknown mutation operator(s): \(unknownOperators.sorted().joined(separator: ", "))"
+            )
+        }
+        let changedSwift = request.review.files.filter {
+            ($0.kind == .added || $0.kind == .modified) &&
+                $0.path.hasSuffix(".swift") && $0.sourceRole == .production
+        }
+        for delta in changedSwift {
+            let fileURL = try confinedChangedFileURL(delta.path, root: root)
+            guard let expected = delta.afterSHA256 else { continue }
+            let data = try Data(contentsOf: fileURL)
+            guard SHA256Digest.hexDigest(data) == expected else {
+                throw ReviewError.invalidRequest("review artifact is stale for '\(delta.path)'")
+            }
+        }
+        let candidates = Array(try mutationCandidates(
+            root: root,
+            paths: changedSwift.map(\.path),
+            selectedOperators: selectedOperators
+        ).prefix(request.maximumMutations))
+        let registryIdentity = Self.operators.map {
+            "\($0.id)|\($0.version)|\($0.summary)|\($0.supportedShape)"
+        }.joined(separator: "\n")
+        return ChallengeContext(
+            root: root,
+            candidates: candidates,
+            operatorRegistrySHA256: SHA256Digest.hexDigest(registryIdentity),
+            testScopeSHA256: testScopeIdentity(request)
+        )
+    }
+
+    func confinedChangedFileURL(_ path: String, root: URL) throws -> URL {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !path.isEmpty,
+              !path.hasPrefix("/"),
+              !path.contains("\\"),
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw ReviewError.invalidRequest(
+                "changed file path must be normalized and project-relative: '\(path)'"
+            )
+        }
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        let lexicalURL = root.appendingPathComponent(path).standardizedFileURL
+        let resolvedURL = lexicalURL.resolvingSymlinksInPath().standardizedFileURL
+        guard resolvedURL.path.hasPrefix(resolvedRoot.path + "/") else {
+            throw ReviewError.invalidRequest("changed file path escapes project root: '\(path)'")
+        }
+        return lexicalURL
+    }
+
+    func executeChallenge(
+        _ request: TestChallengeRequest,
+        context: ChallengeContext
+    ) throws -> TestChallengeReport {
+        let control = try runControl(request, context: context)
+        guard control.passed else {
+            return unavailableReport(request, context: context, control: control)
+        }
+        let campaign = try runMutationCampaign(request, context: context)
+        return completedReport(request, context: context, control: control, campaign: campaign)
+    }
+
+    func verifyActiveCandidate(
+        _ request: TestChallengeRequest,
+        context: ChallengeContext
+    ) throws {
+        guard try ChangeReviewEngine().repositoryContentSHA256(at: context.root) ==
+            request.review.candidateSnapshotSHA256 else {
+            throw ReviewError.invalidRequest("active candidate changed while mutation challenge was running")
+        }
+    }
+
+    func runControl(
+        _ request: TestChallengeRequest,
+        context: ChallengeContext
+    ) throws -> ControlExecution {
+        let shadow = try VerificationWorkspace.create(projectRoot: context.root)
+        defer { shadow.cleanup() }
+        let commands = try testCommands(root: shadow.root, request: request)
+        let observations: [(BoundTestCommand, VerificationProcessResult)] = try commands.map { bound in
+            let result = try runTests(
+                root: shadow.root,
+                command: bound.argv,
+                denyNetwork: !request.allowNetworkPackageResolution,
+                protectedRoot: bound.protectActiveWrites ? context.root : nil,
+                timeoutSeconds: min(request.timeoutSeconds, bound.timeoutSeconds)
+            )
+            return (bound, result)
+        }
+        let records = observations.map { commandRecord(.control, $0.0.argv, $0.1) }
+        var outputs: [String: String] = [:]
+        for observation in observations {
+            outputs[SHA256Digest.hexDigest(observation.1.output)] = observation.1.output
+        }
+        return ControlExecution(
+            observations: observations,
+            records: records,
+            outputs: outputs
+        )
+    }
+
+    func unavailableReport(
+        _ request: TestChallengeRequest,
+        context: ChallengeContext,
+        control: ControlExecution
+    ) -> TestChallengeReport {
+        let detail = control.timedOut
+            ? "The unmutated control timed out; mutation evidence is unavailable."
+            : "The unmutated control was not green; mutation evidence is unavailable."
+        let unavailable = context.candidates.map { candidate in
+            mutationResult(
+                candidate,
+                outcome: .unassessable,
+                commands: control.records,
+                detail: detail
+            )
+        }
+        return TestChallengeReport(
+            schemaVersion: 1,
+            format: "swiftassist-test-challenge",
+            proposalReference: proposalReference,
+            reviewSnapshotSHA256: request.review.candidateSnapshotSHA256,
+            operatorRegistrySHA256: context.operatorRegistrySHA256,
+            testScopeSHA256: context.testScopeSHA256,
+            baselineTestsPassed: false,
+            testMode: request.testMode.rawValue,
+            controlCommands: control.records,
+            requirementEvidence: request.testMode == .selected
+                ? requirementResults(specification: request.specification, controls: control.observations)
+                : [],
+            mutations: unavailable,
+            outputs: encodedOutputs(control.outputs),
+            killed: 0,
+            survived: 0,
+            limitations: ["Mutation interpretation requires a green unmutated control."] +
+                generatedLineageLimitations(request),
+            passed: false
+        )
+    }
+
+    func runMutationCampaign(
+        _ request: TestChallengeRequest,
+        context: ChallengeContext
+    ) throws -> MutationCampaignExecution {
+        var results: [ReviewMutationResult] = []
+        var outputs: [String: String] = [:]
+        for candidate in context.candidates {
+            let execution = try executeMutation(candidate, request: request, context: context)
+            results.append(execution.result)
+            outputs.merge(execution.outputs) { _, latest in latest }
+        }
+        return MutationCampaignExecution(results: results, outputs: outputs)
+    }
+
+    func executeMutation(
+        _ candidate: Candidate,
+        request: TestChallengeRequest,
+        context: ChallengeContext
+    ) throws -> MutationExecution {
+        let shadow = try VerificationWorkspace.create(projectRoot: context.root)
+        defer { shadow.cleanup() }
+        let parseRecord = try applyMutation(candidate, in: shadow.root)
+        var outputs = [parseRecord.outputSHA256: parseRecord.outputExcerpt]
+        guard parseRecord.exitCode == 0 else {
+            return MutationExecution(
+                result: mutationResult(
+                    candidate,
+                    outcome: .invalid,
+                    commands: [parseRecord],
+                    detail: "The mutated source did not parse."
+                ),
+                outputs: outputs
+            )
+        }
+        guard let command = buildCommand(root: shadow.root) else {
+            return MutationExecution(
+                result: mutationResult(
+                    candidate,
+                    outcome: .unassessable,
+                    commands: [parseRecord],
+                    detail: "No typed build capability is available for this repository."
+                ),
+                outputs: outputs
+            )
+        }
+        let build = try runCommand(
+            root: shadow.root,
+            command: command,
+            denyNetwork: !request.allowNetworkPackageResolution,
+            protectedRoot: context.root,
+            timeoutSeconds: request.timeoutSeconds
+        )
+        let buildRecord = commandRecord(.build, command, build)
+        outputs[buildRecord.outputSHA256] = build.output
+        let buildObservation = MutationPhaseObservation(
+            exitCode: build.exitCode,
+            timedOut: build.timedOut
+        )
+        if let outcome = MutationOutcomeClassifier.outcome(
+            parseFailed: false,
+            build: buildObservation,
+            tests: nil
+        ) {
+            return MutationExecution(
+                result: mutationResult(
+                    candidate,
+                    outcome: outcome,
+                    commands: [parseRecord, buildRecord],
+                    detail: build.timedOut
+                        ? "The mutation build timed out."
+                        : "The mutation did not compile."
+                ),
+                outputs: outputs
+            )
+        }
+        let tests = try executeMutationTests(
+            request,
+            shadowRoot: shadow.root,
+            protectedRoot: context.root
+        )
+        outputs.merge(tests.outputs) { _, latest in latest }
+        let outcome = MutationOutcomeClassifier.outcome(
+            parseFailed: false,
+            build: buildObservation,
+            tests: tests.observations
+        ) ?? .unassessable
+        return MutationExecution(
+            result: mutationResult(
+                candidate,
+                outcome: outcome,
+                commands: [parseRecord, buildRecord] + tests.records,
+                detail: mutationDetail(outcome)
+            ),
+            outputs: outputs
+        )
+    }
+
+    func applyMutation(_ candidate: Candidate, in root: URL) throws -> ReviewCommandRecord {
+        let url = try confinedChangedFileURL(candidate.path, root: root)
+        var data = try Data(contentsOf: url)
+        guard candidate.startOffset >= 0,
+              candidate.startOffset <= candidate.endOffset,
+              candidate.endOffset <= data.count else {
+            throw ReviewError.invalidRequest(
+                "mutation offsets are invalid for '\(candidate.path)'"
+            )
+        }
+        data.replaceSubrange(
+            candidate.startOffset..<candidate.endOffset,
+            with: Data(candidate.replacement.utf8)
+        )
+        try data.write(to: url, options: .atomic)
+        let parseFailed = Parser.parse(source: String(decoding: data, as: UTF8.self)).hasError
+        return ReviewCommandRecord(
+            phase: .parse,
+            argv: ["swift-parser", candidate.path],
+            exitCode: parseFailed ? 1 : 0,
+            timedOut: false,
+            durationSeconds: 0,
+            output: parseFailed ? "Parser recovery nodes detected in \(candidate.path)." : ""
+        )
+    }
+
+    func executeMutationTests(
+        _ request: TestChallengeRequest,
+        shadowRoot: URL,
+        protectedRoot: URL
+    ) throws -> TestExecution {
+        var records: [ReviewCommandRecord] = []
+        var observations: [MutationPhaseObservation] = []
+        var outputs: [String: String] = [:]
+        for bound in try testCommands(root: shadowRoot, request: request) {
+            let run = try runTests(
+                root: shadowRoot,
+                command: bound.argv,
+                denyNetwork: !request.allowNetworkPackageResolution,
+                protectedRoot: bound.protectActiveWrites ? protectedRoot : nil,
+                timeoutSeconds: min(request.timeoutSeconds, bound.timeoutSeconds)
+            )
+            let record = commandRecord(.test, bound.argv, run)
+            records.append(record)
+            outputs[record.outputSHA256] = run.output
+            observations.append(MutationPhaseObservation(exitCode: run.exitCode, timedOut: run.timedOut))
+            if run.timedOut || run.exitCode != 0 { break }
+        }
+        return TestExecution(records: records, observations: observations, outputs: outputs)
+    }
+
+    func completedReport(
+        _ request: TestChallengeRequest,
+        context: ChallengeContext,
+        control: ControlExecution,
+        campaign: MutationCampaignExecution
+    ) -> TestChallengeReport {
+        let killed = campaign.results.filter { $0.outcome == .killed }.count
+        let survived = campaign.results.filter { $0.outcome == .survived }.count
+        var outputs = control.outputs
+        outputs.merge(campaign.outputs) { _, latest in latest }
+        return TestChallengeReport(
+            schemaVersion: 1,
+            format: "swiftassist-test-challenge",
+            proposalReference: proposalReference,
+            reviewSnapshotSHA256: request.review.candidateSnapshotSHA256,
+            operatorRegistrySHA256: context.operatorRegistrySHA256,
+            testScopeSHA256: context.testScopeSHA256,
+            baselineTestsPassed: true,
+            testMode: request.testMode.rawValue,
+            controlCommands: control.records,
+            requirementEvidence: request.testMode == .selected
+                ? requirementResults(specification: request.specification, controls: control.observations)
+                : [],
+            mutations: campaign.results,
+            outputs: encodedOutputs(outputs),
+            killed: killed,
+            survived: survived,
+            limitations: [
+                "Operators are syntax-token bounded and restricted to files changed by the supplied review artifact.",
+                request.testMode == .full
+                    ? "The full configured test command is used."
+                    : "Selected tests come only from explicit feature-specification selectors; no name-based completeness is claimed.",
+                "Compile-invalid mutations are reported separately and do not count as killed.",
+                "Mutations execute only in disposable shadow workspaces and are never published.",
+            ] + generatedLineageLimitations(request),
+            passed: survived == 0
+        )
+    }
+
+    var proposalReference: ReviewProposalReference {
+        ReviewProposalReference(
+            relevantSections: ["§6.2 review challenge", "§12 Test evidence", "§18.2 Mutation gates"]
+        )
+    }
+
+    func mutationResult(
+        _ candidate: Candidate,
+        outcome: ReviewMutationOutcome,
+        commands: [ReviewCommandRecord],
+        detail: String
+    ) -> ReviewMutationResult {
+        ReviewMutationResult(
+            id: mutationID(candidate),
+            operatorID: candidate.operatorID,
+            path: candidate.path,
+            line: candidate.line,
+            original: candidate.original,
+            mutation: candidate.replacement,
+            outcome: outcome,
+            commands: commands,
+            detail: detail
+        )
+    }
+
+    func mutationDetail(_ outcome: ReviewMutationOutcome) -> String {
+        switch outcome {
+        case .survived:
+            "The mutation compiled and selected tests passed."
+        case .killed:
+            "The mutation compiled and selected tests failed."
+        default:
+            "The test command timed out."
+        }
     }
 
     func mutationCandidates(

@@ -474,9 +474,97 @@ final class TypeResolverTests: XCTestCase {
         XCTAssertFalse(processValueMethod?.throwsError ?? true)
     }
 
+    func testTypeResolverHandlesUnicodeNestedTypesAndBracesInStrings() throws {
+        let resolver = TypeResolver()
+        let sourceFile = try createTestSourceFile(
+            content: """
+            public class CaféService {
+                let openingBrace: String = "{"
+
+                struct Nested {
+                    let value: Int
+                }
+
+                func render() -> String { openingBrace }
+            }
+
+            struct Sibling {}
+            """,
+            moduleName: "FeatureKit"
+        )
+
+        resolver.resolveTypes(from: [sourceFile])
+
+        let service = try XCTUnwrap(resolver.type(named: "CaféService"))
+        XCTAssertEqual(service.module, "FeatureKit")
+        XCTAssertEqual(service.properties.map(\.name), ["openingBrace"])
+        XCTAssertEqual(service.methods.map(\.name), ["render"])
+        XCTAssertEqual(resolver.type(named: "Nested")?.properties.map(\.name), ["value"])
+        XCTAssertNotNil(resolver.type(named: "Sibling"))
+        XCTAssertEqual(resolver.allTypes.map(\.name), ["CaféService", "Nested", "Sibling"])
+    }
+
+    func testTypeResolverPreservesMultilineFunctionShape() throws {
+        let resolver = TypeResolver()
+        let sourceFile = try createTestSourceFile(content: """
+        struct Loader {
+            public let values:
+                [String]
+
+            public func load(
+                _ key: String,
+                retries: Int = 3
+            ) async throws
+                -> Result<String, Error> {
+                .success(key)
+            }
+        }
+        """)
+
+        resolver.resolveTypes(from: [sourceFile])
+
+        let loader = try XCTUnwrap(resolver.type(named: "Loader"))
+        XCTAssertEqual(loader.properties.first?.type, "[String]")
+        let load = try XCTUnwrap(loader.methods.first { $0.name == "load" })
+        XCTAssertEqual(load.returnType, "Result<String, Error>")
+        XCTAssertTrue(load.isAsync)
+        XCTAssertTrue(load.throwsError)
+        XCTAssertEqual(load.parameters.map(\.name), ["key", "retries"])
+        XCTAssertEqual(load.parameters.map(\.type), ["String", "Int"])
+        XCTAssertEqual(load.parameters.map(\.hasDefaultValue), [false, true])
+    }
+
+    func testTypeResolverDistinguishesObserversFromComputedPropertiesAndLocalTypes() throws {
+        let resolver = TypeResolver()
+        let sourceFile = try createTestSourceFile(content: """
+        class State {
+            var count: Int = 0 {
+                didSet { print(count) }
+            }
+
+            var doubled: Int { count * 2 }
+
+            func buildLocalValue() {
+                struct LocalValue {}
+                _ = LocalValue()
+            }
+        }
+        """)
+
+        resolver.resolveTypes(from: [sourceFile])
+
+        let state = try XCTUnwrap(resolver.type(named: "State"))
+        XCTAssertEqual(state.properties.map(\.name), ["count"])
+        XCTAssertEqual(state.methods.map(\.name), ["doubled", "buildLocalValue"])
+        XCTAssertNil(resolver.type(named: "LocalValue"))
+    }
+
     // MARK: - Helper Methods
 
-    private func createTestSourceFile(content: String) throws -> SourceFile {
+    private func createTestSourceFile(
+        content: String,
+        moduleName: String = "Unknown"
+    ) throws -> SourceFile {
         let tempDir = FileManager.default.temporaryDirectory
         let fileURL = tempDir.appendingPathComponent("\(UUID().uuidString).swift")
         try content.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -486,6 +574,6 @@ final class TypeResolverTests: XCTestCase {
             try? FileManager.default.removeItem(at: fileURL)
         }
 
-        return try SourceFile(url: fileURL)
+        return try SourceFile(url: fileURL, moduleName: moduleName)
     }
 }

@@ -26,15 +26,13 @@ private struct RecipesValidateCommand: AsyncParsableCommand {
 
     func run() async throws {
         let root = recipesRoot()
-        let packageURL = try recipesPackageURL(package, root: root)
-        let manifestURL = packageURL.appendingPathComponent("recipe.json")
-        let manifest = try DeclarativeRecipeManifest.load(from: manifestURL)
+        let loaded = try recipesLoadPackage(package, root: root)
         let scenarioSHA = try await DeclarativeRecipeAcceptance.validate(
-            packageURL: packageURL,
-            manifest: manifest
+            packageURL: loaded.url,
+            manifest: loaded.manifest
         )
-        print("Validated \(manifest.descriptor.versionedID)")
-        print("Manifest SHA-256: \(SHA256Digest.hexDigest(try Data(contentsOf: manifestURL)))")
+        print("Validated \(loaded.manifest.descriptor.versionedID)")
+        print("Manifest SHA-256: \(SHA256Digest.hexDigest(try Data(contentsOf: loaded.manifestURL)))")
         print("Scenario bundle SHA-256: \(scenarioSHA)")
     }
 }
@@ -52,12 +50,10 @@ private struct RecipesAdmitCommand: AsyncParsableCommand {
 
     func run() async throws {
         let root = recipesRoot()
-        let packageURL = try recipesPackageURL(package, root: root)
-        let manifestURL = packageURL.appendingPathComponent("recipe.json")
-        let manifest = try DeclarativeRecipeManifest.load(from: manifestURL)
+        let loaded = try recipesLoadPackage(package, root: root)
         let scenarioSHA = try await DeclarativeRecipeAcceptance.validate(
-            packageURL: packageURL,
-            manifest: manifest
+            packageURL: loaded.url,
+            manifest: loaded.manifest
         )
         let (policy, _, _) = try RecipeTrustPolicy.discover(in: root)
         try policy.validateGitTrust(in: root)
@@ -68,14 +64,14 @@ private struct RecipesAdmitCommand: AsyncParsableCommand {
         )
         let (approvalValue, approvalData): (RecipeCandidateApproval, Data) = try TrustedJSON.load(from: approvalURL)
         try approvalValue.validate(policy: policy)
-        guard approvalValue.payload.candidateAssessmentSHA256 == manifest.candidateAssessmentSHA256 else {
+        guard approvalValue.payload.candidateAssessmentSHA256 == loaded.manifest.candidateAssessmentSHA256 else {
             throw RecipeTrustError.invalidDocument("approval does not bind the manifest candidate assessment")
         }
-        let manifestData = try Data(contentsOf: manifestURL)
+        let manifestData = try Data(contentsOf: loaded.manifestURL)
         let payload = RecipeAdmissionPayload(
             repositoryIdentity: policy.repositoryIdentity,
             trustPolicySHA256: policy.sha256,
-            recipe: manifest.descriptor.versionedID,
+            recipe: loaded.manifest.descriptor.versionedID,
             manifestSHA256: SHA256Digest.hexDigest(manifestData),
             scenarioBundleSHA256: scenarioSHA,
             candidateApprovalSHA256: SHA256Digest.hexDigest(approvalData),
@@ -90,7 +86,7 @@ private struct RecipesAdmitCommand: AsyncParsableCommand {
         let record = RecipeAdmissionRecord(payload: payload, signatures: signatures)
         try record.validate(policy: policy)
         let outputURL = output.map { recipesResolve($0, root: root) } ?? root.appendingPathComponent(
-            ".swiftassist/recipes/admissions/\(manifest.descriptor.versionedID).json"
+            ".swiftassist/recipes/admissions/\(loaded.manifest.descriptor.versionedID).json"
         )
         try recipesValidateOutput(
             outputURL,
@@ -98,7 +94,7 @@ private struct RecipesAdmitCommand: AsyncParsableCommand {
             root: root
         )
         try recipesWriteImmutable(record, to: outputURL, root: root)
-        print("Admitted \(manifest.descriptor.versionedID): \(try TrustedRecipePath.relative(outputURL, to: root))")
+        print("Admitted \(loaded.manifest.descriptor.versionedID): \(try TrustedRecipePath.relative(outputURL, to: root))")
     }
 }
 
@@ -114,10 +110,7 @@ private struct RecipesPublishCommand: ParsableCommand {
 
     func run() throws {
         let root = recipesRoot()
-        let packageURL = try recipesPackageURL(package, root: root)
-        let manifestURL = packageURL.appendingPathComponent("recipe.json")
-        let manifest = try DeclarativeRecipeManifest.load(from: manifestURL)
-        let scenariosURL = packageURL.appendingPathComponent("Scenarios")
+        let loaded = try recipesLoadPackage(package, root: root)
         let admissionURL = try recipesTrustedFile(
             admission,
             beneath: ".swiftassist/recipes/admissions",
@@ -134,18 +127,20 @@ private struct RecipesPublishCommand: ParsableCommand {
         let (approvalValue, approvalData): (RecipeCandidateApproval, Data) = try TrustedJSON.load(from: approvalURL)
         try admissionValue.validate(policy: policy)
         try approvalValue.validate(policy: policy)
-        let manifestData = try Data(contentsOf: manifestURL)
-        let scenarioSHA = try DeclarativeRecipeScenarioBundle.sha256(at: scenariosURL)
+        let manifestData = try Data(contentsOf: loaded.manifestURL)
+        let scenarioSHA = try DeclarativeRecipeScenarioBundle.sha256(
+            at: loaded.url.appendingPathComponent("Scenarios")
+        )
         let approvalSHA = SHA256Digest.hexDigest(approvalData)
-        guard admissionValue.payload.recipe == manifest.descriptor.versionedID,
+        guard admissionValue.payload.recipe == loaded.manifest.descriptor.versionedID,
               admissionValue.payload.manifestSHA256 == SHA256Digest.hexDigest(manifestData),
               admissionValue.payload.scenarioBundleSHA256 == scenarioSHA,
               admissionValue.payload.candidateApprovalSHA256 == approvalSHA else {
             throw RecipeTrustError.invalidDocument("admission does not bind the supplied package and approval")
         }
         let entry = TrustedRecipeRegistryEntry(
-            recipe: manifest.descriptor.versionedID,
-            packagePath: try TrustedRecipePath.relative(packageURL, to: root),
+            recipe: loaded.manifest.descriptor.versionedID,
+            packagePath: try TrustedRecipePath.relative(loaded.url, to: root),
             manifestSHA256: admissionValue.payload.manifestSHA256,
             scenarioBundleSHA256: scenarioSHA,
             admissionPath: try TrustedRecipePath.relative(admissionURL, to: root),
@@ -337,6 +332,22 @@ private func recipesSignatures<T: Encodable>(
             keyURL: recipesResolve(keyPath, root: root)
         )
     }
+}
+
+private struct RecipesLoadedPackage {
+    let url: URL
+    let manifestURL: URL
+    let manifest: DeclarativeRecipeManifest
+}
+
+private func recipesLoadPackage(_ path: String, root: URL) throws -> RecipesLoadedPackage {
+    let url = try recipesPackageURL(path, root: root)
+    let manifestURL = url.appendingPathComponent("recipe.json")
+    return RecipesLoadedPackage(
+        url: url,
+        manifestURL: manifestURL,
+        manifest: try DeclarativeRecipeManifest.load(from: manifestURL)
+    )
 }
 
 private func recipesPackageURL(_ path: String, root: URL) throws -> URL {

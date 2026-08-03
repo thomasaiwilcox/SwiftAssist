@@ -18,509 +18,61 @@ public extension RecompositionEngine {
         approvalProvenance: [String: String] = [:],
         allowNetworkPackageResolution: Bool = false
     ) async throws -> RecompositionProofBundle {
-        try plan.validateContract()
-        let root = projectRoot.standardizedFileURL
-        let planHash = try Self.canonicalPlanSHA256(plan)
-        var checks: [RecompositionVerificationResult] = []
-        var commandRecords: [RecompositionCommandRecord] = []
-
-        try validatePlanBindings(
+        let application = try prepareRecompositionApplication(
             plan,
-            projectRoot: root,
-            configuration: configuration
+            projectRoot: projectRoot,
+            configuration: configuration,
+            familyIDs: familyIDs,
+            approvals: approvedReviewFamilyIDs,
+            approvalProvenance: approvalProvenance
         )
-        try validateCanonicalPlanning(
-            plan,
-            projectRoot: root,
-            configuration: configuration
-        )
-        checks.append(
-            .init(
-                name: "plan-bindings",
-                status: .passed,
-                detail: "Plan schema, tool, project, configuration, topology, paths, source hashes, and deterministic operations match a fresh planning pass."
-            )
-        )
-
-        let selectedFamilies = try selectedFamilies(
-            in: plan,
-            requested: familyIDs,
-            approvals: approvedReviewFamilyIDs
-        )
-        let selectedIDs = Set(selectedFamilies.map(\.id))
-        let operations = plan.operations.filter { selectedIDs.contains($0.familyID) }
-        try validateOperationSet(
-            operations,
-            selectedFamilies: selectedFamilies,
-            projectRoot: root
-        )
-        checks.append(
-            .init(
-                name: "family-selection",
-                status: .passed,
-                detail: selectedFamilies.isEmpty
-                    ? "No automatically eligible or approved review families were selected."
-                    : "Selected \(selectedFamilies.count) family or families with \(operations.count) declared operations."
-            )
-        )
-
-        let beforeDigest = try sourceDigest(
-            paths: plan.sources.map(\.path),
-            projectRoot: root
-        )
-        if selectedFamilies.isEmpty {
-            return RecompositionProofBundle(
-                planSHA256: planHash,
-                selectedFamilyIDs: [],
-                approvedReviewFamilyIDs: Array(approvedReviewFamilyIDs),
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                beforeSourceSnapshotSHA256: beforeDigest,
-                afterSourceSnapshotSHA256: beforeDigest,
-                appliedOperations: [],
-                status: .passed
-            )
+        var evidence = VerificationEvidence(checks: application.initialChecks)
+        guard !application.selectedFamilies.isEmpty else {
+            return application.proof(evidence: evidence, status: .passed)
         }
 
-        let shadow: VerificationWorkspace
-        do {
-            shadow = try VerificationWorkspace.create(projectRoot: root)
-        } catch {
-            checks.append(
-                .init(
-                    name: "shadow-workspace",
-                    status: .failed,
-                    detail: error.localizedDescription
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
+        guard let environment = evidence.capture(
+            try prepareShadowWorkspace(for: application)
+        ) else {
+            return application.proof(evidence: evidence, status: .failed)
         }
-        defer { shadow.cleanup() }
-        checks.append(
-            .init(
-                name: "shadow-workspace",
-                status: .passed,
-                detail: "Created \(shadow.mode.rawValue) shadow of the exact working tree."
+        defer { environment.workspace.cleanup() }
+
+        guard let rendered = evidence.capture(
+            try verifyConfiguredGates(
+                plan: plan,
+                application: application,
+                environment: environment,
+                configuration: configuration.recomposition.verification,
+                allowNetworkPackageResolution: allowNetworkPackageResolution
             )
-        )
-        let shadowFilesBefore: [String: String]
-        do {
-            shadowFilesBefore = try shadow.fileHashes()
-        } catch {
-            checks.append(
-                .init(
-                    name: "shadow-workspace-snapshot",
-                    status: .failed,
-                    detail: error.localizedDescription
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
+        ) else {
+            return application.proof(evidence: evidence, status: .failed)
         }
 
-        let scratch = shadow.container.appendingPathComponent("swiftpm-scratch")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        let baseline = runVerificationCommands(
-            phase: "baseline",
-            workspace: shadow.root,
-            scratch: scratch,
-            configuration: configuration.recomposition.verification,
-            allowNetworkPackageResolution: allowNetworkPackageResolution
-        )
-        commandRecords.append(contentsOf: baseline.records)
-        checks.append(contentsOf: baseline.checks)
-        if baseline.failed {
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
+        guard evidence.capture(
+            try await verifyShadowOutcome(
+                application: application,
+                environment: environment,
+                configuration: configuration
             )
+        ) != nil else {
+            return application.proof(evidence: evidence, status: .failed)
         }
 
-        let baselineAPIDigest: String?
-        if configuration.recomposition.verification.requireAPIStability {
-            let api = runAPISurfaceExtraction(
-                phase: "baseline",
-                workspace: shadow.root,
-                scratch: scratch,
-                allowNetworkPackageResolution: allowNetworkPackageResolution,
-                customOutputs: baseline.outputs
+        guard let publication = evidence.capture(
+            try publishRecomposition(
+                plan: plan,
+                application: application,
+                pathsAfter: rendered.pathsAfter
             )
-            commandRecords.append(contentsOf: api.records)
-            checks.append(contentsOf: api.checks)
-            if api.failed {
-                return failedProof(
-                    planHash: planHash,
-                    selectedFamilies: selectedFamilies,
-                    approvals: approvedReviewFamilyIDs,
-                    approvalProvenance: approvalProvenance,
-                    checks: checks,
-                    commands: commandRecords,
-                    beforeDigest: beforeDigest
-                )
-            }
-            baselineAPIDigest = api.digest
-        } else {
-            baselineAPIDigest = nil
-            checks.append(
-                .init(
-                    name: "public-api-surface",
-                    status: .skipped,
-                    detail: "Disabled by recomposition.verification.requireAPIStability."
-                )
-            )
+        ) else {
+            return application.proof(evidence: evidence, status: .failed)
         }
-
-        let declarationDigestBefore = try declarationSurfaceDigest(
-            paths: plan.sources.map(\.path),
-            projectRoot: shadow.root
-        )
-        do {
-            try applyToShadow(operations, projectRoot: shadow.root)
-        } catch {
-            checks.append(
-                .init(
-                    name: "shadow-render",
-                    status: .failed,
-                    detail: error.localizedDescription
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-        checks.append(
-            .init(
-                name: "shadow-render",
-                status: .passed,
-                detail: "Every changed Swift file parses and matches its planned output hash."
-            )
-        )
-
-        let pathsAfter = pathsAfterApplying(plan: plan, operations: operations)
-        let declarationDigestAfter = try declarationSurfaceDigest(
-            paths: pathsAfter,
-            projectRoot: shadow.root
-        )
-        if declarationDigestAfter != declarationDigestBefore {
-            checks.append(
-                .init(
-                    name: "declaration-preservation",
-                    status: .failed,
-                    detail: "The multiset of source-location-independent declaration bodies changed."
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-        checks.append(
-            .init(
-                name: "declaration-preservation",
-                status: .passed,
-                detail: "All declaration bodies, attributes, and internal order are byte-identical."
-            )
-        )
-
-        let requiresExternalSemanticFingerprint = selectedFamilies.contains {
-            $0.cautions.contains(where: { $0.hasPrefix("Import sets differ") })
-        }
-        let semanticCommands = configuration.recomposition.verification.commands.filter {
-            $0.name.lowercased().contains("semantic-reference")
-        }
-        if requiresExternalSemanticFingerprint && semanticCommands.isEmpty {
-            checks.append(
-                .init(
-                    name: "semantic-reference-fingerprint",
-                    status: .failed,
-                    detail: "Import sets differ, but no structured 'semantic-reference' verification command is configured; StrictSwift abstained."
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-
-        let post = runVerificationCommands(
-            phase: "post-recomposition",
-            workspace: shadow.root,
-            scratch: scratch,
-            configuration: configuration.recomposition.verification,
-            allowNetworkPackageResolution: allowNetworkPackageResolution
-        )
-        commandRecords.append(contentsOf: post.records)
-        checks.append(contentsOf: post.checks)
-        if post.failed {
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-
-        if normalizedDiagnostics(baseline.outputs, workspace: shadow.root, scratch: scratch) !=
-            normalizedDiagnostics(post.outputs, workspace: shadow.root, scratch: scratch) {
-            checks.append(
-                .init(
-                    name: "compiler-diagnostics",
-                    status: .failed,
-                    detail: "Normalized warning/error diagnostics changed after recomposition."
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-        checks.append(
-            .init(
-                name: "compiler-diagnostics",
-                status: .passed,
-                detail: "Normalized build diagnostics are unchanged."
-            )
-        )
-
-        if requiresExternalSemanticFingerprint {
-            let names = semanticCommands.map(\.name)
-            let baselineFingerprint = outputDigest(
-                baseline.outputs,
-                names: names,
-                workspace: shadow.root,
-                scratch: scratch
-            )
-            let postFingerprint = outputDigest(
-                post.outputs,
-                names: names,
-                workspace: shadow.root,
-                scratch: scratch
-            )
-            guard baselineFingerprint == postFingerprint else {
-                checks.append(
-                    .init(
-                        name: "semantic-reference-fingerprint",
-                        status: .failed,
-                        detail: "The configured semantic reference fingerprint changed."
-                    )
-                )
-                return failedProof(
-                    planHash: planHash,
-                    selectedFamilies: selectedFamilies,
-                    approvals: approvedReviewFamilyIDs,
-                    approvalProvenance: approvalProvenance,
-                    checks: checks,
-                    commands: commandRecords,
-                    beforeDigest: beforeDigest
-                )
-            }
-        }
-        checks.append(
-            .init(
-                name: "semantic-reference-fingerprint",
-                status: .passed,
-                detail: requiresExternalSemanticFingerprint
-                    ? "Configured before/after semantic reference fingerprints match."
-                    : "Declarations moved under an identical exact import set; reference source and visible imports are unchanged."
-            )
-        )
-
-        if configuration.recomposition.verification.requireAPIStability {
-            let api = runAPISurfaceExtraction(
-                phase: "post-recomposition",
-                workspace: shadow.root,
-                scratch: scratch,
-                allowNetworkPackageResolution: allowNetworkPackageResolution,
-                customOutputs: post.outputs
-            )
-            commandRecords.append(contentsOf: api.records)
-            checks.append(contentsOf: api.checks)
-            guard !api.failed, api.digest == baselineAPIDigest else {
-                checks.append(
-                    .init(
-                        name: "public-api-comparison",
-                        status: .failed,
-                        detail: "Normalized public symbol graphs/API command output changed."
-                    )
-                )
-                return failedProof(
-                    planHash: planHash,
-                    selectedFamilies: selectedFamilies,
-                    approvals: approvedReviewFamilyIDs,
-                    approvalProvenance: approvalProvenance,
-                    checks: checks,
-                    commands: commandRecords,
-                    beforeDigest: beforeDigest
-                )
-            }
-            checks.append(
-                .init(
-                    name: "public-api-comparison",
-                    status: .passed,
-                    detail: "Normalized public API surfaces are identical, ignoring source locations."
-                )
-            )
-        }
-
-        if !shadowDiffMatches(
-            originalFileHashes: shadowFilesBefore,
-            operations: operations,
-            shadow: shadow
-        ) {
-            checks.append(
-                .init(
-                    name: "declared-diff",
-                    status: .failed,
-                    detail: "The shadow workspace diff contains a change outside the declared operation set."
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-        checks.append(
-            .init(
-                name: "declared-diff",
-                status: .passed,
-                detail: "The shadow workspace diff contains only declared operations."
-            )
-        )
-
-        let replanned = try await self.plan(
-            paths: [shadow.root],
-            projectRoot: shadow.root,
-            configuration: configuration
-        )
-        let nonIdempotent = replanned.families.filter {
-            selectedIDs.contains($0.id) && !$0.operationIDs.isEmpty
-        }
-        if !nonIdempotent.isEmpty {
-            checks.append(
-                .init(
-                    name: "idempotence",
-                    status: .failed,
-                    detail: "Replanning still proposes operations for: \(nonIdempotent.map(\.id).sorted().joined(separator: ", "))."
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-        checks.append(
-            .init(
-                name: "idempotence",
-                status: .passed,
-                detail: "A second planning pass proposes no operation for the selected families."
-            )
-        )
-
-        try validateCurrentSourceHashes(plan.sources, projectRoot: root)
-        checks.append(
-            .init(
-                name: "pre-commit-revalidation",
-                status: .passed,
-                detail: "The real workspace still matches every planned source hash."
-            )
-        )
-
-        let applied: [String]
-        do {
-            applied = try RecompositionTransaction.commit(
-                operations: operations,
-                projectRoot: root
-            )
-        } catch {
-            checks.append(
-                .init(
-                    name: "atomic-publication",
-                    status: .failed,
-                    detail: error.localizedDescription
-                )
-            )
-            return failedProof(
-                planHash: planHash,
-                selectedFamilies: selectedFamilies,
-                approvals: approvedReviewFamilyIDs,
-                approvalProvenance: approvalProvenance,
-                checks: checks,
-                commands: commandRecords,
-                beforeDigest: beforeDigest
-            )
-        }
-        checks.append(
-            .init(
-                name: "atomic-publication",
-                status: .passed,
-                detail: "Published exact operations with a persistent rollback journal."
-            )
-        )
-        let afterDigest = try sourceDigest(paths: pathsAfter, projectRoot: root)
-        return RecompositionProofBundle(
-            planSHA256: planHash,
-            selectedFamilyIDs: Array(selectedIDs),
-            approvedReviewFamilyIDs: Array(approvedReviewFamilyIDs),
-            approvalProvenance: approvalProvenance,
-            checks: checks,
-            commands: commandRecords,
-            beforeSourceSnapshotSHA256: beforeDigest,
-            afterSourceSnapshotSHA256: afterDigest,
-            appliedOperations: applied,
+        return application.proof(
+            evidence: evidence,
+            afterDigest: publication.afterDigest,
+            appliedOperations: publication.appliedOperations,
             status: .passed
         )
     }
@@ -545,6 +97,663 @@ private extension RecompositionEngine {
         let records: [RecompositionCommandRecord]
         let checks: [RecompositionVerificationResult]
         let failed: Bool
+    }
+
+    struct CommandPreparation {
+        var commands: [RecompositionVerificationCommand]
+        var checks: [RecompositionVerificationResult]
+        var failure: RecompositionVerificationResult?
+    }
+
+    struct ResolvedVerificationCommand {
+        let executable: String
+        let workingDirectory: URL
+    }
+
+    struct ExecutedVerificationCommand {
+        let record: RecompositionCommandRecord
+        let check: RecompositionVerificationResult
+        let output: String
+        let passed: Bool
+    }
+
+    struct RecompositionApplicationContext {
+        let root: URL
+        let planHash: String
+        let selectedFamilies: [RecompositionFamily]
+        let selectedIDs: Set<String>
+        let operations: [RecompositionOperation]
+        let approvals: Set<String>
+        let approvalProvenance: [String: String]
+        let beforeDigest: String
+        let initialChecks: [RecompositionVerificationResult]
+
+        func proof(
+            evidence: VerificationEvidence,
+            afterDigest: String? = nil,
+            appliedOperations: [String] = [],
+            status: RecompositionCheckStatus
+        ) -> RecompositionProofBundle {
+            RecompositionProofBundle(
+                planSHA256: planHash,
+                selectedFamilyIDs: Array(selectedIDs),
+                approvedReviewFamilyIDs: Array(approvals),
+                approvalProvenance: approvalProvenance,
+                checks: evidence.checks,
+                commands: evidence.commands,
+                beforeSourceSnapshotSHA256: beforeDigest,
+                afterSourceSnapshotSHA256: afterDigest ?? beforeDigest,
+                appliedOperations: appliedOperations,
+                status: status
+            )
+        }
+    }
+
+    struct VerificationEvidence {
+        var checks: [RecompositionVerificationResult]
+        var commands: [RecompositionCommandRecord] = []
+
+        mutating func append<Value>(_ stage: VerificationStage<Value>) {
+            checks.append(contentsOf: stage.checks)
+            commands.append(contentsOf: stage.commands)
+        }
+
+        mutating func capture<Value>(_ stage: VerificationStage<Value>) -> Value? {
+            append(stage)
+            return stage.value
+        }
+
+        func stage<Value>(with value: Value?) -> VerificationStage<Value> {
+            VerificationStage(value: value, checks: checks, commands: commands)
+        }
+    }
+
+    struct VerificationStage<Value> {
+        let value: Value?
+        let checks: [RecompositionVerificationResult]
+        let commands: [RecompositionCommandRecord]
+    }
+
+    struct ShadowVerificationEnvironment {
+        let workspace: VerificationWorkspace
+        let originalFileHashes: [String: String]
+        let scratch: URL
+    }
+
+    struct BaselineVerificationEvidence {
+        let commands: CommandPhaseResult
+        let apiDigest: String?
+    }
+
+    struct RenderedVerificationEvidence {
+        let pathsAfter: [String]
+        let requiresExternalSemanticFingerprint: Bool
+        let semanticCommands: [RecompositionVerificationCommand]
+    }
+
+    struct PublicationResult {
+        let appliedOperations: [String]
+        let afterDigest: String
+    }
+
+    enum VerificationCommandResolutionError: LocalizedError {
+        case invalid(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalid(let detail): detail
+            }
+        }
+    }
+
+    func prepareRecompositionApplication(
+        _ plan: RecompositionPlan,
+        projectRoot: URL,
+        configuration: Configuration,
+        familyIDs: Set<String>?,
+        approvals: Set<String>,
+        approvalProvenance: [String: String]
+    ) throws -> RecompositionApplicationContext {
+        try plan.validateContract()
+        let root = projectRoot.standardizedFileURL
+        let planHash = try Self.canonicalPlanSHA256(plan)
+        try validatePlanBindings(plan, projectRoot: root, configuration: configuration)
+        try validateCanonicalPlanning(plan, projectRoot: root, configuration: configuration)
+        let families = try selectedFamilies(
+            in: plan,
+            requested: familyIDs,
+            approvals: approvals
+        )
+        let selectedIDs = Set(families.map(\.id))
+        let operations = plan.operations.filter { selectedIDs.contains($0.familyID) }
+        try validateOperationSet(operations, selectedFamilies: families, projectRoot: root)
+        return RecompositionApplicationContext(
+            root: root,
+            planHash: planHash,
+            selectedFamilies: families,
+            selectedIDs: selectedIDs,
+            operations: operations,
+            approvals: approvals,
+            approvalProvenance: approvalProvenance,
+            beforeDigest: try sourceDigest(paths: plan.sources.map(\.path), projectRoot: root),
+            initialChecks: [
+                .init(
+                    name: "plan-bindings",
+                    status: .passed,
+                    detail: "Plan schema, tool, project, configuration, topology, paths, source hashes, and deterministic operations match a fresh planning pass."
+                ),
+                .init(
+                    name: "family-selection",
+                    status: .passed,
+                    detail: families.isEmpty
+                        ? "No automatically eligible or approved review families were selected."
+                        : "Selected \(families.count) family or families with \(operations.count) declared operations."
+                ),
+            ]
+        )
+    }
+
+    func prepareShadowWorkspace(
+        for application: RecompositionApplicationContext
+    ) throws -> VerificationStage<ShadowVerificationEnvironment> {
+        let shadow: VerificationWorkspace
+        do {
+            shadow = try VerificationWorkspace.create(projectRoot: application.root)
+        } catch {
+            return VerificationStage(
+                value: nil,
+                checks: [
+                    .init(
+                        name: "shadow-workspace",
+                        status: .failed,
+                        detail: error.localizedDescription
+                    ),
+                ],
+                commands: []
+            )
+        }
+        let originalFileHashes: [String: String]
+        do {
+            originalFileHashes = try shadow.fileHashes()
+        } catch {
+            shadow.cleanup()
+            return VerificationStage(
+                value: nil,
+                checks: [
+                    .init(
+                        name: "shadow-workspace",
+                        status: .passed,
+                        detail: "Created \(shadow.mode.rawValue) shadow of the exact working tree."
+                    ),
+                    .init(
+                        name: "shadow-workspace-snapshot",
+                        status: .failed,
+                        detail: error.localizedDescription
+                    ),
+                ],
+                commands: []
+            )
+        }
+        let scratch = shadow.container.appendingPathComponent("swiftpm-scratch")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        return VerificationStage(
+            value: ShadowVerificationEnvironment(
+                workspace: shadow,
+                originalFileHashes: originalFileHashes,
+                scratch: scratch
+            ),
+            checks: [
+                .init(
+                    name: "shadow-workspace",
+                    status: .passed,
+                    detail: "Created \(shadow.mode.rawValue) shadow of the exact working tree."
+                ),
+            ],
+            commands: []
+        )
+    }
+
+    func verifyConfiguredGates(
+        plan: RecompositionPlan,
+        application: RecompositionApplicationContext,
+        environment: ShadowVerificationEnvironment,
+        configuration: RecompositionVerificationConfiguration,
+        allowNetworkPackageResolution: Bool
+    ) throws -> VerificationStage<RenderedVerificationEvidence> {
+        var evidence = VerificationEvidence(checks: [])
+        guard let baseline = evidence.capture(
+            verifyBaseline(
+                environment: environment,
+                configuration: configuration,
+                allowNetworkPackageResolution: allowNetworkPackageResolution
+            )
+        ) else {
+            return evidence.stage(with: nil)
+        }
+        guard let rendered = evidence.capture(
+            try renderAndValidateShadow(
+                plan: plan,
+                application: application,
+                environment: environment,
+                configuration: configuration
+            )
+        ) else {
+            return evidence.stage(with: nil)
+        }
+        guard let post = evidence.capture(
+            verifyPostCommands(
+                baseline: baseline,
+                environment: environment,
+                configuration: configuration,
+                allowNetworkPackageResolution: allowNetworkPackageResolution
+            )
+        ) else {
+            return evidence.stage(with: nil)
+        }
+        guard evidence.capture(
+            verifySemanticFingerprint(
+                rendered: rendered,
+                baseline: baseline.commands,
+                post: post,
+                environment: environment
+            )
+        ) != nil else {
+            return evidence.stage(with: nil)
+        }
+        guard evidence.capture(
+            verifyPostAPISurface(
+                baselineDigest: baseline.apiDigest,
+                post: post,
+                environment: environment,
+                configuration: configuration,
+                allowNetworkPackageResolution: allowNetworkPackageResolution
+            )
+        ) != nil else {
+            return evidence.stage(with: nil)
+        }
+        return evidence.stage(with: rendered)
+    }
+
+    func verifyBaseline(
+        environment: ShadowVerificationEnvironment,
+        configuration: RecompositionVerificationConfiguration,
+        allowNetworkPackageResolution: Bool
+    ) -> VerificationStage<BaselineVerificationEvidence> {
+        let baseline = runVerificationCommands(
+            phase: "baseline",
+            workspace: environment.workspace.root,
+            scratch: environment.scratch,
+            configuration: configuration,
+            allowNetworkPackageResolution: allowNetworkPackageResolution
+        )
+        guard !baseline.failed else {
+            return .init(value: nil, checks: baseline.checks, commands: baseline.records)
+        }
+        guard configuration.requireAPIStability else {
+            return .init(
+                value: .init(commands: baseline, apiDigest: nil),
+                checks: baseline.checks + [
+                    .init(
+                        name: "public-api-surface",
+                        status: .skipped,
+                        detail: "Disabled by recomposition.verification.requireAPIStability."
+                    ),
+                ],
+                commands: baseline.records
+            )
+        }
+        let api = runAPISurfaceExtraction(
+            phase: "baseline",
+            workspace: environment.workspace.root,
+            scratch: environment.scratch,
+            allowNetworkPackageResolution: allowNetworkPackageResolution,
+            customOutputs: baseline.outputs
+        )
+        return .init(
+            value: api.failed ? nil : .init(commands: baseline, apiDigest: api.digest),
+            checks: baseline.checks + api.checks,
+            commands: baseline.records + api.records
+        )
+    }
+
+    func renderAndValidateShadow(
+        plan: RecompositionPlan,
+        application: RecompositionApplicationContext,
+        environment: ShadowVerificationEnvironment,
+        configuration: RecompositionVerificationConfiguration
+    ) throws -> VerificationStage<RenderedVerificationEvidence> {
+        let declarationDigestBefore = try declarationSurfaceDigest(
+            paths: plan.sources.map(\.path),
+            projectRoot: environment.workspace.root
+        )
+        do {
+            try applyToShadow(application.operations, projectRoot: environment.workspace.root)
+        } catch {
+            return .init(
+                value: nil,
+                checks: [.init(name: "shadow-render", status: .failed, detail: error.localizedDescription)],
+                commands: []
+            )
+        }
+        let pathsAfter = pathsAfterApplying(plan: plan, operations: application.operations)
+        let declarationDigestAfter = try declarationSurfaceDigest(
+            paths: pathsAfter,
+            projectRoot: environment.workspace.root
+        )
+        guard declarationDigestAfter == declarationDigestBefore else {
+            return .init(
+                value: nil,
+                checks: [
+                    .init(
+                        name: "shadow-render",
+                        status: .passed,
+                        detail: "Every changed Swift file parses and matches its planned output hash."
+                    ),
+                    .init(
+                        name: "declaration-preservation",
+                        status: .failed,
+                        detail: "The multiset of source-location-independent declaration bodies changed."
+                    ),
+                ],
+                commands: []
+            )
+        }
+        let requiresFingerprint = application.selectedFamilies.contains {
+            $0.cautions.contains(where: { $0.hasPrefix("Import sets differ") })
+        }
+        let semanticCommands = configuration.commands.filter {
+            $0.name.lowercased().contains("semantic-reference")
+        }
+        var checks: [RecompositionVerificationResult] = [
+            .init(
+                name: "shadow-render",
+                status: .passed,
+                detail: "Every changed Swift file parses and matches its planned output hash."
+            ),
+            .init(
+                name: "declaration-preservation",
+                status: .passed,
+                detail: "All declaration bodies, attributes, and internal order are byte-identical."
+            ),
+        ]
+        guard !requiresFingerprint || !semanticCommands.isEmpty else {
+            checks.append(
+                .init(
+                    name: "semantic-reference-fingerprint",
+                    status: .failed,
+                    detail: "Import sets differ, but no structured 'semantic-reference' verification command is configured; StrictSwift abstained."
+                )
+            )
+            return .init(value: nil, checks: checks, commands: [])
+        }
+        return .init(
+            value: .init(
+                pathsAfter: pathsAfter,
+                requiresExternalSemanticFingerprint: requiresFingerprint,
+                semanticCommands: semanticCommands
+            ),
+            checks: checks,
+            commands: []
+        )
+    }
+
+    func verifyPostCommands(
+        baseline: BaselineVerificationEvidence,
+        environment: ShadowVerificationEnvironment,
+        configuration: RecompositionVerificationConfiguration,
+        allowNetworkPackageResolution: Bool
+    ) -> VerificationStage<CommandPhaseResult> {
+        let post = runVerificationCommands(
+            phase: "post-recomposition",
+            workspace: environment.workspace.root,
+            scratch: environment.scratch,
+            configuration: configuration,
+            allowNetworkPackageResolution: allowNetworkPackageResolution
+        )
+        guard !post.failed else {
+            return .init(value: nil, checks: post.checks, commands: post.records)
+        }
+        let baselineDiagnostics = normalizedDiagnostics(
+            baseline.commands.outputs,
+            workspace: environment.workspace.root,
+            scratch: environment.scratch
+        )
+        let postDiagnostics = normalizedDiagnostics(
+            post.outputs,
+            workspace: environment.workspace.root,
+            scratch: environment.scratch
+        )
+        guard baselineDiagnostics == postDiagnostics else {
+            return .init(
+                value: nil,
+                checks: post.checks + [
+                    .init(
+                        name: "compiler-diagnostics",
+                        status: .failed,
+                        detail: "Normalized warning/error diagnostics changed after recomposition."
+                    ),
+                ],
+                commands: post.records
+            )
+        }
+        return .init(
+            value: post,
+            checks: post.checks + [
+                .init(
+                    name: "compiler-diagnostics",
+                    status: .passed,
+                    detail: "Normalized build diagnostics are unchanged."
+                ),
+            ],
+            commands: post.records
+        )
+    }
+
+    func verifySemanticFingerprint(
+        rendered: RenderedVerificationEvidence,
+        baseline: CommandPhaseResult,
+        post: CommandPhaseResult,
+        environment: ShadowVerificationEnvironment
+    ) -> VerificationStage<Void> {
+        if rendered.requiresExternalSemanticFingerprint {
+            let names = rendered.semanticCommands.map(\.name)
+            let baselineFingerprint = outputDigest(
+                baseline.outputs,
+                names: names,
+                workspace: environment.workspace.root,
+                scratch: environment.scratch
+            )
+            let postFingerprint = outputDigest(
+                post.outputs,
+                names: names,
+                workspace: environment.workspace.root,
+                scratch: environment.scratch
+            )
+            guard baselineFingerprint == postFingerprint else {
+                return .init(
+                    value: nil,
+                    checks: [
+                        .init(
+                            name: "semantic-reference-fingerprint",
+                            status: .failed,
+                            detail: "The configured semantic reference fingerprint changed."
+                        ),
+                    ],
+                    commands: []
+                )
+            }
+        }
+        return .init(
+            value: (),
+            checks: [
+                .init(
+                    name: "semantic-reference-fingerprint",
+                    status: .passed,
+                    detail: rendered.requiresExternalSemanticFingerprint
+                        ? "Configured before/after semantic reference fingerprints match."
+                        : "Declarations moved under an identical exact import set; reference source and visible imports are unchanged."
+                ),
+            ],
+            commands: []
+        )
+    }
+
+    func verifyPostAPISurface(
+        baselineDigest: String?,
+        post: CommandPhaseResult,
+        environment: ShadowVerificationEnvironment,
+        configuration: RecompositionVerificationConfiguration,
+        allowNetworkPackageResolution: Bool
+    ) -> VerificationStage<Void> {
+        guard configuration.requireAPIStability else {
+            return .init(value: (), checks: [], commands: [])
+        }
+        let api = runAPISurfaceExtraction(
+            phase: "post-recomposition",
+            workspace: environment.workspace.root,
+            scratch: environment.scratch,
+            allowNetworkPackageResolution: allowNetworkPackageResolution,
+            customOutputs: post.outputs
+        )
+        guard !api.failed, api.digest == baselineDigest else {
+            return .init(
+                value: nil,
+                checks: api.checks + [
+                    .init(
+                        name: "public-api-comparison",
+                        status: .failed,
+                        detail: "Normalized public symbol graphs/API command output changed."
+                    ),
+                ],
+                commands: api.records
+            )
+        }
+        return .init(
+            value: (),
+            checks: api.checks + [
+                .init(
+                    name: "public-api-comparison",
+                    status: .passed,
+                    detail: "Normalized public API surfaces are identical, ignoring source locations."
+                ),
+            ],
+            commands: api.records
+        )
+    }
+
+    func verifyShadowOutcome(
+        application: RecompositionApplicationContext,
+        environment: ShadowVerificationEnvironment,
+        configuration: Configuration
+    ) async throws -> VerificationStage<Void> {
+        guard shadowDiffMatches(
+            originalFileHashes: environment.originalFileHashes,
+            operations: application.operations,
+            shadow: environment.workspace
+        ) else {
+            return .init(
+                value: nil,
+                checks: [
+                    .init(
+                        name: "declared-diff",
+                        status: .failed,
+                        detail: "The shadow workspace diff contains a change outside the declared operation set."
+                    ),
+                ],
+                commands: []
+            )
+        }
+        let replanned = try await plan(
+            paths: [environment.workspace.root],
+            projectRoot: environment.workspace.root,
+            configuration: configuration
+        )
+        let nonIdempotent = replanned.families.filter {
+            application.selectedIDs.contains($0.id) && !$0.operationIDs.isEmpty
+        }
+        guard nonIdempotent.isEmpty else {
+            return .init(
+                value: nil,
+                checks: [
+                    .init(
+                        name: "declared-diff",
+                        status: .passed,
+                        detail: "The shadow workspace diff contains only declared operations."
+                    ),
+                    .init(
+                        name: "idempotence",
+                        status: .failed,
+                        detail: "Replanning still proposes operations for: \(nonIdempotent.map(\.id).sorted().joined(separator: ", "))."
+                    ),
+                ],
+                commands: []
+            )
+        }
+        return .init(
+            value: (),
+            checks: [
+                .init(
+                    name: "declared-diff",
+                    status: .passed,
+                    detail: "The shadow workspace diff contains only declared operations."
+                ),
+                .init(
+                    name: "idempotence",
+                    status: .passed,
+                    detail: "A second planning pass proposes no operation for the selected families."
+                ),
+            ],
+            commands: []
+        )
+    }
+
+    func publishRecomposition(
+        plan: RecompositionPlan,
+        application: RecompositionApplicationContext,
+        pathsAfter: [String]
+    ) throws -> VerificationStage<PublicationResult> {
+        try validateCurrentSourceHashes(plan.sources, projectRoot: application.root)
+        let applied: [String]
+        do {
+            applied = try RecompositionTransaction.commit(
+                operations: application.operations,
+                projectRoot: application.root
+            )
+        } catch {
+            return .init(
+                value: nil,
+                checks: [
+                    .init(
+                        name: "pre-commit-revalidation",
+                        status: .passed,
+                        detail: "The real workspace still matches every planned source hash."
+                    ),
+                    .init(
+                        name: "atomic-publication",
+                        status: .failed,
+                        detail: error.localizedDescription
+                    ),
+                ],
+                commands: []
+            )
+        }
+        let afterDigest = try sourceDigest(paths: pathsAfter, projectRoot: application.root)
+        return .init(
+            value: .init(appliedOperations: applied, afterDigest: afterDigest),
+            checks: [
+                .init(
+                    name: "pre-commit-revalidation",
+                    status: .passed,
+                    detail: "The real workspace still matches every planned source hash."
+                ),
+                .init(
+                    name: "atomic-publication",
+                    status: .passed,
+                    detail: "Published exact operations with a persistent rollback journal."
+                ),
+            ],
+            commands: []
+        )
     }
 
     func validatePlanBindings(
@@ -752,42 +961,18 @@ private extension RecompositionEngine {
         }
     }
 
-    func runVerificationCommands(
+    func prepareVerificationCommands(
         phase: String,
         workspace: URL,
         scratch: URL,
         configuration: RecompositionVerificationConfiguration,
         allowNetworkPackageResolution: Bool
-    ) -> CommandPhaseResult {
-        var commands = configuration.commands
-        var initialChecks: [RecompositionVerificationResult] = []
-        if !configuration.requireBuild {
-            initialChecks.append(
-                .init(
-                    name: "\(phase):build",
-                    status: .skipped,
-                    detail: "Disabled by recomposition.verification.requireBuild."
-                )
-            )
-        }
-        if !configuration.requireTests {
-            initialChecks.append(
-                .init(
-                    name: "\(phase):tests",
-                    status: .skipped,
-                    detail: "Disabled by recomposition.verification.requireTests."
-                )
-            )
-        }
-        if !configuration.requireStrictSwift {
-            initialChecks.append(
-                .init(
-                    name: "\(phase):strictswift",
-                    status: .skipped,
-                    detail: "Disabled by recomposition.verification.requireStrictSwift."
-                )
-            )
-        }
+    ) -> CommandPreparation {
+        var preparation = CommandPreparation(
+            commands: configuration.commands,
+            checks: disabledVerificationChecks(phase: phase, configuration: configuration),
+            failure: nil
+        )
         let customNames = configuration.commands.map { $0.name.lowercased() }
         let hasPackage = FileManager.default.fileExists(
             atPath: workspace.appendingPathComponent("Package.swift").path
@@ -796,239 +981,340 @@ private extension RecompositionEngine {
             ? []
             : ["--disable-sandbox", "--disable-automatic-resolution"]
 
-        if configuration.requireBuild &&
-            !customNames.contains(where: { $0.contains("build") }) {
-            if hasPackage {
-                commands.append(
-                    .init(
-                        name: "swiftpm-build",
-                        executable: "swift",
-                        arguments: ["build", "--scratch-path", scratch.path] +
-                            resolutionArguments
-                    )
-                )
-            } else {
-                return CommandPhaseResult(
-                    records: [],
-                    checks: initialChecks + [
-                        .init(
-                            name: "\(phase):build",
-                            status: .failed,
-                            detail: "No SwiftPM manifest or configured build command is available."
-                        ),
-                    ],
-                    outputs: [:],
-                    failed: true
-                )
-            }
+        preparation.failure = appendDefaultBuildCommand(
+            to: &preparation.commands,
+            phase: phase,
+            scratch: scratch,
+            configuration: configuration,
+            customNames: customNames,
+            hasPackage: hasPackage,
+            resolutionArguments: resolutionArguments
+        )
+        guard preparation.failure == nil else { return preparation }
+        preparation.failure = appendDefaultTestCommand(
+            to: &preparation.commands,
+            checks: &preparation.checks,
+            phase: phase,
+            workspace: workspace,
+            scratch: scratch,
+            configuration: configuration,
+            customNames: customNames,
+            hasPackage: hasPackage,
+            resolutionArguments: resolutionArguments
+        )
+        guard preparation.failure == nil else { return preparation }
+        preparation.failure = appendDefaultStrictSwiftCommand(
+            to: &preparation.commands,
+            phase: phase,
+            configuration: configuration,
+            customNames: customNames
+        )
+        return preparation
+    }
+
+    func disabledVerificationChecks(
+        phase: String,
+        configuration: RecompositionVerificationConfiguration
+    ) -> [RecompositionVerificationResult] {
+        [
+            (configuration.requireBuild, "build", "requireBuild"),
+            (configuration.requireTests, "tests", "requireTests"),
+            (configuration.requireStrictSwift, "strictswift", "requireStrictSwift"),
+        ].compactMap { required, name, setting in
+            guard !required else { return nil }
+            return .init(
+                name: "\(phase):\(name)",
+                status: .skipped,
+                detail: "Disabled by recomposition.verification.\(setting)."
+            )
         }
-        if configuration.requireTests &&
-            !customNames.contains(where: { $0.contains("test") }) {
-            if hasPackage {
-                let manifest = (try? String(
-                    contentsOf: workspace.appendingPathComponent("Package.swift"),
-                    encoding: .utf8
-                )) ?? ""
-                let hasDeclaredTests = FileManager.default.fileExists(
-                    atPath: workspace.appendingPathComponent("Tests").path
-                ) || manifest.contains(".testTarget")
-                if !hasDeclaredTests {
-                    if configuration.allowMissingTests {
-                        initialChecks.append(
-                            .init(
-                                name: "\(phase):tests",
-                                status: .skipped,
-                                detail: "No SwiftPM test target was found; allowed by configuration."
-                            )
-                        )
-                    } else {
-                        return CommandPhaseResult(
-                            records: [],
-                            checks: initialChecks + [
-                                .init(
-                                    name: "\(phase):tests",
-                                    status: .failed,
-                                    detail: "No SwiftPM test target or configured test command is available."
-                                ),
-                            ],
-                            outputs: [:],
-                            failed: true
-                        )
-                    }
-                } else {
-                    commands.append(
-                        .init(
-                            name: "swiftpm-test",
-                            executable: "swift",
-                            arguments: ["test", "--scratch-path", scratch.path] +
-                                resolutionArguments
-                        )
-                    )
-                }
-            } else if !configuration.allowMissingTests {
-                return CommandPhaseResult(
-                    records: [],
-                    checks: initialChecks + [
-                        .init(
-                            name: "\(phase):tests",
-                            status: .failed,
-                            detail: "No SwiftPM manifest or configured test command is available."
-                        ),
-                    ],
-                    outputs: [:],
-                    failed: true
-                )
-            }
+    }
+
+    func appendDefaultBuildCommand(
+        to commands: inout [RecompositionVerificationCommand],
+        phase: String,
+        scratch: URL,
+        configuration: RecompositionVerificationConfiguration,
+        customNames: [String],
+        hasPackage: Bool,
+        resolutionArguments: [String]
+    ) -> RecompositionVerificationResult? {
+        guard configuration.requireBuild,
+              !customNames.contains(where: { $0.contains("build") }) else {
+            return nil
         }
-        if configuration.requireStrictSwift &&
-            !customNames.contains(where: { $0.contains("strictswift") }) {
-            let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-            if FileManager.default.fileExists(atPath: executable.path),
-               executable.lastPathComponent.hasPrefix("strictswift") {
-                commands.append(
+        guard hasPackage else {
+            return .init(
+                name: "\(phase):build",
+                status: .failed,
+                detail: "No SwiftPM manifest or configured build command is available."
+            )
+        }
+        commands.append(
+            .init(
+                name: "swiftpm-build",
+                executable: "swift",
+                arguments: ["build", "--scratch-path", scratch.path] + resolutionArguments
+            )
+        )
+        return nil
+    }
+
+    func appendDefaultTestCommand(
+        to commands: inout [RecompositionVerificationCommand],
+        checks: inout [RecompositionVerificationResult],
+        phase: String,
+        workspace: URL,
+        scratch: URL,
+        configuration: RecompositionVerificationConfiguration,
+        customNames: [String],
+        hasPackage: Bool,
+        resolutionArguments: [String]
+    ) -> RecompositionVerificationResult? {
+        guard configuration.requireTests,
+              !customNames.contains(where: { $0.contains("test") }) else {
+            return nil
+        }
+        guard hasPackage else {
+            return configuration.allowMissingTests ? nil : .init(
+                name: "\(phase):tests",
+                status: .failed,
+                detail: "No SwiftPM manifest or configured test command is available."
+            )
+        }
+        let manifest = (try? String(
+            contentsOf: workspace.appendingPathComponent("Package.swift"),
+            encoding: .utf8
+        )) ?? ""
+        let hasDeclaredTests = FileManager.default.fileExists(
+            atPath: workspace.appendingPathComponent("Tests").path
+        ) || manifest.contains(".testTarget")
+        guard hasDeclaredTests else {
+            if configuration.allowMissingTests {
+                checks.append(
                     .init(
-                        name: "strictswift-check",
-                        executable: executable.path,
-                        arguments: [
-                            "check", "--format", "json", "--no-cache",
-                            "--no-violation-cache",
-                        ]
+                        name: "\(phase):tests",
+                        status: .skipped,
+                        detail: "No SwiftPM test target was found; allowed by configuration."
                     )
                 )
-            } else {
-                return CommandPhaseResult(
-                    records: [],
-                    checks: initialChecks + [
-                        .init(
-                            name: "\(phase):strictswift",
-                            status: .failed,
-                            detail: "The StrictSwift executable is unavailable and no custom StrictSwift command is configured."
-                        ),
-                    ],
-                    outputs: [:],
-                    failed: true
-                )
+                return nil
             }
+            return .init(
+                name: "\(phase):tests",
+                status: .failed,
+                detail: "No SwiftPM test target or configured test command is available."
+            )
+        }
+        commands.append(
+            .init(
+                name: "swiftpm-test",
+                executable: "swift",
+                arguments: ["test", "--scratch-path", scratch.path] + resolutionArguments
+            )
+        )
+        return nil
+    }
+
+    func appendDefaultStrictSwiftCommand(
+        to commands: inout [RecompositionVerificationCommand],
+        phase: String,
+        configuration: RecompositionVerificationConfiguration,
+        customNames: [String]
+    ) -> RecompositionVerificationResult? {
+        guard configuration.requireStrictSwift,
+              !customNames.contains(where: { $0.contains("strictswift") }) else {
+            return nil
+        }
+        let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: executable.path),
+              executable.lastPathComponent.hasPrefix("strictswift") else {
+            return .init(
+                name: "\(phase):strictswift",
+                status: .failed,
+                detail: "The StrictSwift executable is unavailable and no custom StrictSwift command is configured."
+            )
+        }
+        commands.append(
+            .init(
+                name: "strictswift-check",
+                executable: executable.path,
+                arguments: [
+                    "check", "--format", "json", "--no-cache", "--no-violation-cache",
+                ]
+            )
+        )
+        return nil
+    }
+
+    func resolveVerificationCommand(
+        _ command: RecompositionVerificationCommand,
+        workspace: URL
+    ) throws -> ResolvedVerificationCommand {
+        let resolvedWorkspace = workspace.resolvingSymlinksInPath().standardizedFileURL
+        let workingDirectory = try resolveVerificationWorkingDirectory(
+            command.workingDirectory,
+            workspace: workspace,
+            resolvedWorkspace: resolvedWorkspace
+        )
+        let executable = try resolveVerificationExecutable(
+            command.executable,
+            workingDirectory: workingDirectory,
+            resolvedWorkspace: resolvedWorkspace
+        )
+        return ResolvedVerificationCommand(
+            executable: executable,
+            workingDirectory: workingDirectory
+        )
+    }
+
+    func resolveVerificationWorkingDirectory(
+        _ configured: String?,
+        workspace: URL,
+        resolvedWorkspace: URL
+    ) throws -> URL {
+        guard let configured else { return resolvedWorkspace }
+        guard !configured.hasPrefix("/") else {
+            throw VerificationCommandResolutionError.invalid(
+                "Custom command working directories must be project-relative."
+            )
+        }
+        let candidate = workspace.appendingPathComponent(configured).standardizedFileURL
+            .resolvingSymlinksInPath().standardizedFileURL
+        guard candidate.path == resolvedWorkspace.path ||
+                candidate.path.hasPrefix(resolvedWorkspace.path + "/") else {
+            throw VerificationCommandResolutionError.invalid(
+                "Custom command working directory escapes the shadow workspace."
+            )
+        }
+        return candidate
+    }
+
+    func resolveVerificationExecutable(
+        _ configured: String,
+        workingDirectory: URL,
+        resolvedWorkspace: URL
+    ) throws -> String {
+        guard configured.contains("/"), !configured.hasPrefix("/") else {
+            return configured
+        }
+        let candidate = workingDirectory.appendingPathComponent(configured)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        guard candidate.path.hasPrefix(resolvedWorkspace.path + "/") else {
+            throw VerificationCommandResolutionError.invalid(
+                "A project-relative custom executable escapes the shadow workspace."
+            )
+        }
+        return candidate.path
+    }
+
+    func executeVerificationCommand(
+        _ command: RecompositionVerificationCommand,
+        resolved: ResolvedVerificationCommand,
+        phase: String,
+        workspace: URL,
+        allowMissingTests: Bool,
+        allowNetworkPackageResolution: Bool
+    ) -> ExecutedVerificationCommand {
+        var environment = command.environment
+        environment["STRICTSWIFT_RECOMPOSITION_WORKSPACE"] = workspace.path
+        environment["STRICTSWIFT_RECOMPOSITION_PHASE"] = phase
+        let result = VerificationProcessRunner.run(
+            executable: resolved.executable,
+            arguments: command.arguments,
+            workingDirectory: resolved.workingDirectory,
+            environment: environment,
+            denyNetwork: !allowNetworkPackageResolution,
+            timeoutSeconds: command.timeoutSeconds
+        )
+        var passed = result.exitCode == 0
+        var status: RecompositionCheckStatus = passed ? .passed : .failed
+        var detail = passed ? "Command completed successfully." : commandFailureDetail(result)
+        if command.name == "swiftpm-test", !outputReportsExecutedTests(result.output) {
+            passed = allowMissingTests
+            status = allowMissingTests ? .skipped : .failed
+            detail = allowMissingTests
+                ? "SwiftPM reported no executed tests; allowed by configuration."
+                : "SwiftPM reported no executed tests; missing tests cause abstention by default."
+        }
+        return ExecutedVerificationCommand(
+            record: .init(
+                name: command.name,
+                phase: phase,
+                executable: command.executable,
+                arguments: command.arguments,
+                exitCode: result.exitCode,
+                outputSHA256: SHA256Digest.hexDigest(result.output),
+                durationSeconds: result.durationSeconds
+            ),
+            check: .init(
+                name: "\(phase):\(command.name)",
+                status: status,
+                detail: detail,
+                durationSeconds: result.durationSeconds
+            ),
+            output: result.output,
+            passed: passed
+        )
+    }
+
+    func runVerificationCommands(
+        phase: String,
+        workspace: URL,
+        scratch: URL,
+        configuration: RecompositionVerificationConfiguration,
+        allowNetworkPackageResolution: Bool
+    ) -> CommandPhaseResult {
+        let preparation = prepareVerificationCommands(
+            phase: phase,
+            workspace: workspace,
+            scratch: scratch,
+            configuration: configuration,
+            allowNetworkPackageResolution: allowNetworkPackageResolution
+        )
+        if let failure = preparation.failure {
+            return CommandPhaseResult(
+                records: [],
+                checks: preparation.checks + [failure],
+                outputs: [:],
+                failed: true
+            )
         }
 
         var records: [RecompositionCommandRecord] = []
-        var checks = initialChecks
+        var checks = preparation.checks
         var outputs: [String: String] = [:]
-        let resolvedWorkspace = workspace.resolvingSymlinksInPath().standardizedFileURL
-        for command in commands {
-            let workingDirectory: URL
-            if let configured = command.workingDirectory {
-                guard !configured.hasPrefix("/") else {
-                    checks.append(
-                        .init(
-                            name: "\(phase):\(command.name)",
-                            status: .failed,
-                            detail: "Custom command working directories must be project-relative."
-                        )
+        for command in preparation.commands {
+            let resolved: ResolvedVerificationCommand
+            do {
+                resolved = try resolveVerificationCommand(command, workspace: workspace)
+            } catch {
+                checks.append(
+                    .init(
+                        name: "\(phase):\(command.name)",
+                        status: .failed,
+                        detail: error.localizedDescription
                     )
-                    return CommandPhaseResult(
-                        records: records,
-                        checks: checks,
-                        outputs: outputs,
-                        failed: true
-                    )
-                }
-                let candidate = workspace.appendingPathComponent(configured).standardizedFileURL
-                let resolvedCandidate = candidate.resolvingSymlinksInPath()
-                    .standardizedFileURL
-                guard resolvedCandidate.path == resolvedWorkspace.path ||
-                        resolvedCandidate.path.hasPrefix(resolvedWorkspace.path + "/") else {
-                    checks.append(
-                        .init(
-                            name: "\(phase):\(command.name)",
-                            status: .failed,
-                            detail: "Custom command working directory escapes the shadow workspace."
-                        )
-                    )
-                    return CommandPhaseResult(
-                        records: records,
-                        checks: checks,
-                        outputs: outputs,
-                        failed: true
-                    )
-                }
-                workingDirectory = resolvedCandidate
-            } else {
-                workingDirectory = resolvedWorkspace
-            }
-            let executable: String
-            if command.executable.contains("/") && !command.executable.hasPrefix("/") {
-                let candidate = workingDirectory.appendingPathComponent(
-                    command.executable
-                ).standardizedFileURL.resolvingSymlinksInPath()
-                guard candidate.path.hasPrefix(resolvedWorkspace.path + "/") else {
-                    checks.append(
-                        .init(
-                            name: "\(phase):\(command.name)",
-                            status: .failed,
-                            detail: "A project-relative custom executable escapes the shadow workspace."
-                        )
-                    )
-                    return CommandPhaseResult(
-                        records: records,
-                        checks: checks,
-                        outputs: outputs,
-                        failed: true
-                    )
-                }
-                executable = candidate.path
-            } else {
-                executable = command.executable
-            }
-            var environment = command.environment
-            environment["STRICTSWIFT_RECOMPOSITION_WORKSPACE"] = workspace.path
-            environment["STRICTSWIFT_RECOMPOSITION_PHASE"] = phase
-            let result = VerificationProcessRunner.run(
-                executable: executable,
-                arguments: command.arguments,
-                workingDirectory: workingDirectory,
-                environment: environment,
-                denyNetwork: !allowNetworkPackageResolution,
-                timeoutSeconds: command.timeoutSeconds
-            )
-            outputs[command.name] = result.output
-            records.append(
-                .init(
-                    name: command.name,
-                    phase: phase,
-                    executable: command.executable,
-                    arguments: command.arguments,
-                    exitCode: result.exitCode,
-                    outputSHA256: SHA256Digest.hexDigest(result.output),
-                    durationSeconds: result.durationSeconds
                 )
-            )
-            var commandPassed = result.exitCode == 0
-            var status: RecompositionCheckStatus = commandPassed ? .passed : .failed
-            var detail = commandPassed
-                ? "Command completed successfully."
-                : commandFailureDetail(result)
-            if command.name == "swiftpm-test",
-               !outputReportsExecutedTests(result.output) {
-                if configuration.allowMissingTests {
-                    commandPassed = true
-                    status = .skipped
-                    detail = "SwiftPM reported no executed tests; allowed by configuration."
-                } else {
-                    commandPassed = false
-                    status = .failed
-                    detail = "SwiftPM reported no executed tests; missing tests cause abstention by default."
-                }
-            }
-            checks.append(
-                .init(
-                    name: "\(phase):\(command.name)",
-                    status: status,
-                    detail: detail,
-                    durationSeconds: result.durationSeconds
+                return CommandPhaseResult(
+                    records: records,
+                    checks: checks,
+                    outputs: outputs,
+                    failed: true
                 )
+            }
+            let executed = executeVerificationCommand(
+                command,
+                resolved: resolved,
+                phase: phase,
+                workspace: workspace,
+                allowMissingTests: configuration.allowMissingTests,
+                allowNetworkPackageResolution: allowNetworkPackageResolution
             )
-            if !commandPassed {
+            records.append(executed.record)
+            checks.append(executed.check)
+            outputs[command.name] = executed.output
+            guard executed.passed else {
                 return CommandPhaseResult(
                     records: records,
                     checks: checks,
@@ -1082,9 +1368,22 @@ private extension RecompositionEngine {
                 failed: false
             )
         }
-        guard FileManager.default.fileExists(
-            atPath: workspace.appendingPathComponent("Package.swift").path
-        ) else {
+        return runSwiftPMAPISurfaceExtraction(
+            phase: phase,
+            workspace: workspace,
+            scratch: scratch,
+            allowNetworkPackageResolution: allowNetworkPackageResolution
+        )
+    }
+
+    func runSwiftPMAPISurfaceExtraction(
+        phase: String,
+        workspace: URL,
+        scratch: URL,
+        allowNetworkPackageResolution: Bool
+    ) -> APISurfaceResult {
+        let packageManifest = workspace.appendingPathComponent("Package.swift")
+        guard FileManager.default.fileExists(atPath: packageManifest.path) else {
             return APISurfaceResult(
                 digest: nil,
                 records: [],
@@ -1390,28 +1689,6 @@ private extension RecompositionEngine {
             : "Command exited with status \(result.exitCode): \(suffix)"
     }
 
-    func failedProof(
-        planHash: String,
-        selectedFamilies: [RecompositionFamily],
-        approvals: Set<String>,
-        approvalProvenance: [String: String],
-        checks: [RecompositionVerificationResult],
-        commands: [RecompositionCommandRecord],
-        beforeDigest: String
-    ) -> RecompositionProofBundle {
-        RecompositionProofBundle(
-            planSHA256: planHash,
-            selectedFamilyIDs: selectedFamilies.map(\.id),
-            approvedReviewFamilyIDs: Array(approvals),
-            approvalProvenance: approvalProvenance,
-            checks: checks,
-            commands: commands,
-            beforeSourceSnapshotSHA256: beforeDigest,
-            afterSourceSnapshotSHA256: beforeDigest,
-            appliedOperations: [],
-            status: .failed
-        )
-    }
 }
 
 private final class RecompositionSyntaxErrorChecker: SyntaxVisitor {

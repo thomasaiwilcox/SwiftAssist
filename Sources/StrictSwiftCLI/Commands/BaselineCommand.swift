@@ -34,108 +34,81 @@ struct BaselineCommand: AsyncParsableCommand {
     var update: Bool = false
 
     func run() async throws {
-        let resolvedScopeOptions = try analysisScopeOptions.resolve()
-        // Load configuration
-        let profileEnum: Profile
-        if let profile {
-            guard let parsed = Profile(rawValue: profile) else {
-                throw ValidationError("Unknown profile '\(profile)'. Expected a v2 profile.")
-            }
-            profileEnum = parsed
-        } else {
-            profileEnum = .standard
-        }
-        let configURL = config.map { URL(fileURLWithPath: $0) }
-        let configuration = try Configuration.load(
-            from: configURL,
-            profile: profileEnum,
-            overrideProfile: profile != nil
-        ).withAnalysisScope(
-            resolvedScopeOptions.scope,
-            testPolicy: resolvedScopeOptions.testPolicy
+        let scopeOptions = try analysisScopeOptions.resolve()
+        let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let configuration = try CLIAnalysisConfigurationResolver.resolve(
+            projectRoot: projectRoot,
+            explicitConfigPath: config,
+            profileName: profile,
+            fallbackProfile: .standard,
+            overrides: CLIAnalysisRuntimeOverrides(
+                scopeOptions: scopeOptions,
+                includesBaseline: false
+            )
         )
-
-        // Parse expiry date
-        var expiryDate: Date?
-        if let expires = expires {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            expiryDate = formatter.date(from: expires)
-            if expiryDate == nil {
-                print("Error: Invalid expiry date format. Use YYYY-MM-DD")
-                throw ExitCode.failure
-            }
-        }
-
-        // Create analyzer
         let analyzer = Analyzer(
             configuration: configuration,
-            sourceRole: resolvedScopeOptions.sourceRole,
+            sourceRole: scopeOptions.sourceRole,
             targetName: targetName
         )
-
-        // Analyze files
+        let expiryDate = try parsedExpiryDate()
         let violations = try await analyzer.analyze(paths: paths)
-
-        if violations.isEmpty {
+        let outputFile = URL(fileURLWithPath: output)
+        guard !violations.isEmpty || (
+            update && FileManager.default.fileExists(atPath: outputFile.path)
+        ) else {
             print("✅ No violations found. No baseline needed.")
             return
         }
-
-        // Create or update baseline
-        let outputFile = URL(fileURLWithPath: output)
-        let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-
-        var baseline: BaselineConfiguration
-        let newFingerprints = violations.map { ViolationFingerprint(violation: $0, projectRoot: projectRoot) }
-
-        if update && FileManager.default.fileExists(atPath: output) {
-            // Load existing baseline and merge with new violations
-            let existingBaseline = try BaselineConfiguration.load(from: outputFile)
-
-            // Create merged baseline:
-            // - Keep existing violations that are still present (not fixed)
-            // - Add new violations that weren't in the baseline before
-            // - Remove violations that are fixed (not present in current analysis)
-            // - Update expiry if provided
-            let newFingerprintSet = Set(newFingerprints)
-
-            // Create deterministic merged baseline using Set operations to avoid ordering issues
-            let mergedFingerprintSet: Set<ViolationFingerprint> =
-                Set(existingBaseline.violations).intersection(newFingerprintSet)  // Keep violations that are still failing
-                .union(newFingerprintSet.subtracting(existingBaseline.violations))  // Add only genuinely new violations
-
-            // Convert back to sorted array for deterministic JSON output
-            let sortedViolations = Array(mergedFingerprintSet).sorted()
-
-            baseline = BaselineConfiguration(
-                schemaVersion: existingBaseline.schemaVersion,
-                created: existingBaseline.created,
-                expires: expiryDate ?? existingBaseline.expires,
-                violations: sortedViolations
-            )
-        } else {
-            // Create new baseline
-            // Use Set then sort to ensure deterministic ordering regardless of analysis order
-            let sortedViolations = Set(newFingerprints).sorted()
-
-            baseline = BaselineConfiguration(
-                created: Date(),
-                expires: expiryDate,
-                violations: sortedViolations
-            )
+        let fingerprints = violations.map {
+            ViolationFingerprint(violation: $0, projectRoot: projectRoot)
         }
-
-        // Save baseline
+        let baseline = try makeBaseline(
+            fingerprints: fingerprints,
+            outputFile: outputFile,
+            expiryDate: expiryDate
+        )
         try baseline.save(to: outputFile)
+        printSummary(for: baseline)
+    }
 
+    private func makeBaseline(
+        fingerprints: [ViolationFingerprint],
+        outputFile: URL,
+        expiryDate: Date?
+    ) throws -> BaselineConfiguration {
+        guard update, FileManager.default.fileExists(atPath: outputFile.path) else {
+            return BaselineConfiguration(expires: expiryDate, violations: fingerprints)
+        }
+        let existing = try BaselineConfiguration.load(from: outputFile)
+        return BaselineConfiguration(
+            schemaVersion: existing.schemaVersion,
+            created: existing.created,
+            expires: expiryDate ?? existing.expires,
+            violations: fingerprints
+        )
+    }
+
+    private func parsedExpiryDate() throws -> Date? {
+        guard let expires else { return nil }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.isLenient = false
+        guard let date = formatter.date(from: expires) else {
+            throw ValidationError("Invalid expiry date '\(expires)'. Expected YYYY-MM-DD.")
+        }
+        return date
+    }
+
+    private func printSummary(for baseline: BaselineConfiguration) {
         print("✅ Baseline created with \(baseline.violations.count) violations")
         print("   Saved to: \(output)")
         if let expiry = expires {
             print("   Expires: \(expiry)")
         }
-
-        // Show summary
         let violationsByRule = Dictionary(grouping: baseline.violations) { $0.ruleId }
             .mapValues { $0.count }
             .sorted {
@@ -150,5 +123,4 @@ struct BaselineCommand: AsyncParsableCommand {
             print("   \(ruleId): \(count)")
         }
     }
-
 }

@@ -42,8 +42,9 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
         let functionName = extractFunctionName(from: node.calledExpression)
         let fullExpr = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
         
-        // Check for Date() comparisons (timing-dependent)
-        if functionName == "Date" || fullExpr == "Date()" {
+        // Only an argument-free Date() reads the current wall clock. Fixed
+        // initializers such as Date(timeIntervalSince1970:) are deterministic.
+        if (functionName == "Date" || fullExpr == "Date()"), node.arguments.isEmpty {
             // Check if it's being used in a comparison context
             if isInComparisonContext(node) {
                 let location = sourceFile.location(of: node)
@@ -104,7 +105,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
         
         if timingProperties.contains(memberName) {
             // Check if being used in assertion
-            if isInAssertionContext(node) {
+            if isInAssertionContext(node) && !isInAssertionWithTolerance(node) {
                 let location = sourceFile.location(of: node)
                 violations.append(
                     ViolationBuilder(
@@ -188,6 +189,21 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
             if let funcCall = parent.as(FunctionCallExprSyntax.self) {
                 let name = extractFunctionName(from: funcCall.calledExpression)
                 if name.hasPrefix("XCTAssert") || name == "expect" || name == "require" {
+                    return true
+                }
+            }
+            current = parent
+        }
+        return false
+    }
+
+    private func isInAssertionWithTolerance(_ node: SyntaxProtocol) -> Bool {
+        var current: Syntax? = node._syntaxNode
+        while let parent = current?.parent {
+            if let call = parent.as(FunctionCallExprSyntax.self) {
+                let name = extractFunctionName(from: call.calledExpression)
+                if name.hasPrefix("XCTAssert"),
+                   call.arguments.contains(where: { $0.label?.text == "accuracy" }) {
                     return true
                 }
             }

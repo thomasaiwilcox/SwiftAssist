@@ -40,12 +40,14 @@ public struct ContextAnalyzer: Sendable {
         let available = Set(snapshot.capabilities.filter {
             $0.availability == .available
         }.map(\.capability))
-        let candidates = registry.descriptors.filter { descriptor in
-            descriptor.requiredPlanningCapabilities.isSubset(of: available) &&
-                (declaration.map { descriptor.supportedSourceRoles.contains($0.sourceRole) } ?? true)
-        }
+        let candidates = declaration.map { declaration in
+            registry.descriptors.filter { descriptor in
+                descriptor.requiredPlanningCapabilities.isSubset(of: available) &&
+                    descriptor.contextApplicability?.matches(declaration) == true
+            }
+        } ?? []
         return ContextPacket(
-            schemaVersion: 1,
+            schemaVersion: 2,
             format: "agent-context",
             subject: subject,
             snapshotSHA256: snapshot.sourceSnapshotSHA256,
@@ -53,7 +55,9 @@ public struct ContextAnalyzer: Sendable {
             impact: impact,
             excerpts: excerpts,
             recipeCandidates: candidates,
-            limitations: impact.skipped.map { "\($0.dimension): \($0.reason)" },
+            limitations: impact.skipped.map { "\($0.dimension): \($0.reason)" } + [
+                "Recipe candidates include only recipes whose applicability can be established from syntax-indexed declaration evidence."
+            ],
             truncated: impact.truncated,
             continuationArtifact: nil
         )
@@ -76,5 +80,16 @@ public struct ContextAnalyzer: Sendable {
             endLine: end,
             source: lines[(start - 1)..<end].joined(separator: "\n")
         )
+    }
+}
+
+private extension TransformationContextApplicability {
+    func matches(_ declaration: IndexedDeclaration) -> Bool {
+        guard subjectKinds.contains(declaration.kind),
+              subjectSourceRoles.contains(declaration.sourceRole) else {
+            return false
+        }
+        return requiredInheritedTypesAnyOf.isEmpty ||
+            !requiredInheritedTypesAnyOf.isDisjoint(with: declaration.inheritedTypeSpellings)
     }
 }

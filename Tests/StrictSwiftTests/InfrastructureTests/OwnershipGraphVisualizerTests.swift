@@ -101,6 +101,34 @@ final class OwnershipGraphVisualizerTests: XCTestCase {
         
         return graph
     }
+
+    private func createBoundedGraph() async -> OwnershipGraph {
+        let graph = OwnershipGraph()
+        let firstFile = URL(fileURLWithPath: "/tmp/First.swift")
+        let secondFile = URL(fileURLWithPath: "/tmp/Second.swift")
+
+        for (id, file) in [("NodeC", secondFile), ("NodeA", firstFile), ("NodeB", secondFile)] {
+            await graph.addNodeSync(OwnershipGraph.Node(
+                id: id,
+                type: "Type\(id.suffix(1))",
+                location: Location(file: file, line: 1, column: 1),
+                isReferenceType: true
+            ))
+        }
+        await graph.addReferenceSync(OwnershipGraph.Reference(
+            from: "NodeB",
+            to: "NodeC",
+            type: .strong,
+            location: Location(file: secondFile, line: 3, column: 1)
+        ))
+        await graph.addReferenceSync(OwnershipGraph.Reference(
+            from: "NodeA",
+            to: "NodeB",
+            type: .strong,
+            location: Location(file: firstFile, line: 2, column: 1)
+        ))
+        return graph
+    }
     
     // MARK: - DOT Format Tests
     
@@ -192,7 +220,7 @@ final class OwnershipGraphVisualizerTests: XCTestCase {
         let graph = await createTestGraph()
         let json = await graph.exportToJSON()
         
-        let data = json.data(using: .utf8)!
+        let data = Data(json.utf8)
         let parsed = try JSONSerialization.jsonObject(with: data)
         
         XCTAssertNotNil(parsed as? [String: Any], "Should produce valid JSON dictionary")
@@ -280,6 +308,121 @@ final class OwnershipGraphVisualizerTests: XCTestCase {
         let ascii = await visualizer.export(format: .ascii)
         
         XCTAssertTrue(ascii.contains("more nodes"), "Should indicate truncation")
+    }
+
+    func testExportsUseDeterministicNodeAndReferenceOrder() async throws {
+        let graph = await createBoundedGraph()
+        var options = OwnershipGraphVisualizer.Options()
+        options.groupByFile = false
+        let visualizer = OwnershipGraphVisualizer(graph: graph, options: options)
+
+        let dot = await visualizer.export(format: .dot)
+        let nodeA = try XCTUnwrap(dot.range(of: "\"NodeA\" ["))
+        let nodeB = try XCTUnwrap(dot.range(of: "\"NodeB\" ["))
+        let nodeC = try XCTUnwrap(dot.range(of: "\"NodeC\" ["))
+        XCTAssertLessThan(nodeA.lowerBound, nodeB.lowerBound)
+        XCTAssertLessThan(nodeB.lowerBound, nodeC.lowerBound)
+
+        let json = await visualizer.export(format: .json)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        let nodes = try XCTUnwrap(object["nodes"] as? [[String: Any]])
+        XCTAssertEqual(nodes.compactMap { $0["id"] as? String }, ["NodeA", "NodeB", "NodeC"])
+        let references = try XCTUnwrap(object["references"] as? [[String: Any]])
+        XCTAssertEqual(
+            references.compactMap { reference in
+                guard let from = reference["from"] as? String,
+                      let to = reference["to"] as? String else { return nil }
+                return "\(from)->\(to)"
+            },
+            ["NodeA->NodeB", "NodeB->NodeC"]
+        )
+    }
+
+    func testMaxNodesBoundsEveryFormatAndOmitsDanglingReferences() async throws {
+        let graph = await createBoundedGraph()
+        var options = OwnershipGraphVisualizer.Options()
+        options.maxNodes = 2
+        options.groupByFile = true
+        let visualizer = OwnershipGraphVisualizer(graph: graph, options: options)
+
+        let dot = await visualizer.export(format: .dot)
+        XCTAssertTrue(dot.contains("NodeA"))
+        XCTAssertTrue(dot.contains("NodeB"))
+        XCTAssertFalse(dot.contains("NodeC"))
+        XCTAssertTrue(dot.contains("\"NodeA\" -> \"NodeB\""))
+        XCTAssertFalse(dot.contains("\"NodeB\" -> \"NodeC\""))
+
+        let mermaid = await visualizer.export(format: .mermaid)
+        XCTAssertTrue(mermaid.contains("NodeA"))
+        XCTAssertTrue(mermaid.contains("NodeB"))
+        XCTAssertFalse(mermaid.contains("NodeC"))
+
+        let json = await visualizer.export(format: .json)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        let nodes = try XCTUnwrap(object["nodes"] as? [[String: Any]])
+        XCTAssertEqual(nodes.compactMap { $0["id"] as? String }, ["NodeA", "NodeB"])
+        let references = try XCTUnwrap(object["references"] as? [[String: Any]])
+        XCTAssertEqual(references.count, 1)
+        XCTAssertEqual(references.first?["from"] as? String, "NodeA")
+        XCTAssertEqual(references.first?["to"] as? String, "NodeB")
+    }
+
+    func testNegativeMaxNodesIsSafelyTreatedAsZero() async throws {
+        let graph = await createBoundedGraph()
+        var options = OwnershipGraphVisualizer.Options()
+        options.maxNodes = -1
+        let visualizer = OwnershipGraphVisualizer(graph: graph, options: options)
+
+        let json = await visualizer.export(format: .json)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual((object["nodes"] as? [[String: Any]])?.count, 0)
+        XCTAssertEqual((object["references"] as? [[String: Any]])?.count, 0)
+
+        let ascii = await visualizer.export(format: .ascii)
+        XCTAssertTrue(ascii.contains("... and 3 more nodes"))
+    }
+
+    func testBoundedExportDisclosesIssuesOutsideDisplayedNodes() async throws {
+        let graph = await createCyclicGraph()
+        var options = OwnershipGraphVisualizer.Options()
+        options.maxNodes = 0
+        let visualizer = OwnershipGraphVisualizer(graph: graph, options: options)
+
+        let ascii = await visualizer.export(format: .ascii)
+        XCTAssertFalse(ascii.contains("No issues detected"))
+        XCTAssertTrue(ascii.contains("Additional issues exist in omitted nodes"))
+        XCTAssertTrue(ascii.contains("Retain cycles not displayed: 1"))
+
+        let json = await visualizer.export(format: .json)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        let issues = try XCTUnwrap(object["issues"] as? [String: Any])
+        XCTAssertEqual(issues["omittedRetainCycleCount"] as? Int, 1)
+        XCTAssertEqual(issues["omittedPotentialLeakCount"] as? Int, 0)
+        let truncation = try XCTUnwrap(object["truncation"] as? [String: Any])
+        XCTAssertEqual(truncation["omittedNodeCount"] as? Int, 2)
+        XCTAssertEqual(truncation["issuesOmitted"] as? Bool, true)
+    }
+
+    func testColorSchemeAndHighlightOptionsAffectMermaidRendering() async throws {
+        let graph = await createCyclicGraph()
+        var options = OwnershipGraphVisualizer.Options()
+        options.colorScheme = .dark
+        options.highlightProblems = false
+        let visualizer = OwnershipGraphVisualizer(graph: graph, options: options)
+
+        let mermaid = await visualizer.export(format: .mermaid)
+        XCTAssertTrue(mermaid.contains("classDef normal fill:#475569"))
+        XCTAssertTrue(mermaid.contains("class CycleA normal"))
+        XCTAssertTrue(mermaid.contains("class CycleB normal"))
+        XCTAssertFalse(mermaid.contains("class CycleA cycle"))
     }
     
     func testGroupByFileOption() async throws {

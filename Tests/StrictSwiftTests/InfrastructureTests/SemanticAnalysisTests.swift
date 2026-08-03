@@ -447,6 +447,62 @@ final class SemanticAnalysisTests: XCTestCase {
         XCTAssertEqual(resolved?.effectiveMode, .hybrid)
         XCTAssertEqual(resolved?.modeSource, .projectYAML)
     }
+
+    func testAutomaticModeSkipsAdvisorySemanticEnrichment() {
+        let root = URL(fileURLWithPath: "/tmp")
+        let context = AnalysisContext(configuration: Configuration(), projectRoot: root)
+        let semanticResolver = SemanticTypeResolver(
+            mode: .hybrid,
+            sourceKitClient: nil,
+            projectRoot: root
+        )
+        context.setSemanticResolver(
+            semanticResolver,
+            config: SemanticModeResolver.ResolvedConfiguration(
+                effectiveMode: .hybrid,
+                isStrict: false,
+                modeSource: .autoDetected,
+                degradation: nil,
+                checkedSources: [],
+                requestedMode: .auto
+            )
+        )
+
+        XCTAssertFalse(
+            context.allowsAdvisorySemanticEnrichment(forRule: "code-duplication")
+        )
+    }
+
+    func testExplicitPerRuleModeAllowsAdvisorySemanticEnrichment() {
+        let root = URL(fileURLWithPath: "/tmp")
+        let config = Configuration(
+            semanticMode: .auto,
+            perRuleSemanticModes: ["code-duplication": .hybrid]
+        )
+        let capabilities = SemanticCapabilities(
+            sourceKitAvailable: true,
+            buildArtifactsExist: true,
+            isSwiftPackage: true
+        )
+        let modeResolver = SemanticModeResolver(capabilities: capabilities, projectRoot: root)
+        let yamlConfig = SemanticModeYAMLConfig.from(config)
+        let globalResolved = modeResolver.resolve(yamlConfig: yamlConfig)
+        let context = AnalysisContext(configuration: config, projectRoot: root)
+        context.setSemanticResolver(
+            SemanticTypeResolver(
+                mode: globalResolved.effectiveMode,
+                sourceKitClient: nil,
+                projectRoot: root
+            ),
+            config: globalResolved,
+            modeResolver: modeResolver,
+            yamlConfig: yamlConfig
+        )
+
+        XCTAssertTrue(
+            context.allowsAdvisorySemanticEnrichment(forRule: "code-duplication")
+        )
+    }
     
     func testAnalysisContextSemanticModeForRuleWithCLIOverride() {
         // Test that when CLI mode is set globally, per-rule overrides still work
@@ -882,7 +938,7 @@ final class SemanticAnalysisTests: XCTestCase {
     }
     
     /// Test that explicit per-rule mode takes precedence over global mode for strict checking
-    func testPerRuleStrictWithExplicitPerRuleModeUsesThatMode() {
+    func testPerRuleStrictWithExplicitPerRuleModeUsesThatMode() throws {
         let yamlConfig = SemanticModeYAMLConfig(
             projectMode: .full,
             projectStrict: nil,
@@ -909,7 +965,7 @@ final class SemanticAnalysisTests: XCTestCase {
         )
         
         // For dead-code, the explicit perRuleMode takes precedence
-        let requestedModeForRule = yamlConfig.perRuleModes["dead-code"]!  // .hybrid
+        let requestedModeForRule = try XCTUnwrap(yamlConfig.perRuleModes["dead-code"])
         
         XCTAssertEqual(requestedModeForRule, .hybrid,
                        "Explicit per-rule mode should take precedence")

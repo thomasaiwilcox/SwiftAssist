@@ -131,7 +131,7 @@ public struct Violation: Codable, Hashable, Sendable {
         return String(format: "%016llx", hashValue)
     }
 
-    private static func portableFileIdentity(_ file: URL) -> String {
+    static func portableFileIdentity(_ file: URL) -> String {
         let conventionalRoots: Set<String> = [
             "Sources", "Tests", "Plugins", "AppleTargets"
         ]
@@ -157,6 +157,7 @@ public struct ViolationBuilder {
     private var context: [String: String] = [:]
     private var matchedConstruct: String?
     private var supportingContext: [String: String] = [:]
+    private var stableIdentityKey: String?
 
     public init(ruleId: String, category: RuleCategory, location: Location) {
         self.ruleId = ruleId
@@ -218,6 +219,14 @@ public struct ViolationBuilder {
         return builder
     }
 
+    /// Attach a content-derived identity for a project-scoped finding.
+    /// The key must distinguish separate constructs without using source offsets.
+    public func stableIdentityKey(_ key: String) -> ViolationBuilder {
+        var builder = self
+        builder.stableIdentityKey = key
+        return builder
+    }
+
     public func addSupportingContext(key: String, value: String) -> ViolationBuilder {
         var builder = self
         builder.supportingContext[key] = value
@@ -236,7 +245,45 @@ public struct ViolationBuilder {
             structuredFixes: structuredFixes,
             context: context,
             matchedConstruct: matchedConstruct,
-            supportingContext: supportingContext
+            supportingContext: supportingContext,
+            stableIdentityKey: stableIdentityKey
         )
+    }
+}
+
+enum ViolationOrdering {
+    static func deduplicated(_ violations: [Violation]) -> [Violation] {
+        var seen = Set<Key>()
+        return violations
+            .sorted(by: precedes)
+            .filter { seen.insert(Key($0)).inserted }
+    }
+
+    private static func precedes(_ lhs: Violation, _ rhs: Violation) -> Bool {
+        Key(lhs) < Key(rhs)
+    }
+
+    private struct Key: Hashable, Comparable {
+        let file: String
+        let line: Int
+        let column: Int
+        let ruleID: String
+        let message: String
+
+        init(_ violation: Violation) {
+            file = violation.location.file.path
+            line = violation.location.line
+            column = violation.location.column
+            ruleID = violation.ruleId
+            message = violation.message
+        }
+
+        static func < (lhs: Key, rhs: Key) -> Bool {
+            if lhs.file != rhs.file { return lhs.file < rhs.file }
+            if lhs.line != rhs.line { return lhs.line < rhs.line }
+            if lhs.column != rhs.column { return lhs.column < rhs.column }
+            if lhs.ruleID != rhs.ruleID { return lhs.ruleID < rhs.ruleID }
+            return lhs.message < rhs.message
+        }
     }
 }

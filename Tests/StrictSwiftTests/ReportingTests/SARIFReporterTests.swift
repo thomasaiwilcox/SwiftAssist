@@ -36,7 +36,7 @@ final class SARIFReporterTests: XCTestCase {
         let output = try reporter.generateReport(violations)
         
         // Should be valid JSON
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         XCTAssertNotNil(json)
     }
@@ -47,7 +47,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         
         XCTAssertEqual(json?["$schema"] as? String, "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json")
@@ -60,7 +60,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let runs = json?["runs"] as? [[String: Any]]
         let tool = runs?.first?["tool"] as? [String: Any]
@@ -84,7 +84,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let runs = json?["runs"] as? [[String: Any]]
         let results = runs?.first?["results"] as? [[String: Any]]
@@ -103,7 +103,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([violation])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let runs = json?["runs"] as? [[String: Any]]
         let results = runs?.first?["results"] as? [[String: Any]]
@@ -127,7 +127,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let runs = json?["runs"] as? [[String: Any]]
         let results = runs?.first?["results"] as? [[String: Any]]
@@ -151,7 +151,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([violation])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let runs = json?["runs"] as? [[String: Any]]
         let results = runs?.first?["results"] as? [[String: Any]]
@@ -170,7 +170,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let runs = json?["runs"] as? [[String: Any]]
         let tool = runs?.first?["tool"] as? [String: Any]
@@ -188,7 +188,7 @@ final class SARIFReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let runs = json?["runs"] as? [[String: Any]]
         let results = runs?.first?["results"] as? [[String: Any]]

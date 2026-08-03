@@ -1,260 +1,432 @@
 import Foundation
 import SwiftSyntax
 
-/// Rule that detects blocking calls in @MainActor contexts
-/// Blocking the main thread causes UI freezes and poor user experience
-public final class MainActorBlockingRule: Rule, @unchecked Sendable {
+/// Detects blocking calls in `@MainActor` contexts.
+public final class MainActorBlockingRule: Rule {
     public var id: String { "main-actor-blocking" }
     public var name: String { "MainActor Blocking Call" }
     public var description: String { "Detects blocking calls (sync I/O, sleep, etc.) on the main actor/thread" }
     public var category: RuleCategory { .concurrency }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
-    
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
-        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
-        guard ruleConfig.enabled else { return [] }
-        
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              configuration.enabled else {
+            return []
+        }
+
         let analyzer = MainActorBlockingAnalyzer(sourceFile: sourceFile)
         analyzer.walk(sourceFile.tree)
-        
         return analyzer.violations
     }
-    
+
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        sourceFile.url.pathExtension == "swift"
     }
 }
 
-/// Analyzes for blocking calls in MainActor contexts
-private class MainActorBlockingAnalyzer: SyntaxAnyVisitor {
+private struct BlockingCallInfo {
+    let name: String
+    let suggestion: String
+    let asyncAlternative: String?
+}
+
+private enum SyntaxCallPath {
+    static func components(of expression: ExprSyntax) -> [String] {
+        if let reference = expression.as(DeclReferenceExprSyntax.self) {
+            return [reference.baseName.text]
+        }
+        if let member = expression.as(MemberAccessExprSyntax.self) {
+            let basePath = member.base.map(components) ?? []
+            return basePath + [member.declName.baseName.text]
+        }
+        if let call = expression.as(FunctionCallExprSyntax.self) {
+            return components(of: call.calledExpression)
+        }
+        return []
+    }
+
+    static func hasSuffix(_ suffix: [String], in path: [String]) -> Bool {
+        guard path.count >= suffix.count else { return false }
+        return path.suffix(suffix.count).elementsEqual(suffix)
+    }
+}
+
+private struct MainActorIsolationTracker {
+    private var isolationStack = [false]
+    private var callableNameStack: [String] = []
+
+    var isMainActorIsolated: Bool {
+        isolationStack.last ?? false
+    }
+
+    var currentCallableName: String {
+        callableNameStack.last ?? "(declaration)"
+    }
+
+    mutating func enterType(attributes: AttributeListSyntax) {
+        // Nested types do not inherit a containing type's global actor.
+        isolationStack.append(hasMainActorAttribute(attributes))
+    }
+
+    mutating func enterDeclaration(
+        attributes: AttributeListSyntax,
+        modifiers: DeclModifierListSyntax
+    ) {
+        if hasMainActorAttribute(attributes) {
+            isolationStack.append(true)
+        } else if modifiers.contains(where: { $0.name.text == "nonisolated" }) {
+            isolationStack.append(false)
+        } else {
+            isolationStack.append(isMainActorIsolated)
+        }
+    }
+
+    mutating func leaveDeclaration() {
+        isolationStack.removeLast()
+    }
+
+    mutating func enterCallable(
+        _ name: String,
+        attributes: AttributeListSyntax,
+        modifiers: DeclModifierListSyntax
+    ) {
+        enterDeclaration(attributes: attributes, modifiers: modifiers)
+        callableNameStack.append(name)
+    }
+
+    mutating func enterClosure(_ closure: ClosureExprSyntax) {
+        isolationStack.append(isolation(of: closure))
+        callableNameStack.append("(closure)")
+    }
+
+    mutating func leaveCallable() {
+        callableNameStack.removeLast()
+        leaveDeclaration()
+    }
+
+    private func isolation(of closure: ClosureExprSyntax) -> Bool {
+        if hasMainActorAttribute(closure.signature?.attributes) {
+            return true
+        }
+        guard let call = enclosingCall(for: closure) else {
+            return isMainActorIsolated
+        }
+
+        let path = SyntaxCallPath.components(of: call.calledExpression)
+        if isKnownMainActorClosure(path) {
+            return true
+        }
+        if isKnownNonisolatedClosure(path) {
+            return false
+        }
+        return isMainActorIsolated
+    }
+
+    private func hasMainActorAttribute(_ attributes: AttributeListSyntax?) -> Bool {
+        guard let attributes else { return false }
+        return attributes.contains { element in
+            guard case .attribute(let attribute) = element else { return false }
+            return attribute.attributeName.trimmedDescription.split(separator: ".").last == "MainActor"
+        }
+    }
+
+    private func enclosingCall(for closure: ClosureExprSyntax) -> FunctionCallExprSyntax? {
+        var ancestor = Syntax(closure).parent
+        while let current = ancestor {
+            if let call = current.as(FunctionCallExprSyntax.self) {
+                return call
+            }
+            if current.is(ClosureExprSyntax.self) {
+                return nil
+            }
+            ancestor = current.parent
+        }
+        return nil
+    }
+
+    private func isKnownMainActorClosure(_ path: [String]) -> Bool {
+        SyntaxCallPath.hasSuffix(["MainActor", "run"], in: path) ||
+            SyntaxCallPath.hasSuffix(["DispatchQueue", "main", "async"], in: path) ||
+            SyntaxCallPath.hasSuffix(["DispatchQueue", "main", "sync"], in: path)
+    }
+
+    private func isKnownNonisolatedClosure(_ path: [String]) -> Bool {
+        SyntaxCallPath.hasSuffix(["Task", "detached"], in: path) ||
+            SyntaxCallPath.hasSuffix(["DispatchQueue", "global", "async"], in: path) ||
+            SyntaxCallPath.hasSuffix(["DispatchQueue", "global", "sync"], in: path)
+    }
+}
+
+private enum BlockingCallClassifier {
+    private static let fileManagerOperations: Set<String> = [
+        "attributesOfItem", "contents", "contentsOfDirectory", "copyItem",
+        "createDirectory", "createFile", "moveItem", "removeItem", "subpathsOfDirectory"
+    ]
+    private static let posixModules: Set<String> = ["Darwin", "Glibc", "Musl"]
+
+    static func identify(_ node: FunctionCallExprSyntax) -> BlockingCallInfo? {
+        let path = SyntaxCallPath.components(of: node.calledExpression)
+        if let result = identifySleep(path: path) {
+            return result
+        }
+        if let result = identifyDataInitializer(node, path: path) {
+            return result
+        }
+        if let result = identifyStringInitializer(node, path: path) {
+            return result
+        }
+        if let result = identifyFileManagerOperation(node, path: path) {
+            return result
+        }
+        if let result = identifySynchronousURLSession(path: path) {
+            return result
+        }
+        return identifyBlockingWait(node, path: path)
+    }
+
+    private static func identifySleep(path: [String]) -> BlockingCallInfo? {
+        let isThreadSleep = SyntaxCallPath.hasSuffix(["Thread", "sleep"], in: path)
+        let isQualifiedPOSIXSleep = posixModules.contains { module in
+            SyntaxCallPath.hasSuffix([module, "sleep"], in: path) ||
+                SyntaxCallPath.hasSuffix([module, "usleep"], in: path) ||
+                SyntaxCallPath.hasSuffix([module, "nanosleep"], in: path)
+        }
+        guard isThreadSleep || isQualifiedPOSIXSleep else { return nil }
+        return BlockingCallInfo(
+            name: path.suffix(2).joined(separator: "."),
+            suggestion: "Use Task.sleep or an async delay instead of blocking the main actor",
+            asyncAlternative: "try await Task.sleep(for:)"
+        )
+    }
+
+    private static func identifyDataInitializer(
+        _ node: FunctionCallExprSyntax,
+        path: [String]
+    ) -> BlockingCallInfo? {
+        guard path.last == "Data",
+              node.arguments.contains(where: { $0.label?.text == "contentsOf" }) else {
+            return nil
+        }
+        return BlockingCallInfo(
+            name: "Data(contentsOf:)",
+            suggestion: "Use async URLSession for network requests, or load file data off the main actor",
+            asyncAlternative: "try await URLSession.shared.data(from:)"
+        )
+    }
+
+    private static func identifyStringInitializer(
+        _ node: FunctionCallExprSyntax,
+        path: [String]
+    ) -> BlockingCallInfo? {
+        guard path.last == "String" else { return nil }
+        let hasContentsLabel = node.arguments.contains { argument in
+            argument.label?.text == "contentsOf" || argument.label?.text == "contentsOfFile"
+        }
+        guard hasContentsLabel else { return nil }
+        return BlockingCallInfo(
+            name: "String(contentsOf:)",
+            suggestion: "Load string contents off the main actor or use asynchronous file reading",
+            asyncAlternative: nil
+        )
+    }
+
+    private static func identifyFileManagerOperation(
+        _ node: FunctionCallExprSyntax,
+        path: [String]
+    ) -> BlockingCallInfo? {
+        guard path.contains("FileManager"),
+              let operation = path.last,
+              fileManagerOperations.contains(operation) else {
+            return nil
+        }
+        return BlockingCallInfo(
+            name: node.calledExpression.trimmedDescription,
+            suggestion: "Perform FileManager operations off the main actor",
+            asyncAlternative: nil
+        )
+    }
+
+    private static func identifySynchronousURLSession(path: [String]) -> BlockingCallInfo? {
+        guard path.contains("URLSession"), path.last == "synchronousDataTask" else { return nil }
+        return BlockingCallInfo(
+            name: "synchronousDataTask",
+            suggestion: "Use async URLSession.data(from:) instead",
+            asyncAlternative: "try await URLSession.shared.data(from:)"
+        )
+    }
+
+    private static func identifyBlockingWait(
+        _ node: FunctionCallExprSyntax,
+        path: [String]
+    ) -> BlockingCallInfo? {
+        guard let memberAccess = node.calledExpression.as(MemberAccessExprSyntax.self),
+              let member = path.last else {
+            return nil
+        }
+        let base = memberAccess.base?.trimmedDescription.lowercased() ?? ""
+        if member == "wait", base.contains("semaphore") {
+            return BlockingCallInfo(
+                name: "DispatchSemaphore.wait",
+                suggestion: "Avoid semaphores on MainActor; use async/await patterns instead",
+                asyncAlternative: nil
+            )
+        }
+        if member == "wait", base.contains("group") {
+            return BlockingCallInfo(
+                name: "DispatchGroup.wait",
+                suggestion: "Use async/await or DispatchGroup.notify instead of blocking wait",
+                asyncAlternative: nil
+            )
+        }
+        if member == "waitUntilExit", base.contains("process") || base.contains("task") {
+            return BlockingCallInfo(
+                name: "Process.waitUntilExit",
+                suggestion: "Run process operations off the main actor",
+                asyncAlternative: nil
+            )
+        }
+        return nil
+    }
+}
+
+private final class MainActorBlockingAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
-    var violations: [Violation] = []
-    
-    // Track MainActor context
-    private var mainActorDepth = 0
-    private var isInMainActorClass = false
-    private var currentFunctionName: String?
-    
+    private var isolation = MainActorIsolationTracker()
+    private(set) var violations: [Violation] = []
+
     init(sourceFile: SourceFile) {
         self.sourceFile = sourceFile
         super.init(viewMode: .sourceAccurate)
     }
-    
-    // Track @MainActor class/struct
+
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        if hasMainActorAttribute(node.attributes) {
-            isInMainActorClass = true
-            mainActorDepth += 1
-        }
+        isolation.enterType(attributes: node.attributes)
         return .visitChildren
     }
-    
+
     override func visitPost(_ node: ClassDeclSyntax) {
-        if hasMainActorAttribute(node.attributes) {
-            isInMainActorClass = false
-            mainActorDepth -= 1
-        }
+        isolation.leaveDeclaration()
     }
-    
+
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        if hasMainActorAttribute(node.attributes) {
-            mainActorDepth += 1
-        }
+        isolation.enterType(attributes: node.attributes)
         return .visitChildren
     }
-    
+
     override func visitPost(_ node: StructDeclSyntax) {
-        if hasMainActorAttribute(node.attributes) {
-            mainActorDepth -= 1
-        }
+        isolation.leaveDeclaration()
     }
-    
-    // Track @MainActor functions
+
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterType(attributes: node.attributes)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: EnumDeclSyntax) {
+        isolation.leaveDeclaration()
+    }
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterType(attributes: node.attributes)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ActorDeclSyntax) {
+        isolation.leaveDeclaration()
+    }
+
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterType(attributes: node.attributes)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ExtensionDeclSyntax) {
+        isolation.leaveDeclaration()
+    }
+
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        currentFunctionName = node.name.text
-        if hasMainActorAttribute(node.attributes) {
-            mainActorDepth += 1
-        }
+        isolation.enterCallable(node.name.text, attributes: node.attributes, modifiers: node.modifiers)
         return .visitChildren
     }
-    
+
     override func visitPost(_ node: FunctionDeclSyntax) {
-        if hasMainActorAttribute(node.attributes) {
-            mainActorDepth -= 1
-        }
-        currentFunctionName = nil
+        isolation.leaveCallable()
     }
-    
-    // Track @MainActor closures
-    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
-        if let attributes = node.signature?.attributes, hasMainActorAttribute(attributes) {
-            mainActorDepth += 1
-        }
+
+    override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterCallable("init", attributes: node.attributes, modifiers: node.modifiers)
         return .visitChildren
     }
-    
-    override func visitPost(_ node: ClosureExprSyntax) {
-        if let attributes = node.signature?.attributes, hasMainActorAttribute(attributes) {
-            mainActorDepth -= 1
-        }
+
+    override func visitPost(_ node: InitializerDeclSyntax) {
+        isolation.leaveCallable()
     }
-    
-    // Check function calls for blocking APIs
+
+    override func visit(_ node: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterCallable("deinit", attributes: node.attributes, modifiers: node.modifiers)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: DeinitializerDeclSyntax) {
+        isolation.leaveCallable()
+    }
+
+    override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterCallable("subscript", attributes: node.attributes, modifiers: node.modifiers)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: SubscriptDeclSyntax) {
+        isolation.leaveCallable()
+    }
+
+    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterDeclaration(attributes: node.attributes, modifiers: node.modifiers)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: VariableDeclSyntax) {
+        isolation.leaveDeclaration()
+    }
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+        isolation.enterClosure(node)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ClosureExprSyntax) {
+        isolation.leaveCallable()
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        guard mainActorDepth > 0 else { return .visitChildren }
-        
-        if let blockingCall = identifyBlockingCall(node) {
-            let location = sourceFile.location(for: node.position)
-            let functionName = currentFunctionName ?? "(closure)"
-            
-            let violation = ViolationBuilder(
+        guard isolation.isMainActorIsolated,
+              let blockingCall = BlockingCallClassifier.identify(node) else {
+            return .visitChildren
+        }
+
+        violations.append(
+            ViolationBuilder(
                 ruleId: "main-actor-blocking",
                 category: .concurrency,
-                location: location
+                location: sourceFile.location(of: node)
             )
-            .message("Blocking call '\(blockingCall.name)' in @MainActor context '\(functionName)' will freeze the UI")
+            .message(
+                "Blocking call '\(blockingCall.name)' in @MainActor context " +
+                    "'\(isolation.currentCallableName)' will freeze the UI"
+            )
             .suggestFix(blockingCall.suggestion)
             .severity(.warning)
+            .matchedConstruct(node.trimmedDescription)
             .addContext(key: "blockingCall", value: blockingCall.name)
             .addContext(key: "asyncAlternative", value: blockingCall.asyncAlternative ?? "")
             .build()
-            
-            violations.append(violation)
-        }
-        
+        )
+
         return .visitChildren
-    }
-    
-    private func hasMainActorAttribute(_ attributes: AttributeListSyntax?) -> Bool {
-        guard let attrs = attributes else { return false }
-        
-        for attr in attrs {
-            if case .attribute(let attribute) = attr {
-                let attrName = attribute.attributeName.trimmedDescription
-                if attrName == "MainActor" || attrName == "main" {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-    
-    private struct BlockingCallInfo {
-        let name: String
-        let suggestion: String
-        let asyncAlternative: String?
-    }
-    
-    private func identifyBlockingCall(_ node: FunctionCallExprSyntax) -> BlockingCallInfo? {
-        let callText = node.calledExpression.trimmedDescription
-        
-        // Thread.sleep - definitely blocking
-        if callText.contains("Thread.sleep") || callText == "sleep" {
-            return BlockingCallInfo(
-                name: "Thread.sleep",
-                suggestion: "Use Task.sleep or async delay instead of Thread.sleep",
-                asyncAlternative: "try await Task.sleep(nanoseconds:)"
-            )
-        }
-        
-        // Synchronous Data(contentsOf:) - blocks on I/O
-        if callText == "Data" {
-            for arg in node.arguments {
-                let label = arg.label?.text ?? ""
-                if label == "contentsOf" {
-                    return BlockingCallInfo(
-                        name: "Data(contentsOf:)",
-                        suggestion: "Use async URLSession for network requests, or load file data on a background queue",
-                        asyncAlternative: "try await URLSession.shared.data(from:)"
-                    )
-                }
-            }
-        }
-        
-        // String(contentsOf:) - blocks on I/O
-        if callText == "String" {
-            for arg in node.arguments {
-                let label = arg.label?.text ?? ""
-                if label == "contentsOf" || label == "contentsOfFile" {
-                    return BlockingCallInfo(
-                        name: "String(contentsOf:)",
-                        suggestion: "Load string contents on a background queue or use async file reading",
-                        asyncAlternative: nil
-                    )
-                }
-            }
-        }
-        
-        // FileManager synchronous operations
-        if callText.contains("FileManager") {
-            if callText.contains("contents") || callText.contains("createFile") ||
-               callText.contains("copyItem") || callText.contains("moveItem") ||
-               callText.contains("removeItem") {
-                return BlockingCallInfo(
-                    name: callText,
-                    suggestion: "Perform FileManager operations on a background queue",
-                    asyncAlternative: nil
-                )
-            }
-        }
-        
-        // URLSession synchronous (deprecated but still used)
-        if callText.contains("URLSession") && callText.contains("synchronousDataTask") {
-            return BlockingCallInfo(
-                name: "synchronousDataTask",
-                suggestion: "Use async URLSession.data(from:) instead",
-                asyncAlternative: "try await URLSession.shared.data(from:)"
-            )
-        }
-        
-        // DispatchSemaphore.wait - definitely blocking
-        if callText.contains("wait") {
-            // Check if we're calling wait() on something that looks like a semaphore
-            if let memberAccess = node.calledExpression.as(MemberAccessExprSyntax.self) {
-                let member = memberAccess.declName.baseName.text
-                if member == "wait" {
-                    let base = memberAccess.base?.trimmedDescription ?? ""
-                    // Common semaphore variable patterns
-                    if base.lowercased().contains("semaphore") || 
-                       base.contains("Semaphore") {
-                        return BlockingCallInfo(
-                            name: "DispatchSemaphore.wait",
-                            suggestion: "Avoid semaphores on MainActor; use async/await patterns instead",
-                            asyncAlternative: nil
-                        )
-                    }
-                }
-            }
-        }
-        
-        // Check for member access patterns
-        if let memberAccess = node.calledExpression.as(MemberAccessExprSyntax.self) {
-            let member = memberAccess.declName.baseName.text
-            let base = memberAccess.base?.trimmedDescription ?? ""
-            
-            // DispatchGroup.wait
-            if member == "wait" && base.contains("Group") {
-                return BlockingCallInfo(
-                    name: "DispatchGroup.wait",
-                    suggestion: "Use async/await or DispatchGroup.notify instead of blocking wait",
-                    asyncAlternative: nil
-                )
-            }
-            
-            // Process/Task.waitUntilExit
-            if member == "waitUntilExit" {
-                return BlockingCallInfo(
-                    name: "waitUntilExit",
-                    suggestion: "Run process operations on a background queue",
-                    asyncAlternative: nil
-                )
-            }
-        }
-        
-        return nil
     }
 }

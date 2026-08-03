@@ -4,6 +4,16 @@ import SwiftSyntax
 import SwiftParser
 
 final class ARCChurnRuleTests: XCTestCase {
+
+    func testDescriptorPublishesConservativeEvidenceDefaults() {
+        let defaults = Dictionary(uniqueKeysWithValues: ARCChurnRule().descriptor.options.map {
+            ($0.name, $0.defaultValue?.asString)
+        })
+
+        XCTAssertEqual(defaults["checkOptionalChaining"], "false")
+        XCTAssertEqual(defaults["checkPropertyAccess"], "false")
+        XCTAssertEqual(defaults["requireHotPathAnnotation"], "true")
+    }
     
     // MARK: - Basic ARC Churn Detection
     
@@ -34,6 +44,156 @@ final class ARCChurnRuleTests: XCTestCase {
         XCTAssertFalse(violations.isEmpty, "Should detect reference type allocation in loop")
         XCTAssertTrue(violations.contains { $0.message.contains("UIView") }, "Should mention UIView")
     }
+
+    func testReferenceTypedBindingDoesNotClaimAllocation() async throws {
+        let sourceCode = """
+        func consumeViews(_ views: [UIView]) {
+            for view in views {
+                let existing: UIView = view
+                consume(existing)
+            }
+        }
+        """
+
+        let violations = await analyze(sourceCode)
+
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Binding an existing reference does not prove an allocation: \(violations)"
+        )
+    }
+
+    func testReferenceTypePrefixDoesNotImplyKnownReferenceInitializer() async throws {
+        let sourceCode = """
+        struct UIViewFactory {}
+
+        func createFactories(_ values: [Int]) {
+            for _ in values {
+                let factory = UIViewFactory()
+                consume(factory)
+            }
+        }
+        """
+
+        let violations = await analyze(sourceCode)
+
+        XCTAssertTrue(
+            violations.isEmpty,
+            "A type whose name starts with UIView is not a UIView allocation: \(violations)"
+        )
+    }
+
+    func testUnannotatedCollectionDensityAbstainsByDefault() async throws {
+        let sourceCode = """
+        func process(_ values: [[Int]]) {
+            for value in values {
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+            }
+        }
+        """
+
+        let violations = await analyze(sourceCode)
+
+        XCTAssertFalse(violations.contains { $0.message.contains("signals") })
+    }
+
+    func testUnannotatedAggregateCanBeExplicitlyEnabled() async throws {
+        let sourceCode = """
+        func process(_ values: [[Int]]) {
+            for value in values {
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+                _ = value.map(String.init)
+            }
+        }
+        """
+        var configuration = Configuration()
+        configuration.setRuleParameter("arc-churn", "requireHotPathAnnotation", value: false)
+
+        let violations = await analyze(sourceCode, configuration: configuration)
+
+        XCTAssertTrue(violations.contains { $0.message.contains("signals") })
+    }
+
+    func testDeferredClosureBodyDoesNotCountAsLoopWork() async throws {
+        let sourceCode = """
+        @HotPath
+        func prepare(_ values: [[Int]]) {
+            for value in values {
+                let deferred = {
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                }
+                consume(deferred)
+            }
+        }
+        """
+
+        let violations = await analyze(sourceCode)
+
+        XCTAssertFalse(
+            violations.contains { $0.message.contains("signals") },
+            "A deferred closure body is not executed by creating the closure: \(violations)"
+        )
+    }
+
+    func testLocalFunctionBodyDoesNotCountAsLoopWork() async throws {
+        let sourceCode = """
+        @HotPath
+        func prepare(_ values: [[Int]]) {
+            for value in values {
+                func deferred() {
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
+                }
+                consume(deferred)
+            }
+        }
+        """
+
+        let violations = await analyze(sourceCode)
+
+        XCTAssertFalse(
+            violations.contains { $0.message.contains("signals") },
+            "A local function body is not executed by declaring the function: \(violations)"
+        )
+    }
     
     func testDetectsRepeatedSelfAccess() async throws {
         let sourceCode = """
@@ -45,6 +205,7 @@ final class ARCChurnRuleTests: XCTestCase {
             var name: String = ""
             var value: Int = 0
             
+            @HotPath
             func processInLoop() {
                 for i in 0..<100 {
                     self.data.append("item")
@@ -196,13 +357,11 @@ final class ARCChurnRuleTests: XCTestCase {
         import Foundation
         
         class ConfigTest {
-            var a: String = ""
-            var b: String = ""
-            
-            func simpleLoop() {
-                for i in 0..<10 {
-                    self.a = "value"
-                    self.b = "value"
+            @HotPath
+            func simpleLoop(_ values: [[Int]]) {
+                for value in values {
+                    _ = value.map(String.init)
+                    _ = value.map(String.init)
                 }
             }
         }
@@ -235,8 +394,8 @@ final class ARCChurnRuleTests: XCTestCase {
         
         let highViolations = await rule.analyze(sourceFile, in: highContext)
         
-        XCTAssertGreaterThanOrEqual(lowViolations.count, highViolations.count,
-            "Lower threshold should produce more or equal violations")
+        XCTAssertGreaterThan(lowViolations.count, highViolations.count,
+            "A lower threshold should produce more violations in an explicit hot path")
     }
     
     func testDisabledChecks() async throws {
@@ -380,6 +539,7 @@ final class ARCChurnRuleTests: XCTestCase {
 
     func testAggregateFindingPointsAtLoopKeywordAndUsesAdvisoryWording() async throws {
         let sourceCode = """
+        @PerformanceCritical
         func process(_ values: [[Int]]) {
             for value in values {
                 _ = value.map(String.init)
@@ -408,12 +568,13 @@ final class ARCChurnRuleTests: XCTestCase {
         )
 
         let aggregate = try XCTUnwrap(violations.first { $0.message.contains("signals") })
-        XCTAssertEqual(aggregate.location.line, 2)
-        XCTAssertTrue(aggregate.message.contains("may create ARC traffic"))
+        XCTAssertEqual(aggregate.location.line, 3)
+        XCTAssertTrue(aggregate.message.contains("may indicate repeated allocation"))
     }
 
     func testAggregateFindingUsesDeterministicTieOrdering() async throws {
         let sourceCode = """
+        @HotPath
         func process(_ values: [Int]) {
             var output: [Int] = []
             for value in values {
@@ -455,5 +616,20 @@ final class ARCChurnRuleTests: XCTestCase {
         )
         XCTAssertEqual(first.message, second.message)
         XCTAssertEqual(first.stableId, second.stableId)
+    }
+
+    private func analyze(_ source: String, configuration: Configuration = Configuration()) async -> [Violation] {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/arc-churn-regression.swift"),
+            source: source
+        )
+        return await ARCChurnRule().analyze(
+            sourceFile,
+            in: AnalysisContext(
+                sourceFiles: [sourceFile],
+                workspace: URL(fileURLWithPath: "/tmp"),
+                configuration: configuration
+            )
+        )
     }
 }

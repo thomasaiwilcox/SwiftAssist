@@ -57,7 +57,11 @@ private final class AssertionCoverageVisitor: SyntaxVisitor {
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         // Check for XCTest test methods (func test...)
         let functionName = node.name.text
-        let isXCTestMethod = inTestClass && functionName.hasPrefix("test")
+        let hasXCTestSignature = node.signature.parameterClause.parameters.isEmpty
+            && node.signature.returnClause == nil
+        let isXCTestMethod = inTestClass
+            && functionName.hasPrefix("test")
+            && hasXCTestSignature
         
         // Check for Swift Testing @Test attribute
         let hasTestAttribute = node.attributes.contains { attr in

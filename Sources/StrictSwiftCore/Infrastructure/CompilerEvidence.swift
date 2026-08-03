@@ -103,6 +103,27 @@ public struct CompilerDiagnosticEvidence: Codable, Sendable {
     }
 }
 
+extension CompilerDiagnosticEvidence {
+    static func canonicalOrder(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.file != rhs.file { return lhs.file < rhs.file }
+        if lhs.line != rhs.line { return lhs.line < rhs.line }
+        if lhs.column != rhs.column { return lhs.column < rhs.column }
+        if lhs.ruleId != rhs.ruleId { return lhs.ruleId < rhs.ruleId }
+        if lhs.invocationId != rhs.invocationId { return lhs.invocationId < rhs.invocationId }
+        if lhs.diagnosticId != rhs.diagnosticId {
+            return (lhs.diagnosticId ?? "") < (rhs.diagnosticId ?? "")
+        }
+        if lhs.message != rhs.message { return lhs.message < rhs.message }
+        return canonicalKey(lhs) < canonicalKey(rhs)
+    }
+
+    private static func canonicalKey(_ value: Self) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: (try? encoder.encode(value)) ?? Data(), as: UTF8.self)
+    }
+}
+
 /// Schema-v2 compiler evidence exchange format. It is intentionally separate
 /// from StrictSwift findings so unbound diagnostics cannot be mistaken for an
 /// analyzer report.
@@ -162,6 +183,21 @@ public enum CompilerEvidenceError: Error, LocalizedError, Equatable {
 
 /// Validated, immutable view of compiler evidence for one analysis run.
 public struct CompilerEvidenceStore: Sendable {
+    private static let manifestKeys: Set<String> = [
+        "schema", "format", "producer", "invocations", "coverage", "findings",
+    ]
+    private static let invocationKeys: Set<String> = [
+        "id", "moduleName", "compilerVersion", "argumentsSHA256",
+        "diagnosticsSHA256", "exitStatus", "diagnosticsComplete", "sources",
+    ]
+    private static let sourceKeys: Set<String> = ["path", "sha256"]
+    private static let coverageKeys: Set<String> = ["ruleId", "invocationIds"]
+    private static let findingKeys: Set<String> = [
+        "ruleId", "invocationId", "factKind", "diagnosticId",
+        "declarationUSR", "message", "file", "line", "column",
+        "matchedConstruct", "supportingContext",
+    ]
+
     private let projectRoot: URL
     private let invocationsById: [String: CompilerInvocationEvidence]
     private let coveredPathsByRule: [String: Set<String>]
@@ -211,24 +247,21 @@ public struct CompilerEvidenceStore: Sendable {
         }
         try rejectUnknownKeys(
             object,
-            allowed: ["schema", "format", "producer", "invocations", "coverage", "findings"],
+            allowed: manifestKeys,
             path: "manifest"
         )
         if let invocations = object["invocations"] as? [[String: Any]] {
             for (index, invocation) in invocations.enumerated() {
                 try rejectUnknownKeys(
                     invocation,
-                    allowed: [
-                        "id", "moduleName", "compilerVersion", "argumentsSHA256",
-                        "diagnosticsSHA256", "exitStatus", "diagnosticsComplete", "sources",
-                    ],
+                    allowed: invocationKeys,
                     path: "invocations[\(index)]"
                 )
                 if let sources = invocation["sources"] as? [[String: Any]] {
                     for (sourceIndex, source) in sources.enumerated() {
                         try rejectUnknownKeys(
                             source,
-                            allowed: ["path", "sha256"],
+                            allowed: sourceKeys,
                             path: "invocations[\(index)].sources[\(sourceIndex)]"
                         )
                     }
@@ -239,7 +272,7 @@ public struct CompilerEvidenceStore: Sendable {
             for (index, entry) in coverage.enumerated() {
                 try rejectUnknownKeys(
                     entry,
-                    allowed: ["ruleId", "invocationIds"],
+                    allowed: coverageKeys,
                     path: "coverage[\(index)]"
                 )
             }
@@ -248,11 +281,7 @@ public struct CompilerEvidenceStore: Sendable {
             for (index, finding) in findings.enumerated() {
                 try rejectUnknownKeys(
                     finding,
-                    allowed: [
-                        "ruleId", "invocationId", "factKind", "diagnosticId",
-                        "declarationUSR", "message", "file", "line", "column",
-                        "matchedConstruct", "supportingContext",
-                    ],
+                    allowed: findingKeys,
                     path: "findings[\(index)]"
                 )
             }

@@ -175,6 +175,8 @@ final class GlobalReferenceGraphTests: XCTestCase {
         XCTAssertEqual(graph.edgeCount, 1)
         XCTAssertTrue(graph.getReferences(classA.id).contains(classB.id))
         XCTAssertTrue(graph.getReferencedBy(classB.id).contains(classA.id))
+        XCTAssertEqual(graph.getUniquelyResolvedReferences(classA.id), [classB.id])
+        XCTAssertEqual(graph.getUniquelyResolvedReferencedBy(classB.id), [classA.id])
     }
     
     func testBidirectionalEdges() {
@@ -537,6 +539,47 @@ final class GlobalReferenceGraphTests: XCTestCase {
         XCTAssertEqual(methods.count, 1)
     }
 
+    func testBuildReplacesPreviousGraphState() {
+        let graph = GlobalReferenceGraph()
+        let first = createSourceFile(
+            url: URL(fileURLWithPath: "/first.swift"),
+            source: "class First {}"
+        )
+        let second = createSourceFile(
+            url: URL(fileURLWithPath: "/second.swift"),
+            source: "class Second {}"
+        )
+
+        graph.build(from: [first])
+        graph.build(from: [second])
+
+        XCTAssertTrue(graph.symbols(named: "First").isEmpty)
+        XCTAssertEqual(graph.symbols(named: "Second").count, 1)
+    }
+
+    func testAmbiguousResolutionIsConservativeButNotUnique() throws {
+        let file = createSourceFile(
+            url: URL(fileURLWithPath: "/ambiguous.swift"),
+            source: """
+            struct First { let identifier: String }
+            struct Second { let identifier: String }
+            struct Consumer {
+                func consume(_ identifier: String) {
+                    _ = identifier
+                }
+            }
+            """
+        )
+        let graph = GlobalReferenceGraph()
+
+        graph.build(from: [file])
+
+        let consume = try XCTUnwrap(graph.symbols(named: "consume").first)
+        let identifierIDs = Set(graph.symbols(named: "identifier").map(\.id))
+        XCTAssertTrue(identifierIDs.isSubset(of: graph.getReferences(consume.id)))
+        XCTAssertTrue(graph.getUniquelyResolvedReferences(consume.id).isEmpty)
+    }
+
     func testStaticReferenceExistsWithoutRegisteredContainingSymbol() throws {
         let url = URL(fileURLWithPath: "/local-function.swift")
         let file = createSourceFile(
@@ -613,10 +656,62 @@ final class GlobalReferenceGraphTests: XCTestCase {
         XCTAssertGreaterThan(graph.symbolCount, 0)
         XCTAssertEqual(graph.symbols(named: "NewClass").count, 1)
     }
+
+    func testAddFileBuildsProtocolConformanceState() throws {
+        let graph = GlobalReferenceGraph()
+        let file = createSourceFile(
+            url: URL(fileURLWithPath: "/incremental-conformance.swift"),
+            source: """
+            protocol Marker {}
+            struct Incremental: Marker {}
+            """
+        )
+
+        graph.addFile(file)
+
+        let type = try XCTUnwrap(graph.symbols(named: "Incremental").first)
+        let marker = try XCTUnwrap(graph.symbols(named: "Marker").first)
+        XCTAssertEqual(graph.getConformedProtocols(type.id), [marker.id])
+        XCTAssertEqual(graph.getConformedProtocolNames(type.id), ["Marker"])
+    }
+
+    func testAddingNamedConformanceInvalidatesSendableCache() {
+        let graph = GlobalReferenceGraph()
+        let type = createSymbol(name: "Payload", qualifiedName: "Payload", kind: .struct)
+        graph.registerSymbol(type)
+
+        XCTAssertFalse(graph.conformsToSendable(type.id))
+        graph.addProtocolConformanceByName(type: type.id, protocolName: "Sendable")
+
+        XCTAssertTrue(graph.conformsToSendable(type.id))
+    }
+
+    func testReplacingFileRemovesStaleConformanceAndSendableCache() throws {
+        let graph = GlobalReferenceGraph()
+        let url = URL(fileURLWithPath: "/payload.swift")
+        let sendable = createSourceFile(url: url, source: "struct Payload: Sendable {}")
+        graph.addFile(sendable)
+        let original = try XCTUnwrap(graph.symbols(named: "Payload").first)
+        XCTAssertTrue(graph.conformsToSendable(original.id))
+
+        graph.addFile(createSourceFile(url: url, source: "struct Payload {}"))
+
+        let replacement = try XCTUnwrap(graph.symbols(named: "Payload").first)
+        XCTAssertEqual(replacement.id, original.id)
+        XCTAssertFalse(graph.conformsToSendable(replacement.id))
+        XCTAssertTrue(graph.getConformedProtocolNames(replacement.id).isEmpty)
+    }
     
-    func testRemoveFile() {
+    func testRemoveFile() throws {
         let graph = GlobalReferenceGraph()
         let url = URL(fileURLWithPath: "/test.swift")
+        let external = createSymbol(
+            name: "External",
+            qualifiedName: "External",
+            kind: .class,
+            file: "/external.swift"
+        )
+        graph.registerSymbol(external)
         
         let source = """
         class ToRemove {
@@ -626,13 +721,21 @@ final class GlobalReferenceGraphTests: XCTestCase {
         
         let file = createSourceFile(url: url, source: source)
         graph.addFile(file)
-        
+        let toRemove = try XCTUnwrap(graph.symbols(named: "ToRemove").first)
+        graph.addEdge(from: toRemove.id, to: external.id)
+
         XCTAssertEqual(graph.symbols(named: "ToRemove").count, 1)
+        XCTAssertEqual(graph.getUniquelyResolvedReferencedBy(external.id), [toRemove.id])
+        XCTAssertEqual(graph.getCouplingEdges(for: external.id).referencedBy, [toRemove.id])
         
         graph.removeFile(url)
         
         XCTAssertEqual(graph.symbols(named: "ToRemove").count, 0)
         XCTAssertEqual(graph.symbols(inFile: url).count, 0)
+        XCTAssertTrue(graph.getUniquelyResolvedReferences(toRemove.id).isEmpty)
+        XCTAssertTrue(graph.getUniquelyResolvedReferencedBy(external.id).isEmpty)
+        XCTAssertTrue(graph.getCouplingEdges(for: toRemove.id).references.isEmpty)
+        XCTAssertTrue(graph.getCouplingEdges(for: external.id).referencedBy.isEmpty)
     }
     
     func testUpdateFile() {
@@ -659,6 +762,40 @@ final class GlobalReferenceGraphTests: XCTestCase {
         XCTAssertEqual(graph.symbols(named: "OriginalClass").count, 0)
         XCTAssertEqual(graph.symbols(named: "UpdatedClass").count, 1)
     }
+
+    func testUpdatingDeclarationFileRebuildsIncomingEdgesFromUnchangedFiles() throws {
+        let graph = GlobalReferenceGraph()
+        let declarationURL = URL(fileURLWithPath: "/declaration.swift")
+        let consumer = createSourceFile(
+            url: URL(fileURLWithPath: "/consumer.swift"),
+            source: """
+            struct Consumer {
+                func make() { _ = Dependency() }
+            }
+            """
+        )
+        graph.build(from: [
+            createSourceFile(url: declarationURL, source: "struct Dependency {}"),
+            consumer
+        ])
+        let makeBefore = try XCTUnwrap(graph.symbols(named: "make").first)
+        let dependencyBefore = try XCTUnwrap(graph.symbols(named: "Dependency").first)
+        XCTAssertTrue(graph.getReferences(makeBefore.id).contains(dependencyBefore.id))
+
+        graph.updateFile(
+            createSourceFile(
+                url: declarationURL,
+                source: """
+                /// Updated documentation.
+                struct Dependency {}
+                """
+            )
+        )
+
+        let makeAfter = try XCTUnwrap(graph.symbols(named: "make").first)
+        let dependencyAfter = try XCTUnwrap(graph.symbols(named: "Dependency").first)
+        XCTAssertTrue(graph.getReferences(makeAfter.id).contains(dependencyAfter.id))
+    }
     
     func testClear() {
         let graph = GlobalReferenceGraph()
@@ -670,13 +807,38 @@ final class GlobalReferenceGraphTests: XCTestCase {
         
         let file = createSourceFile(url: url, source: source)
         graph.addFile(file)
-        
+        let first = createSymbol(name: "First", qualifiedName: "First", kind: .class, line: 10)
+        let second = createSymbol(name: "Second", qualifiedName: "Second", kind: .class, line: 11)
+        graph.registerSymbol(first)
+        graph.registerSymbol(second)
+        graph.addEdge(from: first.id, to: second.id)
+
         XCTAssertGreaterThan(graph.symbolCount, 0)
+        XCTAssertFalse(graph.getUniquelyResolvedReferences(first.id).isEmpty)
+        XCTAssertFalse(graph.getCouplingEdges(for: first.id).references.isEmpty)
         
         graph.clear()
         
         XCTAssertEqual(graph.symbolCount, 0)
         XCTAssertEqual(graph.edgeCount, 0)
+        XCTAssertTrue(graph.getUniquelyResolvedReferences(first.id).isEmpty)
+        XCTAssertTrue(graph.getUniquelyResolvedReferencedBy(second.id).isEmpty)
+        XCTAssertTrue(graph.getCouplingEdges(for: first.id).references.isEmpty)
+        XCTAssertTrue(graph.getCouplingEdges(for: second.id).referencedBy.isEmpty)
+    }
+
+    func testClearRemovesNamedConformanceAndSendableCache() {
+        let graph = GlobalReferenceGraph()
+        let type = createSymbol(name: "Payload", qualifiedName: "Payload", kind: .struct)
+        graph.registerSymbol(type)
+        graph.addProtocolConformanceByName(type: type.id, protocolName: "Sendable")
+        XCTAssertTrue(graph.conformsToSendable(type.id))
+
+        graph.clear()
+        graph.registerSymbol(type)
+
+        XCTAssertTrue(graph.getConformedProtocolNames(type.id).isEmpty)
+        XCTAssertFalse(graph.conformsToSendable(type.id))
     }
     
     // MARK: - Statistics Tests

@@ -82,10 +82,9 @@ final class BaselineFilteringTests: XCTestCase {
         let violations = createMockViolations(count: 1, lines: [6])
 
         // Create EXPIRED baseline
-        let expiredDate = Date().addingTimeInterval(-86400) // Yesterday
         let baseline = BaselineConfiguration(
-            created: Date().addingTimeInterval(-172800), // 2 days ago
-            expires: expiredDate,
+            created: .distantPast,
+            expires: Date(timeIntervalSince1970: 0),
             violations: violations.map { ViolationFingerprint(violation: $0, projectRoot: sourceFile.url.deletingLastPathComponent()) }
         )
 
@@ -111,6 +110,63 @@ final class BaselineFilteringTests: XCTestCase {
         XCTAssertEqual(fingerprint1.ruleId, fingerprint2.ruleId)
     }
 
+    func testStructuralBaselineIdentitySurvivesLineMovement() {
+        let original = createMockViolation(line: 10, stableIdentityKey: "callable:Subject.evaluate(Int)")
+        let shifted = createMockViolation(line: 14, stableIdentityKey: "callable:Subject.evaluate(Int)")
+        let projectRoot = URL(fileURLWithPath: "/")
+        let baseline = BaselineConfiguration(
+            violations: [ViolationFingerprint(violation: original, projectRoot: projectRoot)]
+        )
+
+        let originalFingerprint = ViolationFingerprint(violation: original, projectRoot: projectRoot)
+        let shiftedFingerprint = ViolationFingerprint(violation: shifted, projectRoot: projectRoot)
+        XCTAssertNotEqual(originalFingerprint.fingerprint, shiftedFingerprint.fingerprint)
+        XCTAssertEqual(originalFingerprint.stableId, shiftedFingerprint.stableId)
+        XCTAssertTrue(ViolationBaselineIndex(baseline).contains(shifted, projectRoot: projectRoot))
+    }
+
+    func testLegacyBaselineRetainsExactLineMatching() {
+        let original = createMockViolation(line: 10, stableIdentityKey: "callable:Subject.evaluate(Int)")
+        let shifted = createMockViolation(line: 14, stableIdentityKey: "callable:Subject.evaluate(Int)")
+        let projectRoot = URL(fileURLWithPath: "/")
+        let generated = ViolationFingerprint(violation: original, projectRoot: projectRoot)
+        let legacy = ViolationFingerprint(
+            ruleId: generated.ruleId,
+            file: generated.file,
+            line: generated.line,
+            fingerprint: generated.fingerprint,
+            sourceRole: generated.sourceRole
+        )
+        let index = ViolationBaselineIndex(BaselineConfiguration(violations: [legacy]))
+
+        XCTAssertTrue(index.contains(original, projectRoot: projectRoot))
+        XCTAssertFalse(index.contains(shifted, projectRoot: projectRoot))
+    }
+
+    func testLegacyBaselineFileDecodesWithoutStructuralIdentity() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-legacy-baseline-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let data = Data("""
+        {
+          "schemaVersion": 2,
+          "created": "2026-08-03T09:00:00Z",
+          "violations": [{
+            "ruleId": "force-unwrap",
+            "file": "Sources/Subject.swift",
+            "line": 10,
+            "fingerprint": "legacy"
+          }]
+        }
+        """.utf8)
+        try data.write(to: file)
+
+        let baseline = try BaselineConfiguration.load(from: file)
+
+        XCTAssertEqual(baseline.violations.count, 1)
+        XCTAssertNil(baseline.violations[0].stableId)
+    }
+
     func testBaselineUpdateDeterminism() throws {
         // Create multiple violations
         let violations = createMockViolations(count: 5, lines: [1, 3, 5, 7, 9])
@@ -133,6 +189,37 @@ final class BaselineFilteringTests: XCTestCase {
         }
     }
 
+    func testBaselineOrderingDistinguishesFindingsAtTheSameLocation() {
+        let fingerprints = [
+            ViolationFingerprint(
+                ruleId: "force-unwrap",
+                file: "Sources/Subject.swift",
+                line: 10,
+                fingerprint: "b",
+                stableId: "callable:b"
+            ),
+            ViolationFingerprint(
+                ruleId: "force-unwrap",
+                file: "Sources/Subject.swift",
+                line: 10,
+                fingerprint: "c",
+                stableId: "callable:a"
+            ),
+            ViolationFingerprint(
+                ruleId: "force-unwrap",
+                file: "Sources/Subject.swift",
+                line: 10,
+                fingerprint: "a",
+                stableId: "callable:b"
+            ),
+        ]
+
+        XCTAssertEqual(
+            BaselineConfiguration(violations: fingerprints).violations.map(\.fingerprint),
+            ["c", "a", "b"]
+        )
+    }
+
     // MARK: - Helper Methods
 
     private func createSourceFile(content: String, filename: String) throws -> SourceFile {
@@ -148,7 +235,12 @@ final class BaselineFilteringTests: XCTestCase {
         return try SourceFile(url: fileURL)
     }
 
-    private func createMockViolation(line: Int, ruleId: String = "force-unwrap", message: String = "Force unwrap (!) of optional value") -> Violation {
+    private func createMockViolation(
+        line: Int,
+        ruleId: String = "force-unwrap",
+        message: String = "Force unwrap (!) of optional value",
+        stableIdentityKey: String? = nil
+    ) -> Violation {
         return Violation(
             ruleId: ruleId,
             category: .safety,
@@ -161,7 +253,8 @@ final class BaselineFilteringTests: XCTestCase {
             ),
             relatedLocations: [],
             suggestedFixes: ["Use optional binding instead"],
-            context: [:]
+            context: [:],
+            stableIdentityKey: stableIdentityKey
         )
     }
 
@@ -177,11 +270,10 @@ final class BaselineFilteringTests: XCTestCase {
             return violations // Don't filter if baseline is expired
         }
 
-        let baselineFingerprints = Set(baseline.violations)
+        let baselineIndex = ViolationBaselineIndex(baseline)
 
         return violations.filter { violation in
-            let fingerprint = ViolationFingerprint(violation: violation, projectRoot: projectRoot)
-            return !baselineFingerprints.contains(fingerprint)
+            !baselineIndex.contains(violation, projectRoot: projectRoot)
         }
     }
 }

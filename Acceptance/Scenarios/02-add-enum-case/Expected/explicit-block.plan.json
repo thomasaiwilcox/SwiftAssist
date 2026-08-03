@@ -1,0 +1,104 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "blocked",
+  "blockers" : [
+    "Intent requires blocking when switch completeness is unproven."
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "additive",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "blocked-plan",
+      "id" : "gap-34cdd60166dcc491e40f9616",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Intent requires blocking when switch completeness is unproven.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "manual-extension",
+      "id" : "gap-cf70a31791ed7d76fdc27b1f",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Review switch at Sources/Domain/TaskStatus.swift:6",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
+  "intentID" : "scenario-02-explicit-block",
+  "intentSHA256" : "ffa9395db72605a30f0e58a0ca299ff2bd564d48c55f6994b75bbd4b0d78a08b",
+  "manualExtensionPoints" : [
+    "Review switch at Sources/Domain/TaskStatus.swift:6"
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 253,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "add-enum-case@1",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "schema" : 2,
+  "sourceSnapshotSHA256" : "2cae443cefcbdea6a6dfa782588fe808d697c6d28c6b5add4439cc5663e1a7d9",
+  "topologySHA256" : "ddf2caacf5fcdbd84c8b6f62f68356ed1f6821e4a9c9234206ddcd7b0c56cbda",
+  "warnings" : [
+    "Switch identity is syntax-derived and not proven complete without compiler/index evidence."
+  ]
+}

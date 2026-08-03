@@ -491,6 +491,32 @@ final class ProjectEvidenceTests: XCTestCase {
         }
     }
 
+    func testProjectEvidenceStoreValidateJSONShapeRejectsDuplicateKeys() throws {
+        let fixture = try makeFixture(
+            coverageRuleIds: ["apple-target-capability"],
+            findings: [],
+            loadStore: false
+        )
+        defer { fixture.cleanup() }
+
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.manifestURL))
+        let canonical = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        let source = try XCTUnwrap(String(data: canonical, encoding: .utf8))
+        let duplicateSchema = source.replacingOccurrences(
+            of: "\"schema\":2",
+            with: "\"schema\":2,\"schema\":2"
+        )
+        XCTAssertNotEqual(duplicateSchema, source)
+        try Data(duplicateSchema.utf8).write(to: fixture.manifestURL)
+
+        XCTAssertThrowsError(try load(fixture)) { error in
+            guard case ProjectEvidenceError.invalidJSON(let detail) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertFalse(detail.isEmpty)
+        }
+    }
+
     func testConfigurationRoundTripsProjectEvidencePath() throws {
         let configuration = Configuration(projectEvidence: ".strictswift/project-evidence.json")
         let data = try JSONEncoder().encode(configuration)
@@ -589,10 +615,7 @@ final class ProjectEvidenceTests: XCTestCase {
             },
             findings: findings
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let manifestURL = root.appendingPathComponent("project-evidence.json")
-        try encoder.encode(manifest).write(to: manifestURL)
+        let manifestURL = try writeManifest(manifest, in: root)
 
         let store: ProjectEvidenceStore?
         if loadStore {
@@ -611,6 +634,14 @@ final class ProjectEvidenceTests: XCTestCase {
             manifestURL: manifestURL,
             store: store
         )
+    }
+
+    private func writeManifest(_ manifest: ProjectEvidenceManifest, in root: URL) throws -> URL {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let url = root.appendingPathComponent("project-evidence.json")
+        try encoder.encode(manifest).write(to: url)
+        return url
     }
 
     private func load(_ fixture: Fixture) throws -> ProjectEvidenceStore {

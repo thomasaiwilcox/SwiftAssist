@@ -10,22 +10,28 @@ public struct HumanReporter: Reporter {
     
     public func generateReport(_ violations: [Violation], metadata: AnalysisMetadata?) throws -> String {
         let violations = ReportingOrder.findings(violations)
-        var result = ""
-        
-        // Show analysis mode header if metadata provided
-        if let metadata = metadata {
-            result += modeHeader(metadata)
-            result += "🎯 Source scope: \(metadata.analysisScope.rawValue)\n"
-            for warning in metadata.classificationWarnings {
-                result += "   ⚠️ \(warning)\n"
-            }
-        }
+        var result = metadata.map(metadataPreamble) ?? ""
         
         guard !violations.isEmpty else {
             return result + "✅ No violations found.\n"
         }
 
-        // Group violations by file for cleaner output
+        result += findingsSection(violations)
+        result += summary(for: violations)
+        return result
+    }
+
+    private func metadataPreamble(_ metadata: AnalysisMetadata) -> String {
+        var result = modeHeader(metadata)
+        result += "🎯 Source scope: \(metadata.analysisScope.rawValue)\n"
+        for warning in metadata.classificationWarnings {
+            result += "   ⚠️ \(warning)\n"
+        }
+        return result
+    }
+
+    private func findingsSection(_ violations: [Violation]) -> String {
+        var result = ""
         let violationsByRole = Dictionary(grouping: violations) {
             $0.sourceRole ?? .production
         }
@@ -44,32 +50,38 @@ public struct HumanReporter: Reporter {
                 result += String(repeating: "-", count: file.count + 2) + "\n"
 
                 for violation in fileViolations {
-                    let displayedSeverity = violation.gateable
-                        ? violation.severity
-                        : advisoryDisplaySeverity(violation.severity)
-                    let icon = severityIcon(displayedSeverity)
-                    let evidenceLabel = violation.gateable ? "DETERMINISTIC" : "ADVISORY"
-                    result += "\(icon) \(displayedSeverity.rawValue.uppercased()) [\(evidenceLabel); \(violation.category.rawValue.uppercased()).\(violation.ruleId)]\n"
-                    result += "   Line \(violation.location.line): \(violation.message)\n"
-
-                    if !violation.relatedLocations.isEmpty {
-                        result += "   Related occurrences:\n"
-                        for location in violation.relatedLocations {
-                            result += "     • \(location.file.path):\(location.line):\(location.column)\n"
-                        }
-                    }
-
-                    if !violation.suggestedFixes.isEmpty {
-                        result += "   Suggested fixes:\n"
-                        for fix in violation.suggestedFixes {
-                            result += "     • \(fix)\n"
-                        }
-                    }
+                    result += renderedFinding(violation)
                 }
             }
         }
+        return result
+    }
 
-        // Summary
+    private func renderedFinding(_ violation: Violation) -> String {
+        let displayedSeverity = violation.gateable
+            ? violation.severity
+            : advisoryDisplaySeverity(violation.severity)
+        let icon = severityIcon(displayedSeverity)
+        let evidenceLabel = violation.gateable ? "DETERMINISTIC" : "ADVISORY"
+        var result = "\(icon) \(displayedSeverity.rawValue.uppercased()) [\(evidenceLabel); \(violation.category.rawValue.uppercased()).\(violation.ruleId)]\n"
+        result += "   Line \(violation.location.line): \(violation.message)\n"
+
+        if !violation.relatedLocations.isEmpty {
+            result += "   Related occurrences:\n"
+            for location in violation.relatedLocations {
+                result += "     • \(location.file.path):\(location.line):\(location.column)\n"
+            }
+        }
+        if !violation.suggestedFixes.isEmpty {
+            result += "   Suggested fixes:\n"
+            for fix in violation.suggestedFixes {
+                result += "     • \(fix)\n"
+            }
+        }
+        return result
+    }
+
+    private func summary(for violations: [Violation]) -> String {
         let errors = violations.filter { $0.gateable && $0.severity == .error }.count
         let advisory = violations.filter { !$0.gateable }.count
         let warnings = violations.filter { violation in
@@ -80,7 +92,7 @@ public struct HumanReporter: Reporter {
         }.count
         let others = violations.count - errors - warnings
 
-        result += "\n📊 Summary: \(violations.count) finding(s)"
+        var result = "\n📊 Summary: \(violations.count) finding(s)"
         if errors > 0 {
             result += " (\(errors) gateable error(s))"
         }
@@ -94,7 +106,6 @@ public struct HumanReporter: Reporter {
             result += " (\(others) other)"
         }
         result += "\n"
-
         return result
     }
 

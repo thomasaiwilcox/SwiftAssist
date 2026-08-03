@@ -35,7 +35,7 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `fatal-error` | safety | production, test | deterministic | syntax | syntax | none |
 | `file-family-drift` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
 | `file-fragmentation` | architecture | production, test | advisory | project-graph | project-graph, syntax | none |
-| `fire-and-forget-task` | concurrency | production, test | advisory | syntax | syntax | review-only |
+| `fire-and-forget-task` | concurrency | production, test | advisory | syntax | syntax | none |
 | `flaky-test-pattern` | testing | test | advisory | syntax | syntax | none |
 | `force-cast` | safety | production, test | deterministic | syntax | syntax | review-only |
 | `force-try` | safety | production, test | deterministic | syntax | syntax | review-only |
@@ -64,7 +64,7 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `resource-leak` | safety | production, test | advisory | syntax | syntax | review-only |
 | `sensitive-logging` | security | production, test | advisory | syntax | syntax | none |
 | `sql-injection-pattern` | security | production, test | advisory | syntax | syntax | none |
-| `string-concatenation-loop` | performance | production, test | advisory | syntax | syntax | review-only |
+| `string-concatenation-loop` | performance | production, test | advisory | syntax | syntax | none |
 | `swallowed-error` | safety | production, test | advisory | syntax | syntax | review-only |
 | `swiftui-view-body-complexity` | complexity | production, test | advisory | syntax | syntax | none |
 | `task-detached` | concurrency | production, test | advisory | syntax | syntax | none |
@@ -76,7 +76,7 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `unsafe-documentation` | safety | production, test | deterministic | syntax | syntax | none |
 | `unstructured-task` | concurrency | production, test | advisory | syntax | syntax | none |
 | `weak-delegate` | memory | production, test | advisory | syntax | syntax | review-only |
-| `weak-self-capture` | memory | production, test | advisory | syntax | syntax | review-only |
+| `weak-self-capture` | memory | production, test | advisory | syntax | syntax | none |
 
 Total registered rules: 73
 
@@ -215,7 +215,7 @@ Validates target capabilities, entitlements, background modes, and shared-contai
 
 ## `arc-churn`
 
-Detects excessive retain/release patterns and ARC churn in loop bodies. Iterator expressions (e.g., for x in items.sorted()) are excluded as they execute once, not per iteration.
+Reports explicit reference allocations and capture leads in loops. Aggregate collection-operation leads require an explicitly annotated hot path by default; iterator expressions are excluded because they execute once.
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -231,9 +231,10 @@ Detects excessive retain/release patterns and ARC churn in loop bodies. Iterator
 | `checkClosureCaptures` | `boolean` | false | — |
 | `checkHigherOrderFunctions` | `boolean` | false | — |
 | `checkHotPaths` | `boolean` | true | — |
-| `checkOptionalChaining` | `boolean` | true | — |
-| `checkPropertyAccess` | `boolean` | true | — |
+| `checkOptionalChaining` | `boolean` | false | — |
+| `checkPropertyAccess` | `boolean` | false | — |
 | `maxRetainsInLoop` | `integer` | 10 | — |
+| `requireHotPathAnnotation` | `boolean` | true | — |
 
 ## `assertion-coverage`
 
@@ -474,7 +475,7 @@ Identifies files with repeated runtime casts and reports each cast boundary for 
 
 ## `escaping-reference`
 
-Identifies capture and pointer-lifetime patterns whose ownership should be reviewed
+Identifies syntax-proven escaping closures whose captures may extend object lifetimes
 
 - Category: `memory`
 - Evidence: `advisory`
@@ -546,7 +547,7 @@ Reports cohesive source families whose physical split increases navigation cost
 
 ## `fire-and-forget-task`
 
-Detects unhandled Task {} expressions that may fail silently; tasks should be stored or awaited
+Reports Task handles that are immediately discarded, preventing cancellation and result observation
 
 - Category: `concurrency`
 - Evidence: `advisory`
@@ -554,7 +555,7 @@ Detects unhandled Task {} expressions that may fail silently; tasks should be st
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `warning` severity
-- Fix policy: `review-only`
+- Fix policy: `none`
 
 ## `flaky-test-pattern`
 
@@ -655,7 +656,7 @@ Detects use of global mutable state
 
 ## `god-class`
 
-Advises on classes with unusually many methods, stored properties, dependency type spellings, or source lines
+Advises when class metrics from multiple evidence dimensions corroborate an architectural review lead
 
 - Category: `architecture`
 - Evidence: `advisory`
@@ -671,6 +672,7 @@ Advises on classes with unusually many methods, stored properties, dependency ty
 | `maxLines` | `integer` | 200 | — |
 | `maxMethods` | `integer` | 15 | — |
 | `maxProperties` | `integer` | 15 | — |
+| `minimumExceededMetrics` | `integer` | 2 | — |
 
 ## `hardcoded-secrets`
 
@@ -969,7 +971,7 @@ Detects string interpolation in SQL queries. Requires SQL structure (keyword + c
 
 ## `string-concatenation-loop`
 
-Detects string concatenation inside loops which has O(n²) complexity
+Detects syntactically proven String values rebuilt from their prior value inside potentially unbounded loops
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -977,7 +979,7 @@ Detects string concatenation inside loops which has O(n²) complexity
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `warning` severity
-- Fix policy: `review-only`
+- Fix policy: `none`
 
 ## `swallowed-error`
 
@@ -1121,7 +1123,7 @@ Detects delegate properties that should be weak to avoid retain cycles
 
 ## `weak-self-capture`
 
-Detects closures that capture self without [weak self] in escaping contexts; prevents retain cycles
+Detects closures stored by a reference type that strongly capture self
 
 - Category: `memory`
 - Evidence: `advisory`
@@ -1129,4 +1131,4 @@ Detects closures that capture self without [weak self] in escaping contexts; pre
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `warning` severity
-- Fix policy: `review-only`
+- Fix policy: `none`

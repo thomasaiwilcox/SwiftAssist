@@ -155,84 +155,20 @@ struct CheckCommand: AsyncParsableCommand {
         projectRoot: URL,
         scopeOptions: ResolvedAnalysisScopeCLIOptions
     ) throws -> Configuration {
-        let profileEnum: Profile
-        if let profile {
-            guard let parsed = Profile(rawValue: profile) else {
-                throw ValidationError("Unknown profile '\(profile)'. Expected: \(Profile.allCases.map(\.rawValue).joined(separator: ", ")).")
-            }
-            profileEnum = parsed
-        } else {
-            profileEnum = .standard
-        }
-        
-        // Use explicit config path if provided, otherwise auto-discover from workspace
-        let configURL: URL?
-        if let configPath = config {
-            configURL = URL(fileURLWithPath: configPath)
-        } else {
-            configURL = Configuration.discover(in: projectRoot)
-            if let url = configURL {
-                StrictSwiftLogger.info("Using configuration from \(url.path)")
-            }
-        }
-        let baselineURL = baseline.map { URL(fileURLWithPath: $0) }
-
-        // Apply any config file overrides and include baseline
-        let finalConfiguration = try Configuration.load(
-            from: configURL,
-            profile: profileEnum,
-            overrideProfile: profile != nil
-        )
-
-        // Load baseline from CLI flag if provided, otherwise use baseline from config file
-        var baselineConfig: BaselineConfiguration?
-        if let baselineURL = baselineURL,
-           FileManager.default.fileExists(atPath: baselineURL.path) {
-            // CLI flag overrides config file baseline
-            baselineConfig = try BaselineConfiguration.load(from: baselineURL)
-        } else if finalConfiguration.baseline != nil {
-            // Use baseline from config file if no CLI flag provided
-            baselineConfig = finalConfiguration.baseline
-        }
-
-        // Parse semantic mode from CLI
-        let cliSemanticMode: SemanticMode?
-        if let semantic {
-            guard let parsed = SemanticMode(rawValue: semantic.lowercased()) else {
-                throw ValidationError("Unknown semantic mode '\(semantic)'. Expected off, hybrid, full, or auto.")
-            }
-            cliSemanticMode = parsed
-        } else {
-            cliSemanticMode = nil
-        }
-        
-        let cliRequiredCapabilities = try parseRequiredCapabilities(requireCapabilities)
-        let requiredCapabilities = finalConfiguration.requiredCapabilities.union(cliRequiredCapabilities)
-        let requiredSemanticMode: SemanticMode? = requiredCapabilities.contains(.index)
-            ? .full
-            : (requiredCapabilities.contains(.semantic) ? .hybrid : nil)
-
-        return Configuration(
-            schema: finalConfiguration.schema,
-            profile: finalConfiguration.profile,
-            rules: finalConfiguration.rules,
-            baseline: baselineConfig,
-            include: finalConfiguration.include,
-            exclude: finalConfiguration.exclude,
-            maxJobs: finalConfiguration.maxJobs,
-            advanced: finalConfiguration.advanced,
-            useEnhancedRules: finalConfiguration.useEnhancedRules,
-            semanticMode: cliSemanticMode ?? requiredSemanticMode ?? finalConfiguration.semanticMode,
-            semanticStrict: semanticStrict || requiredSemanticMode != nil ? true : finalConfiguration.semanticStrict,
-            perRuleSemanticModes: finalConfiguration.perRuleSemanticModes,
-            perRuleSemanticStrict: finalConfiguration.perRuleSemanticStrict,
-            requiredCapabilities: requiredCapabilities,
-            compilerEvidence: compilerEvidence ?? finalConfiguration.compilerEvidence,
-            projectEvidence: projectEvidence ?? finalConfiguration.projectEvidence,
-            recomposition: finalConfiguration.recomposition
-        ).withAnalysisScope(
-            scopeOptions.scope,
-            testPolicy: scopeOptions.testPolicy
+        try CLIAnalysisConfigurationResolver.resolve(
+            projectRoot: projectRoot,
+            explicitConfigPath: config,
+            profileName: profile,
+            fallbackProfile: .standard,
+            overrides: CLIAnalysisRuntimeOverrides(
+                baselinePath: baseline,
+                semanticMode: semantic,
+                semanticStrict: semanticStrict,
+                requiredCapabilities: requireCapabilities,
+                compilerEvidence: compilerEvidence,
+                projectEvidence: projectEvidence,
+                scopeOptions: scopeOptions
+            )
         )
     }
 
@@ -248,7 +184,7 @@ struct CheckCommand: AsyncParsableCommand {
         )
         if clearCache {
             try await cache.clear()
-            print("🗑️  Cache cleared")
+            emitOperationalText("🗑️  Cache cleared\n")
         }
         return cache
     }
@@ -438,22 +374,36 @@ struct CheckCommand: AsyncParsableCommand {
     }
 
     private func printOptionalStatistics(_ analysis: CommandAnalysisResult) {
-        if !noCache && cacheStats && format.lowercased() != "agent" {
-            print("\n📊 Cache Statistics:")
-            print("   Cache hit rate: \(String(format: "%.1f", analysis.cacheHitRate * 100))%")
-            print("   Cached files: \(analysis.cachedFileCount)")
-            print("   Analyzed files: \(analysis.analyzedFileCount)")
+        if !noCache && cacheStats {
+            emitOperationalText(
+                """
+
+                📊 Cache Statistics:
+                   Cache hit rate: \(String(format: "%.1f", analysis.cacheHitRate * 100))%
+                   Cached files: \(analysis.cachedFileCount)
+                   Analyzed files: \(analysis.analyzedFileCount)
+
+                """
+            )
         }
-        if learning && format.lowercased() != "agent" {
-            print("\n📚 Learning Statistics:")
+        if learning {
+            var lines = ["", "📚 Learning Statistics:"]
             if analysis.suppressedCount > 0 {
-                print("   Suppressed based on feedback: \(analysis.suppressedCount)")
+                lines.append("   Suppressed based on feedback: \(analysis.suppressedCount)")
             }
             if let stats = analysis.learningStats {
-                print("   Rules with feedback: \(stats.rulesWithFeedback)")
-                print("   Overall accuracy: \(String(format: "%.1f%%", stats.overallAccuracy * 100))")
+                lines.append("   Rules with feedback: \(stats.rulesWithFeedback)")
+                lines.append("   Overall accuracy: \(String(format: "%.1f%%", stats.overallAccuracy * 100))")
             }
+            emitOperationalText(lines.joined(separator: "\n") + "\n")
         }
+    }
+
+    private func emitOperationalText(_ text: String) {
+        let destination = format.lowercased() == "human"
+            ? FileHandle.standardOutput
+            : FileHandle.standardError
+        destination.write(Data(text.utf8))
     }
 
     private func enforceExitPolicy(for violations: [Violation]) throws {
@@ -532,19 +482,6 @@ struct CheckCommand: AsyncParsableCommand {
         }
     }
 
-    private func parseRequiredCapabilities(_ value: String?) throws -> Set<AnalysisCapability> {
-        guard let value, !value.isEmpty else { return [] }
-        var result = Set<AnalysisCapability>()
-        for component in value.split(separator: ",") {
-            let name = component.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let capability = AnalysisCapability(rawValue: name) else {
-                throw ValidationError("Unknown capability '\(name)'.")
-            }
-            result.insert(capability)
-        }
-        return result
-    }
-    
     /// Error type for git operations
     enum GitError: Error, CustomStringConvertible {
         case notAGitRepository

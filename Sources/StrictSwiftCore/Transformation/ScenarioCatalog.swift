@@ -219,44 +219,97 @@ public struct EngineeringScenarioCatalog: Sendable {
             throw ScenarioCatalogError.invalidCatalog("proposal references must be unique")
         }
         for descriptor in descriptors {
-            guard Self.isKebabCase(descriptor.id) else {
-                throw ScenarioCatalogError.invalidCatalog("'\(descriptor.id)' must be lowercase kebab-case")
-            }
-            guard Self.isProposalReference(descriptor.proposalReference) else {
-                throw ScenarioCatalogError.invalidCatalog("'\(descriptor.proposalReference)' is not a stable scenario reference")
-            }
-            guard Set(descriptor.variants.map(\.id)).count == descriptor.variants.count,
-                  descriptor.variants.allSatisfy({ Self.isKebabCase($0.id) }) else {
-                throw ScenarioCatalogError.invalidCatalog("variant IDs for '\(descriptor.id)' must be unique kebab-case")
-            }
-            if descriptor.transformationClass == .semanticJudgement,
-               descriptor.allowedAssessments.contains(.automatic) {
-                throw ScenarioCatalogError.invalidCatalog("T3 scenario '\(descriptor.id)' cannot allow automatic assessment")
-            }
-            switch descriptor.kind {
-            case .recipe:
-                guard let recipe = descriptor.recipe, descriptor.proposedRecipe == nil else {
-                    throw ScenarioCatalogError.invalidCatalog("implemented recipe scenario '\(descriptor.id)' requires only recipe")
-                }
-                if let recipeRegistry, recipeRegistry.descriptor(for: recipe) == nil {
-                    throw ScenarioCatalogError.invalidCatalog("recipe '\(recipe)' is not installed")
-                }
-            case .proposedRecipe:
-                guard descriptor.recipe == nil, let proposed = descriptor.proposedRecipe else {
-                    throw ScenarioCatalogError.invalidCatalog("proposed scenario '\(descriptor.id)' requires only proposedRecipe")
-                }
-                if let recipeRegistry, recipeRegistry.descriptor(for: proposed) != nil {
-                    throw ScenarioCatalogError.invalidCatalog("proposed recipe '\(proposed)' is already installed")
-                }
-                guard descriptor.execution == .documentationOnly else {
-                    throw ScenarioCatalogError.invalidCatalog("proposed recipe '\(descriptor.id)' must remain documentation-only")
-                }
-            case .platform:
-                guard descriptor.recipe == nil, descriptor.proposedRecipe == nil,
-                      descriptor.execution == .platform else {
-                    throw ScenarioCatalogError.invalidCatalog("platform scenario '\(descriptor.id)' cannot name a recipe")
-                }
-            }
+            try Self.validateIdentity(of: descriptor)
+            try Self.validateAssessmentPolicy(of: descriptor)
+            try Self.validateBacking(of: descriptor, recipeRegistry: recipeRegistry)
+        }
+    }
+
+    private static func validateIdentity(of descriptor: EngineeringScenarioDescriptor) throws {
+        guard isKebabCase(descriptor.id) else {
+            throw ScenarioCatalogError.invalidCatalog("'\(descriptor.id)' must be lowercase kebab-case")
+        }
+        guard isProposalReference(descriptor.proposalReference) else {
+            throw ScenarioCatalogError.invalidCatalog("'\(descriptor.proposalReference)' is not a stable scenario reference")
+        }
+        guard Set(descriptor.variants.map(\.id)).count == descriptor.variants.count,
+              descriptor.variants.allSatisfy({ isKebabCase($0.id) }) else {
+            throw ScenarioCatalogError.invalidCatalog("variant IDs for '\(descriptor.id)' must be unique kebab-case")
+        }
+    }
+
+    private static func validateAssessmentPolicy(of descriptor: EngineeringScenarioDescriptor) throws {
+        if descriptor.transformationClass == .semanticJudgement,
+           descriptor.allowedAssessments.contains(.automatic) {
+            throw ScenarioCatalogError.invalidCatalog("T3 scenario '\(descriptor.id)' cannot allow automatic assessment")
+        }
+    }
+
+    private static func validateBacking(
+        of descriptor: EngineeringScenarioDescriptor,
+        recipeRegistry: TransformationRegistry?
+    ) throws {
+        switch descriptor.kind {
+        case .recipe:
+            try validateInstalledRecipe(descriptor, recipeRegistry: recipeRegistry)
+        case .proposedRecipe:
+            try validateProposedRecipe(descriptor, recipeRegistry: recipeRegistry)
+        case .platform:
+            try validatePlatform(descriptor)
+        }
+    }
+
+    private static func validateInstalledRecipe(
+        _ descriptor: EngineeringScenarioDescriptor,
+        recipeRegistry: TransformationRegistry?
+    ) throws {
+        guard let recipe = descriptor.recipe, descriptor.proposedRecipe == nil,
+              isVersionedRecipeIdentifier(recipe) else {
+            throw ScenarioCatalogError.invalidCatalog(
+                "installed recipe scenario '\(descriptor.id)' requires only an exact recipe@version"
+            )
+        }
+        guard descriptor.availability != .recipeCandidate,
+              descriptor.execution == .planApply || descriptor.execution == .planOnly else {
+            throw ScenarioCatalogError.invalidCatalog(
+                "installed recipe scenario '\(descriptor.id)' has inconsistent availability or execution"
+            )
+        }
+        if let recipeRegistry, recipeRegistry.descriptor(for: recipe) == nil {
+            throw ScenarioCatalogError.invalidCatalog("recipe '\(recipe)' is not installed")
+        }
+    }
+
+    private static func validateProposedRecipe(
+        _ descriptor: EngineeringScenarioDescriptor,
+        recipeRegistry: TransformationRegistry?
+    ) throws {
+        guard descriptor.recipe == nil, let proposed = descriptor.proposedRecipe,
+              isVersionedRecipeIdentifier(proposed) else {
+            throw ScenarioCatalogError.invalidCatalog(
+                "proposed scenario '\(descriptor.id)' requires only an exact proposedRecipe@version"
+            )
+        }
+        guard descriptor.availability == .recipeCandidate || descriptor.availability == .evidenceMilestone else {
+            throw ScenarioCatalogError.invalidCatalog(
+                "proposed recipe '\(descriptor.id)' cannot be implemented or hardening-required"
+            )
+        }
+        guard descriptor.execution == .documentationOnly else {
+            throw ScenarioCatalogError.invalidCatalog("proposed recipe '\(descriptor.id)' must remain documentation-only")
+        }
+        if let recipeRegistry, recipeRegistry.descriptor(for: proposed) != nil {
+            throw ScenarioCatalogError.invalidCatalog("proposed recipe '\(proposed)' is already installed")
+        }
+    }
+
+    private static func validatePlatform(_ descriptor: EngineeringScenarioDescriptor) throws {
+        guard descriptor.recipe == nil, descriptor.proposedRecipe == nil,
+              descriptor.execution == .platform,
+              descriptor.availability == .implemented || descriptor.availability == .hardeningRequired else {
+            throw ScenarioCatalogError.invalidCatalog(
+                "platform scenario '\(descriptor.id)' requires implemented platform backing without a recipe"
+            )
         }
     }
 
@@ -272,6 +325,16 @@ public struct EngineeringScenarioCatalog: Sendable {
               value.hasPrefix("SA-SCENARIO-"),
               let number = Int(value.suffix(2)) else { return false }
         return (1...99).contains(number)
+    }
+
+    private static func isVersionedRecipeIdentifier(_ value: String) -> Bool {
+        let components = value.split(separator: "@", omittingEmptySubsequences: false)
+        guard components.count == 2,
+              isKebabCase(String(components[0])),
+              let version = Int(components[1]), version > 0 else {
+            return false
+        }
+        return components[1] == Substring(String(version))
     }
 
     public static let builtIn = EngineeringScenarioCatalog(
@@ -635,6 +698,7 @@ private enum BuiltInEngineeringScenarios {
             variants: [
                 variant("already-present", "Treat an existing case as an idempotent no-op", .planStatus, "automatic"),
                 variant("build-consequence", "Prevent publication when an exhaustive switch no longer builds", .proofStatus, "failed"),
+                variant("explicit-block", "Honor an explicit refusal of unproven switch completeness", .planStatus, "blocked"),
                 variant("missing-switch-policy", "Request a decision for unproven switch completeness", .planStatus, "decisions-required"),
                 variant("review-success", "Apply the bounded declaration addition", .proofStatus, "passed"),
             ],
@@ -669,8 +733,10 @@ private enum BuiltInEngineeringScenarios {
             admissionGates: [.strictIntent, .ownership],
             variants: [
                 variant("drift-regeneration", "Regenerate manually drifted managed output", .planStatus, "review"),
+                variant("outside-test-root", "Refuse managed output outside a test source root", .planStatus, "blocked"),
                 variant("overload-collision", "Reject handler-name collisions", .planStatus, "blocked"),
                 variant("supported-protocol", "Generate and consume the actor test double", .proofStatus, "passed"),
+                variant("unowned-output", "Refuse an existing output without exact provenance", .planStatus, "blocked"),
                 variant("unsupported-requirement", "Block unsupported protocol shapes", .planStatus, "blocked"),
             ],
             proves: ["Managed bytes derive deterministically from the admitted protocol surface"],

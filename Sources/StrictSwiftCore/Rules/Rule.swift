@@ -494,6 +494,14 @@ public final class AnalysisContext: @unchecked Sendable {
         }
         return hasSemanticAnalysis
     }
+
+    /// Whether an advisory rule may spend additional SourceKit work refining
+    /// syntax-derived evidence. Automatic selection keeps this optional work
+    /// bounded; an explicit project or per-rule mode opts into the added cost.
+    public func allowsAdvisorySemanticEnrichment(forRule ruleId: String) -> Bool {
+        guard let resolved = semanticModeForRule(ruleId) else { return false }
+        return resolved.hasSemantic && resolved.requestedMode != .auto
+    }
     
     /// The effective semantic mode (global)
     public var effectiveSemanticMode: SemanticMode {

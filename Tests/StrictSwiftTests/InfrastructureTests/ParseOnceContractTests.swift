@@ -13,6 +13,8 @@ final class ParseOnceContractTests: XCTestCase {
             "Cohesion/RecompositionVerification.swift",
             // Transformation verification parses newly rendered candidate output.
             "Transformation/TransformationEngine.swift",
+            // Syntax recipe support validates newly synthesized declarations.
+            "Transformation/Recipes/SyntaxRecipeSupport.swift",
             // Mutation challenge parses newly rendered source in a disposable shadow.
             "Review/TestChallengeEngine.swift",
             "Infrastructure/FixApplier.swift",

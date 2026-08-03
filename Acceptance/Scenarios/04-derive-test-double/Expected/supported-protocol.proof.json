@@ -44,6 +44,10 @@
       "status" : "passed"
     },
     {
+      "name" : "exact-managed-test-double",
+      "status" : "passed"
+    },
+    {
       "name" : "idempotence",
       "status" : "passed"
     },

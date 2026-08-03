@@ -21,6 +21,15 @@ private struct TransformationCampaignProgress {
     var failed: Bool
 }
 
+private struct TransformationPlanEvaluation {
+    let budgets: ArchitectureBudgets
+    let metrics: TransformationMetrics
+    let blockers: [String]
+    let gaps: [TransformationGap]
+    let assessment: TransformationAssessment
+    let shouldOmitOperations: Bool
+}
+
 public struct TransformationEngine: Sendable {
     public static let toolVersion = SwiftAssistVersion.current
     public let registry: TransformationRegistry
@@ -209,7 +218,8 @@ public struct TransformationEngine: Sendable {
         let baseline = try runVerificationCommands(
             phase: "baseline", descriptor: descriptor, policy: preparation.policy,
             workspace: shadow.root, scratch: scratch, store: preparation.store,
-            allowNetwork: allowNetwork, swiftAssistExecutable: executable
+            protectedRoot: preparation.root, allowNetwork: allowNetwork,
+            swiftAssistExecutable: executable
         )
         return TransformationCampaignProgress(
             checks: [bindingCheck(), .init(name: "shadow-workspace", status: .passed, detail: "Created \(shadow.mode.rawValue) shadow of the exact dirty and untracked workspace.")] + baseline.checks,
@@ -335,7 +345,8 @@ public struct TransformationEngine: Sendable {
         let post = try runVerificationCommands(
             phase: "post", descriptor: descriptor, policy: preparation.policy,
             workspace: shadow.root, scratch: scratch, store: preparation.store,
-            allowNetwork: allowNetwork, swiftAssistExecutable: executable
+            protectedRoot: preparation.root, allowNetwork: allowNetwork,
+            swiftAssistExecutable: executable
         )
         result.checks.append(contentsOf: post.checks)
         result.commands.append(contentsOf: post.commands)
@@ -463,6 +474,60 @@ public struct TransformationEngine: Sendable {
     ) throws -> TransformationPlan {
         let recipe = try recipe(for: intent.recipe)
         let descriptor = recipe.descriptor
+        try validatePlanningIntent(intent, descriptor: descriptor)
+        if let blocked = try missingCapabilityPlan(
+            intent: intent, snapshot: snapshot, descriptor: descriptor, policy: policy
+        ) { return blocked }
+        let draft = try recipe.plan(
+            intent: intent,
+            snapshot: snapshot,
+            configuration: configuration,
+            policy: policy
+        )
+        let evaluation = try evaluatePlanDraft(
+            intent: intent,
+            draft: draft,
+            descriptor: descriptor,
+            snapshot: snapshot,
+            configuration: configuration,
+            policy: policy
+        )
+        let operations = try materializeOperations(
+            draft.operations,
+            descriptor: descriptor,
+            contentStore: contentStore,
+            omit: evaluation.shouldOmitOperations
+        )
+        return TransformationPlan(
+            toolVersion: Self.toolVersion,
+            recipe: descriptor.versionedID,
+            recipeRegistrySHA256: registry.fingerprint,
+            intentID: intent.id,
+            intentSHA256: intent.sha256,
+            projectRootSHA256: SHA256Digest.hexDigest(snapshot.projectRoot.path),
+            sourceSnapshotSHA256: snapshot.sourceSnapshotSHA256,
+            topologySHA256: snapshot.topologySHA256,
+            sources: snapshot.sources,
+            assessment: evaluation.assessment,
+            changeContract: descriptor.verificationContract.changeContract,
+            verificationContract: descriptor.verificationContract,
+            ownership: draft.ownership,
+            operations: operations,
+            decisions: draft.decisions,
+            approvals: evaluation.shouldOmitOperations ? [] : draft.approvals,
+            manualExtensionPoints: draft.manualExtensionPoints,
+            warnings: draft.warnings,
+            blockers: evaluation.blockers,
+            gaps: evaluation.gaps,
+            budgets: evaluation.budgets,
+            metrics: evaluation.metrics
+        )
+    }
+
+    private func validatePlanningIntent(
+        _ intent: TransformationIntent,
+        descriptor: TransformationDescriptor
+    ) throws {
         try descriptor.intentSchema.validate(intent)
         if let ownership = intent.ownership,
            !descriptor.supportedOwnershipModes.contains(ownership) {
@@ -470,75 +535,58 @@ public struct TransformationEngine: Sendable {
                 "ownership '\(ownership.rawValue)' is unsupported by \(descriptor.versionedID)"
             )
         }
+    }
+
+    private func missingCapabilityPlan(
+        intent: TransformationIntent,
+        snapshot: WorkspaceSnapshot,
+        descriptor: TransformationDescriptor,
+        policy: TransformationPolicy
+    ) throws -> TransformationPlan? {
         let missing = descriptor.requiredPlanningCapabilities.filter { capability in
             snapshot.capability(capability)?.availability != .available
         }.sorted { $0.rawValue < $1.rawValue }
-        if !missing.isEmpty {
-            let reasons = missing.map { capability in
-                snapshot.capability(capability)?.detail ?? "Capability \(capability.rawValue) is missing."
-            }
-            let gaps = zip(missing, reasons).map { capability, reason in
-                gap(
-                    category: .missingPlanningCapability,
-                    source: .engine,
-                    summary: reason,
-                    potentiallyRecipeAddressable: false,
-                    missingEvidence: [capability.rawValue],
-                    recommendedAction: .updateRepositoryDeclaration
-                )
-            }
-            return emptyBlockedPlan(
-                intent: intent,
-                snapshot: snapshot,
-                descriptor: descriptor,
-                policy: policy,
-                blockers: reasons,
-                gaps: gaps
+        guard !missing.isEmpty else { return nil }
+        let reasons = missing.map { capability in
+            snapshot.capability(capability)?.detail ?? "Capability \(capability.rawValue) is missing."
+        }
+        let gaps = zip(missing, reasons).map { capability, reason in
+            gap(
+                category: .missingPlanningCapability,
+                source: .engine,
+                summary: reason,
+                potentiallyRecipeAddressable: false,
+                missingEvidence: [capability.rawValue],
+                recommendedAction: .updateRepositoryDeclaration
             )
         }
-        let draft = try recipe.plan(
+        return emptyBlockedPlan(
             intent: intent,
             snapshot: snapshot,
-            configuration: configuration,
-            policy: policy
+            descriptor: descriptor,
+            policy: policy,
+            blockers: reasons,
+            gaps: gaps
         )
-        let effectiveBudgets = intersect(descriptor.architectureBudgets, policy.budgets)
+    }
+
+    private func evaluatePlanDraft(
+        intent: TransformationIntent,
+        draft: TransformationDraft,
+        descriptor: TransformationDescriptor,
+        snapshot: WorkspaceSnapshot,
+        configuration: Configuration,
+        policy: TransformationPolicy
+    ) throws -> TransformationPlanEvaluation {
+        let budgets = intersect(descriptor.architectureBudgets, policy.budgets)
         let metrics = metrics(for: draft, intent: intent, snapshot: snapshot)
         var blockers = draft.blockers
-        var gaps = draft.gaps
-        gaps.append(contentsOf: draft.decisions.map { decision in
-            gap(
-                category: .decisionRequired,
-                source: .recipe,
-                summary: decision.prompt,
-                potentiallyRecipeAddressable: false,
-                relatedDecisionIDs: [decision.id],
-                recommendedAction: .provideDecision
-            )
-        })
-        gaps.append(contentsOf: draft.manualExtensionPoints.map { point in
-            gap(
-                category: .manualExtension,
-                source: .recipe,
-                summary: point,
-                potentiallyRecipeAddressable: true,
-                recommendedAction: .recordOpportunity
-            )
-        })
-        if [.migration, .refactor].contains(descriptor.verificationContract.changeContract),
-           !draft.operations.isEmpty,
-           descriptor.verificationContract.recipeVerifier == nil {
-            let summary = "\(descriptor.versionedID) cannot emit \(descriptor.verificationContract.changeContract.rawValue) operations without a bound recipe verifier."
-            blockers.append(summary)
-            gaps.append(gap(
-                category: .verificationUnavailable,
-                source: .verifier,
-                summary: summary,
-                potentiallyRecipeAddressable: true,
-                recommendedAction: .reviewRecipe
-            ))
+        var gaps = recipeGaps(draft)
+        if let verification = missingVerification(descriptor: descriptor, draft: draft) {
+            blockers.append(verification.summary)
+            gaps.append(verification.gap)
         }
-        let budgetFailures = budgetBlockers(metrics: metrics, budgets: effectiveBudgets)
+        let budgetFailures = budgetBlockers(metrics: metrics, budgets: budgets)
         blockers.append(contentsOf: budgetFailures)
         gaps.append(contentsOf: budgetFailures.map { summary in
             gap(
@@ -557,20 +605,41 @@ public struct TransformationEngine: Sendable {
             policy: policy
         )
         blockers.append(contentsOf: authorityFailures)
-        gaps.append(contentsOf: authorityFailures.map { summary in
+        gaps.append(contentsOf: authorityGaps(authorityFailures, operations: draft.operations))
+        let omit = shouldOmitOperations(draft: draft, blockers: blockers)
+        return TransformationPlanEvaluation(
+            budgets: budgets,
+            metrics: metrics,
+            blockers: blockers,
+            gaps: try uniqueGaps(gaps),
+            assessment: planAssessment(draft: draft, blockers: blockers),
+            shouldOmitOperations: omit
+        )
+    }
+
+    private func recipeGaps(_ draft: TransformationDraft) -> [TransformationGap] {
+        var gaps = draft.gaps
+        gaps += draft.decisions.map { decision in
             gap(
-                category: summary.contains("outside admitted roots") || summary.contains("protected by repository") ? .protectedSource : .unsupportedSourceShape,
-                source: .policy,
-                summary: summary,
+                category: .decisionRequired,
+                source: .recipe,
+                summary: decision.prompt,
                 potentiallyRecipeAddressable: false,
-                relatedPaths: draft.operations.filter { summary.contains("'\($0.path)'") }.map(\.path),
-                recommendedAction: .reviewRecipe
+                relatedDecisionIDs: [decision.id],
+                recommendedAction: .provideDecision
             )
-        })
+        }
+        gaps += draft.manualExtensionPoints.map { point in
+            gap(
+                category: .manualExtension,
+                source: .recipe,
+                summary: point,
+                potentiallyRecipeAddressable: true,
+                recommendedAction: .recordOpportunity
+            )
+        }
         let explicitlyTypedBlockers = Set(draft.gaps.map(\.summary))
-        gaps.append(contentsOf: draft.blockers.filter {
-            !explicitlyTypedBlockers.contains($0)
-        }.map { summary in
+        gaps += draft.blockers.filter { !explicitlyTypedBlockers.contains($0) }.map { summary in
             gap(
                 category: draft.assessment == .protected ? .protectedSource : .blockedPlan,
                 source: .recipe,
@@ -578,65 +647,108 @@ public struct TransformationEngine: Sendable {
                 potentiallyRecipeAddressable: draft.assessment != .protected,
                 recommendedAction: draft.assessment == .protected ? .none : .recordOpportunity
             )
-        })
-        gaps = try uniqueGaps(gaps)
-        let shouldOmitOperations = !draft.decisions.isEmpty || !blockers.isEmpty ||
+        }
+        return gaps
+    }
+
+    private func missingVerification(
+        descriptor: TransformationDescriptor,
+        draft: TransformationDraft
+    ) -> (summary: String, gap: TransformationGap)? {
+        guard [.migration, .refactor].contains(descriptor.verificationContract.changeContract),
+              !draft.operations.isEmpty,
+              descriptor.verificationContract.recipeVerifier == nil else { return nil }
+        let summary = "\(descriptor.versionedID) cannot emit \(descriptor.verificationContract.changeContract.rawValue) operations without a bound recipe verifier."
+        return (
+            summary,
+            gap(
+                category: .verificationUnavailable,
+                source: .verifier,
+                summary: summary,
+                potentiallyRecipeAddressable: true,
+                recommendedAction: .reviewRecipe
+            )
+        )
+    }
+
+    private func authorityGaps(
+        _ failures: [String],
+        operations: [TransformationDraftOperation]
+    ) -> [TransformationGap] {
+        failures.map { summary in
+            gap(
+                category: summary.contains("outside admitted roots") ||
+                    summary.contains("protected by repository") ? .protectedSource : .unsupportedSourceShape,
+                source: .policy,
+                summary: summary,
+                potentiallyRecipeAddressable: false,
+                relatedPaths: operations.filter { summary.contains("'\($0.path)'") }.map(\.path),
+                recommendedAction: .reviewRecipe
+            )
+        }
+    }
+
+    private func shouldOmitOperations(
+        draft: TransformationDraft,
+        blockers: [String]
+    ) -> Bool {
+        !draft.decisions.isEmpty || !blockers.isEmpty ||
             draft.assessment == .protected || draft.assessment == .blocked ||
             draft.assessment == .decisionsRequired
-        let operations: [TransformationOperation]
-        if shouldOmitOperations {
-            operations = []
-        } else {
-            operations = try draft.operations.map { operation in
-                try TransformationPathValidator.validate(operation.path)
-                let outputHash: String?
-                if let content = operation.newContent {
-                    outputHash = try contentStore.writeBlob(content)
-                } else {
-                    outputHash = nil
-                }
-                return TransformationOperation(
-                    id: SyntaxRecipeSupport.operationID(
-                        recipe: descriptor.versionedID,
-                        kind: operation.kind,
-                        path: operation.path
-                    ),
-                    kind: operation.kind,
-                    path: operation.path,
-                    expectedSHA256: operation.expectedSHA256,
-                    outputSHA256: outputHash,
-                    blobSHA256: outputHash,
-                    affectedSymbols: operation.affectedSymbols
-                )
-            }
-        }
-        let assessment: TransformationAssessment
-        if !draft.decisions.isEmpty { assessment = .decisionsRequired }
-        else if !blockers.isEmpty { assessment = draft.assessment == .protected ? .protected : .blocked }
-        else { assessment = draft.assessment }
-        return TransformationPlan(
-            toolVersion: Self.toolVersion,
-            recipe: descriptor.versionedID,
-            recipeRegistrySHA256: registry.fingerprint,
-            intentID: intent.id,
-            intentSHA256: intent.sha256,
-            projectRootSHA256: SHA256Digest.hexDigest(snapshot.projectRoot.path),
-            sourceSnapshotSHA256: snapshot.sourceSnapshotSHA256,
-            topologySHA256: snapshot.topologySHA256,
-            sources: snapshot.sources,
-            assessment: assessment,
-            changeContract: descriptor.verificationContract.changeContract,
-            verificationContract: descriptor.verificationContract,
-            ownership: draft.ownership,
-            operations: operations,
-            decisions: draft.decisions,
-            approvals: shouldOmitOperations ? [] : draft.approvals,
-            manualExtensionPoints: draft.manualExtensionPoints,
-            warnings: draft.warnings,
-            blockers: blockers,
-            gaps: gaps,
-            budgets: effectiveBudgets,
-            metrics: metrics
+    }
+
+    private func planAssessment(
+        draft: TransformationDraft,
+        blockers: [String]
+    ) -> TransformationAssessment {
+        if !draft.decisions.isEmpty { return .decisionsRequired }
+        if !blockers.isEmpty { return draft.assessment == .protected ? .protected : .blocked }
+        return draft.assessment
+    }
+
+    private func materializeOperations(
+        _ draftOperations: [TransformationDraftOperation],
+        descriptor: TransformationDescriptor,
+        contentStore: TransformationContentStore,
+        omit: Bool
+    ) throws -> [TransformationOperation] {
+        guard !omit else { return [] }
+        return try draftOperations.map { operation in
+            let outputHash = try operation.newContent.map { try contentStore.writeBlob($0) }
+            return try materializedOperation(operation, descriptor: descriptor, outputHash: outputHash)
+        }.sorted { $0.id < $1.id }
+    }
+
+    private func recreateOperations(
+        _ draftOperations: [TransformationDraftOperation],
+        descriptor: TransformationDescriptor,
+        omit: Bool
+    ) throws -> [TransformationOperation] {
+        guard !omit else { return [] }
+        return try draftOperations.map { operation in
+            let outputHash = operation.newContent.map(SHA256Digest.hexDigest)
+            return try materializedOperation(operation, descriptor: descriptor, outputHash: outputHash)
+        }.sorted { $0.id < $1.id }
+    }
+
+    private func materializedOperation(
+        _ operation: TransformationDraftOperation,
+        descriptor: TransformationDescriptor,
+        outputHash: String?
+    ) throws -> TransformationOperation {
+        try TransformationPathValidator.validate(operation.path)
+        return TransformationOperation(
+            id: SyntaxRecipeSupport.operationID(
+                recipe: descriptor.versionedID,
+                kind: operation.kind,
+                path: operation.path
+            ),
+            kind: operation.kind,
+            path: operation.path,
+            expectedSHA256: operation.expectedSHA256,
+            outputSHA256: outputHash,
+            blobSHA256: outputHash,
+            affectedSymbols: operation.affectedSymbols
         )
     }
 
@@ -874,34 +986,48 @@ public struct TransformationEngine: Sendable {
         configuration: Configuration,
         policy: TransformationPolicy
     ) throws {
-        let draft = try recipe(for: savedPlan.recipe).plan(
+        let recipe = try recipe(for: savedPlan.recipe)
+        let descriptor = recipe.descriptor
+        try validatePlanningIntent(intent, descriptor: descriptor)
+        let draft = try recipe.plan(
             intent: intent,
             snapshot: snapshot,
             configuration: configuration,
             policy: policy
         )
-        let fresh = draft.operations.sorted { $0.path < $1.path }.map { operation in
-            [
-                operation.kind.rawValue,
-                operation.path,
-                operation.expectedSHA256 ?? "",
-                operation.newContent.map(SHA256Digest.hexDigest) ?? "",
-                operation.affectedSymbols.sorted().joined(separator: ",")
-            ].joined(separator: "|")
-        }
-        let saved = savedPlan.operations.sorted { $0.path < $1.path }.map { operation in
-            [
-                operation.kind.rawValue,
-                operation.path,
-                operation.expectedSHA256 ?? "",
-                operation.outputSHA256 ?? "",
-                operation.affectedSymbols.sorted().joined(separator: ",")
-            ].joined(separator: "|")
-        }
-        guard fresh == saved,
-              draft.decisions == savedPlan.decisions,
-              draft.blockers == savedPlan.blockers else {
-            throw TransformationError.invalidPlan("saved operations do not match a fresh deterministic planning pass")
+        let evaluation = try evaluatePlanDraft(
+            intent: intent,
+            draft: draft,
+            descriptor: descriptor,
+            snapshot: snapshot,
+            configuration: configuration,
+            policy: policy
+        )
+        let operations = try recreateOperations(
+            draft.operations,
+            descriptor: descriptor,
+            omit: evaluation.shouldOmitOperations
+        )
+        let approvals = evaluation.shouldOmitOperations ? [] : draft.approvals.sorted { $0.id < $1.id }
+        guard savedPlan.sources == snapshot.sources.sorted(by: { $0.path < $1.path }),
+              savedPlan.assessment == evaluation.assessment,
+              savedPlan.changeContract == descriptor.verificationContract.changeContract,
+              savedPlan.schema < TransformationPlan.currentSchema ||
+                savedPlan.verificationContract == descriptor.verificationContract,
+              savedPlan.ownership == draft.ownership,
+              savedPlan.operations == operations,
+              savedPlan.decisions == draft.decisions.sorted(by: { $0.id < $1.id }),
+              savedPlan.approvals == approvals,
+              savedPlan.manualExtensionPoints == draft.manualExtensionPoints.sorted(),
+              savedPlan.warnings == draft.warnings.sorted(),
+              savedPlan.blockers == evaluation.blockers.sorted(),
+              savedPlan.schema < TransformationPlan.currentSchema ||
+                savedPlan.gapPackets == evaluation.gaps,
+              savedPlan.budgets == evaluation.budgets,
+              savedPlan.metrics == evaluation.metrics else {
+            throw TransformationError.invalidPlan(
+                "saved plan authority does not match a fresh deterministic planning pass"
+            )
         }
     }
 
@@ -950,6 +1076,12 @@ public struct TransformationEngine: Sendable {
         let failed: Bool
     }
 
+    private struct VerificationInvocation {
+        let name: String
+        let executable: String
+        let arguments: [String]
+    }
+
     private func runVerificationCommands(
         phase: String,
         descriptor: TransformationDescriptor,
@@ -957,47 +1089,20 @@ public struct TransformationEngine: Sendable {
         workspace: URL,
         scratch: URL,
         store: TransformationContentStore,
+        protectedRoot: URL,
         allowNetwork: Bool,
         swiftAssistExecutable: URL?
     ) throws -> VerificationRun {
         guard FileManager.default.fileExists(atPath: workspace.appendingPathComponent("Package.swift").path) else {
-            let required = descriptor.verificationContract.requiresBuild ||
-                descriptor.verificationContract.requiresTests
-            return VerificationRun(
-                checks: [TransformationCheck(
-                    name: "\(phase)-build-tests",
-                    status: required ? .failed : .skipped,
-                    detail: required
-                        ? "The recipe requires build or test verification, but no Package.swift exists."
-                        : "No Package.swift exists and the recipe does not require build or test verification."
-                )],
-                commands: [],
-                outputs: [:],
-                failed: required
-            )
+            return missingPackageRun(phase: phase, descriptor: descriptor)
         }
-        var invocations: [(name: String, executable: String, arguments: [String])] = []
-        if descriptor.verificationContract.requiresBuild || policy.verification.build {
-            invocations.append(("build", "swift", ["build", "--disable-sandbox", "--scratch-path", scratch.path]))
-        }
-        if descriptor.verificationContract.requiresTests || policy.verification.test {
-            invocations.append(("test", "swift", ["test", "--disable-sandbox", "--scratch-path", scratch.path]))
-        }
-        if policy.verification.strictSwiftCheck,
-           let swiftAssistExecutable,
-           FileManager.default.isExecutableFile(atPath: swiftAssistExecutable.path) {
-            invocations.append(
-                (
-                    "swiftassist",
-                    swiftAssistExecutable.path,
-                    [
-                        "check", ".", "--format", "json", "--fail-on-error", "true",
-                        "--semantic", "off", "--scope", "all", "--no-cache",
-                        "--no-violation-cache",
-                    ]
-                )
-            )
-        }
+        let invocations = verificationInvocations(
+            descriptor: descriptor,
+            policy: policy,
+            scratch: scratch,
+            swiftAssistExecutable: swiftAssistExecutable
+        )
+        guard !invocations.isEmpty else { return disabledVerificationRun(phase: phase) }
         var checks: [TransformationCheck] = []
         var records: [TransformationCommandRecord] = []
         var outputs: [String: String] = [:]
@@ -1008,6 +1113,7 @@ public struct TransformationEngine: Sendable {
                 arguments: invocation.arguments,
                 workingDirectory: workspace,
                 denyNetwork: !allowNetwork,
+                denyWritesTo: [protectedRoot],
                 timeoutSeconds: policy.verification.commandTimeoutSeconds
             )
             try store.writeLog(name: "\(phase)-\(invocation.name)", content: result.output)
@@ -1027,16 +1133,90 @@ public struct TransformationEngine: Sendable {
                     status: passed ? .passed : .failed,
                     detail: passed
                         ? "Command passed; full output is stored in the plan bundle."
-                        : "Command failed with exit code \(result.exitCode); full output is stored in the plan bundle."
+                        : verificationFailureDetail(result)
                 )
             )
             failed = failed || !passed
             if !passed { break }
         }
-        if invocations.isEmpty {
-            checks.append(TransformationCheck(name: "\(phase)-build-tests", status: .skipped, detail: "Build and test verification are disabled by policy."))
-        }
         return VerificationRun(checks: checks, commands: records, outputs: outputs, failed: failed)
+    }
+
+    private func missingPackageRun(
+        phase: String,
+        descriptor: TransformationDescriptor
+    ) -> VerificationRun {
+        let required = descriptor.verificationContract.requiresBuild ||
+            descriptor.verificationContract.requiresTests
+        return VerificationRun(
+            checks: [TransformationCheck(
+                name: "\(phase)-build-tests",
+                status: required ? .failed : .skipped,
+                detail: required
+                    ? "The recipe requires build or test verification, but no Package.swift exists."
+                    : "No Package.swift exists and the recipe does not require build or test verification."
+            )],
+            commands: [],
+            outputs: [:],
+            failed: required
+        )
+    }
+
+    private func verificationInvocations(
+        descriptor: TransformationDescriptor,
+        policy: TransformationPolicy,
+        scratch: URL,
+        swiftAssistExecutable: URL?
+    ) -> [VerificationInvocation] {
+        var invocations: [VerificationInvocation] = []
+        if descriptor.verificationContract.requiresBuild || policy.verification.build {
+            invocations.append(.init(
+                name: "build",
+                executable: "swift",
+                arguments: ["build", "--disable-sandbox", "--scratch-path", scratch.path]
+            ))
+        }
+        if descriptor.verificationContract.requiresTests || policy.verification.test {
+            invocations.append(.init(
+                name: "test",
+                executable: "swift",
+                arguments: ["test", "--disable-sandbox", "--scratch-path", scratch.path]
+            ))
+        }
+        if policy.verification.strictSwiftCheck,
+           let swiftAssistExecutable,
+           FileManager.default.isExecutableFile(atPath: swiftAssistExecutable.path) {
+            invocations.append(.init(
+                name: "swiftassist",
+                executable: swiftAssistExecutable.path,
+                arguments: [
+                    "check", ".", "--format", "json", "--fail-on-error", "true",
+                    "--semantic", "off", "--scope", "all", "--no-cache",
+                    "--no-violation-cache",
+                ]
+            ))
+        }
+        return invocations
+    }
+
+    private func disabledVerificationRun(phase: String) -> VerificationRun {
+        VerificationRun(
+            checks: [TransformationCheck(
+                name: "\(phase)-build-tests",
+                status: .skipped,
+                detail: "Build and test verification are disabled by policy."
+            )],
+            commands: [],
+            outputs: [:],
+            failed: false
+        )
+    }
+
+    private func verificationFailureDetail(_ result: VerificationProcessResult) -> String {
+        if result.timedOut {
+            return "Command timed out; full output is stored in the plan bundle."
+        }
+        return "Command failed with exit code \(result.exitCode); full output is stored in the plan bundle."
     }
 
     private func normalizedOutputs(_ outputs: [String: String]) -> [String: String] {

@@ -349,12 +349,13 @@ final class ArchitectureAnalysisTests: XCTestCase {
         )
 
         // Measure performance
-        let startTime = Date()
+        let clock = ContinuousClock()
+        let startTime = clock.now
         let violations = await importRule.analyze(sourceFile, in: context)
-        let timeElapsed = Date().timeIntervalSince(startTime)
+        let timeElapsed = startTime.duration(to: clock.now)
 
         // Should complete in reasonable time
-        XCTAssertLessThan(timeElapsed, 1.0, "Architecture analysis should complete quickly")
+        XCTAssertLessThan(timeElapsed, .seconds(1), "Architecture analysis should complete quickly")
         XCTAssertNotNil(violations, "Should complete architecture analysis")
 
         // Should analyze all imports

@@ -71,69 +71,20 @@ struct CICommand: AsyncParsableCommand {
     private func loadConfiguration(
         scopeOptions: ResolvedAnalysisScopeCLIOptions
     ) throws -> Configuration {
-        let profileEnum: Profile
-        if let profile {
-            guard let parsed = Profile(rawValue: profile) else {
-                throw ValidationError("Unknown profile '\(profile)'. Expected a v2 profile.")
-            }
-            profileEnum = parsed
-        } else {
-            profileEnum = .critical
-        }
-        let configURL = config.map { URL(fileURLWithPath: $0) }
-        let baselineURL = baseline.map { URL(fileURLWithPath: $0) }
-
-        let finalConfiguration = try Configuration.load(
-            from: configURL,
-            profile: profileEnum,
-            overrideProfile: profile != nil
-        )
-
-        var baselineConfig: BaselineConfiguration?
-        if let baselineURL = baselineURL,
-           FileManager.default.fileExists(atPath: baselineURL.path) {
-            baselineConfig = try BaselineConfiguration.load(from: baselineURL)
-        } else if finalConfiguration.baseline != nil {
-            baselineConfig = finalConfiguration.baseline
-        }
-
-        let cliSemanticMode: SemanticMode?
-        if let semantic {
-            guard let parsed = SemanticMode(rawValue: semantic.lowercased()) else {
-                throw ValidationError("Unknown semantic mode '\(semantic)'. Expected off, hybrid, full, or auto.")
-            }
-            cliSemanticMode = parsed
-        } else {
-            cliSemanticMode = nil
-        }
-        
-        let cliRequiredCapabilities = try parseRequiredCapabilities(requireCapabilities)
-        let requiredCapabilities = finalConfiguration.requiredCapabilities.union(cliRequiredCapabilities)
-        let requiredSemanticMode: SemanticMode? = requiredCapabilities.contains(.index)
-            ? .full
-            : (requiredCapabilities.contains(.semantic) ? .hybrid : nil)
-
-        return Configuration(
-            schema: finalConfiguration.schema,
-            profile: finalConfiguration.profile,
-            rules: finalConfiguration.rules,
-            baseline: baselineConfig,
-            include: finalConfiguration.include,
-            exclude: finalConfiguration.exclude,
-            maxJobs: finalConfiguration.maxJobs,
-            advanced: finalConfiguration.advanced,
-            useEnhancedRules: finalConfiguration.useEnhancedRules,
-            semanticMode: cliSemanticMode ?? requiredSemanticMode ?? finalConfiguration.semanticMode,
-            semanticStrict: semanticStrict || requiredSemanticMode != nil ? true : finalConfiguration.semanticStrict,
-            perRuleSemanticModes: finalConfiguration.perRuleSemanticModes,
-            perRuleSemanticStrict: finalConfiguration.perRuleSemanticStrict,
-            requiredCapabilities: requiredCapabilities,
-            compilerEvidence: compilerEvidence ?? finalConfiguration.compilerEvidence,
-            projectEvidence: projectEvidence ?? finalConfiguration.projectEvidence,
-            recomposition: finalConfiguration.recomposition
-        ).withAnalysisScope(
-            scopeOptions.scope,
-            testPolicy: scopeOptions.testPolicy
+        try CLIAnalysisConfigurationResolver.resolve(
+            projectRoot: URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
+            explicitConfigPath: config,
+            profileName: profile,
+            fallbackProfile: .critical,
+            overrides: CLIAnalysisRuntimeOverrides(
+                baselinePath: baseline,
+                semanticMode: semantic,
+                semanticStrict: semanticStrict,
+                requiredCapabilities: requireCapabilities,
+                compilerEvidence: compilerEvidence,
+                projectEvidence: projectEvidence,
+                scopeOptions: scopeOptions
+            )
         )
     }
 
@@ -182,16 +133,4 @@ struct CICommand: AsyncParsableCommand {
         }
     }
 
-    private func parseRequiredCapabilities(_ value: String?) throws -> Set<AnalysisCapability> {
-        guard let value, !value.isEmpty else { return [] }
-        var result = Set<AnalysisCapability>()
-        for component in value.split(separator: ",") {
-            let name = component.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let capability = AnalysisCapability(rawValue: name) else {
-                throw ValidationError("Unknown capability '\(name)'.")
-            }
-            result.insert(capability)
-        }
-        return result
-    }
 }

@@ -1,5 +1,5 @@
 {
-  "afterSourceSnapshotSHA256" : "63eeb4ddcfea9bb4de249529cf39f05f1631e84c708b0d1bf3651c311b25e430",
+  "afterSourceSnapshotSHA256" : "611e8fba55297bda97e33c137cb5a09380909a1c532b9c88d002a878e4b3c060",
   "appliedOperations" : [
     "36785f1fb863269a2aac0595"
   ],
@@ -9,7 +9,7 @@
       "provenance" : "scenario-SA-SCENARIO-16"
     }
   ],
-  "beforeSourceSnapshotSHA256" : "7878bc5b4554a0d4d508e4237de8a689f3cc1d712a8ef494bead51d100d4c989",
+  "beforeSourceSnapshotSHA256" : "398a908286f90569500a99d0d063102cbe850a3d2b9848d807db10a2cd9cb8f3",
   "checks" : [
     {
       "name" : "plan-bindings",
@@ -44,7 +44,7 @@
       "status" : "passed"
     },
     {
-      "name" : "codable-historical-fixtures",
+      "name" : "codable-payload-compatibility",
       "status" : "passed"
     },
     {
@@ -90,8 +90,8 @@
     "filesReplaced" : 1,
     "generatedBytes" : 30,
     "generatedLines" : 2,
-    "intentBytes" : 351,
-    "mechanicalExpansionRatio" : 0.08547008547008547,
+    "intentBytes" : 557,
+    "mechanicalExpansionRatio" : 0.05385996409335727,
     "protocolsIntroduced" : 0,
     "typesIntroduced" : 0
   },

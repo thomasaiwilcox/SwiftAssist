@@ -300,3 +300,186 @@ public struct CaptureExtractor {
         return text
     }
 }
+
+// MARK: - Closure Reference Inspection
+
+/// Syntax-only closure queries shared by ownership rules.
+enum ClosureReferenceInspector {
+    /// Returns whether `closure` contains an explicit `self` expression.
+    /// Nested closures are excluded because they own independent captures.
+    static func containsExplicitSelf(in closure: ClosureExprSyntax) -> Bool {
+        let finder = ExplicitSelfFinder(rootClosureID: closure.id)
+        finder.walk(closure)
+        return finder.found
+    }
+
+    private final class ExplicitSelfFinder: SyntaxAnyVisitor {
+        private let rootClosureID: SyntaxIdentifier
+        private(set) var found = false
+
+        init(rootClosureID: SyntaxIdentifier) {
+            self.rootClosureID = rootClosureID
+            super.init(viewMode: .sourceAccurate)
+        }
+
+        override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+            node.id == rootClosureID ? .visitChildren : .skipChildren
+        }
+
+        override func visit(_ node: KeyPathExprSyntax) -> SyntaxVisitorContinueKind {
+            .skipChildren
+        }
+
+        override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+            if node.baseName.text == "self" {
+                found = true
+            }
+            return .skipChildren
+        }
+    }
+}
+
+// MARK: - Closure Storage Inspection
+
+enum ClosureStorageInspector {
+    enum Target: Equatable {
+        case currentInstanceAssignment(property: String)
+        case currentInstanceInitializer(property: String, isLazy: Bool)
+        case externalAssignment(expression: String)
+    }
+
+    static func instanceStoredPropertyNames(in members: MemberBlockItemListSyntax) -> Set<String> {
+        var names: Set<String> = []
+        for member in members {
+            guard let declaration = member.decl.as(VariableDeclSyntax.self),
+                  !declaration.modifiers.contains(where: {
+                      $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class)
+                  }) else {
+                continue
+            }
+            for binding in declaration.bindings where binding.accessorBlock == nil {
+                if let identifier = binding.pattern.as(IdentifierPatternSyntax.self) {
+                    names.insert(identifier.identifier.text)
+                }
+            }
+        }
+        return names
+    }
+
+    static func target(
+        of closure: ClosureExprSyntax,
+        storedProperties: Set<String>
+    ) -> Target? {
+        if let initializer = storedPropertyInitializer(
+            containing: closure,
+            storedProperties: storedProperties
+        ) {
+            return initializer
+        }
+
+        guard let assignmentTarget = directAssignmentTarget(of: closure) else { return nil }
+        if let property = currentInstanceProperty(
+            in: assignmentTarget,
+            storedProperties: storedProperties
+        ) {
+            return .currentInstanceAssignment(property: property)
+        }
+
+        let expression = assignmentTarget.trimmedDescription
+        guard expression.contains(".") else { return nil }
+        return .externalAssignment(expression: expression)
+    }
+
+    private static func storedPropertyInitializer(
+        containing closure: ClosureExprSyntax,
+        storedProperties: Set<String>
+    ) -> Target? {
+        var current: Syntax? = Syntax(closure)
+        while let parent = current?.parent {
+            if let binding = parent.as(PatternBindingSyntax.self),
+               binding.initializer?.value.id == closure.id,
+               let identifier = binding.pattern.as(IdentifierPatternSyntax.self),
+               storedProperties.contains(identifier.identifier.text) {
+                var declarationAncestor = parent.parent
+                while let ancestor = declarationAncestor {
+                    if let declaration = ancestor.as(VariableDeclSyntax.self) {
+                        guard declaration.parent?.is(MemberBlockItemSyntax.self) == true else { return nil }
+                        let isLazy = declaration.modifiers.contains {
+                            $0.name.tokenKind == .keyword(.lazy)
+                        }
+                        return .currentInstanceInitializer(
+                            property: identifier.identifier.text,
+                            isLazy: isLazy
+                        )
+                    }
+                    if ancestor.is(FunctionDeclSyntax.self) || ancestor.is(ClosureExprSyntax.self) {
+                        return nil
+                    }
+                    declarationAncestor = ancestor.parent
+                }
+                return nil
+            }
+            if isDeclarationBoundary(parent) {
+                return nil
+            }
+            current = parent
+        }
+        return nil
+    }
+
+    private static func directAssignmentTarget(of closure: ClosureExprSyntax) -> ExprSyntax? {
+        var current: Syntax? = Syntax(closure)
+        while let parent = current?.parent {
+            if let infix = parent.as(InfixOperatorExprSyntax.self),
+               infix.operator.as(AssignmentExprSyntax.self) != nil,
+               infix.rightOperand.id == closure.id {
+                return infix.leftOperand
+            }
+
+            if let sequence = parent.as(SequenceExprSyntax.self) {
+                let elements = Array(sequence.elements)
+                if elements.last?.id == closure.id,
+                   let assignmentIndex = elements.firstIndex(where: {
+                       $0.as(AssignmentExprSyntax.self) != nil
+                   }),
+                   assignmentIndex > elements.startIndex {
+                    return elements[elements.index(before: assignmentIndex)]
+                }
+            }
+
+            if isDeclarationBoundary(parent) {
+                return nil
+            }
+            current = parent
+        }
+        return nil
+    }
+
+    private static func currentInstanceProperty(
+        in expression: ExprSyntax,
+        storedProperties: Set<String>
+    ) -> String? {
+        if let reference = expression.as(DeclReferenceExprSyntax.self),
+           storedProperties.contains(reference.baseName.text) {
+            return reference.baseName.text
+        }
+
+        let target = expression.trimmedDescription
+        guard target.hasPrefix("self.") else { return nil }
+        let property = target.dropFirst("self.".count).prefix { character in
+            character.isLetter || character.isNumber || character == "_"
+        }
+        let name = String(property)
+        return storedProperties.contains(name) ? name : nil
+    }
+
+    private static func isDeclarationBoundary(_ syntax: Syntax) -> Bool {
+        syntax.is(FunctionDeclSyntax.self) ||
+            syntax.is(InitializerDeclSyntax.self) ||
+            syntax.is(AccessorDeclSyntax.self) ||
+            syntax.is(ClassDeclSyntax.self) ||
+            syntax.is(ActorDeclSyntax.self) ||
+            syntax.is(StructDeclSyntax.self) ||
+            syntax.is(EnumDeclSyntax.self)
+    }
+}

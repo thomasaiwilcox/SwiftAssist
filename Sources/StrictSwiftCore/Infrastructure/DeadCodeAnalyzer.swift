@@ -289,8 +289,79 @@ public struct DeadCodeResult: Sendable {
 
 // MARK: - Analyzer
 
+private struct DeadCodeSymbolClassification {
+    var entryPoints: [Symbol] = []
+    var ignored: [Symbol] = []
+    var reachabilityRoots: [SymbolID] = []
+}
+
+private struct SynthesizedMemberPolicy: Sendable {
+    let namesByKind: [SymbolKind: Set<String>]
+    let allMembersOfKinds: Set<SymbolKind>
+    let includesCodingKeyCases: Bool
+
+    init(
+        namesByKind: [SymbolKind: Set<String>] = [:],
+        allMembersOfKinds: Set<SymbolKind> = [],
+        includesCodingKeyCases: Bool = false
+    ) {
+        self.namesByKind = namesByKind
+        self.allMembersOfKinds = allMembersOfKinds
+        self.includesCodingKeyCases = includesCodingKeyCases
+    }
+
+    func includes(_ symbol: Symbol) -> Bool {
+        allMembersOfKinds.contains(symbol.kind) ||
+            namesByKind[symbol.kind]?.contains(symbol.name) == true
+    }
+}
+
 /// Analyzes code reachability to detect dead (unused) code
 public final class DeadCodeAnalyzer: Sendable {
+    private static let synthesizedMemberPolicies: [String: SynthesizedMemberPolicy] = [
+        "Codable": SynthesizedMemberPolicy(
+            namesByKind: [
+                .enum: ["CodingKeys"],
+                .function: ["encode"],
+                .initializer: ["init"]
+            ],
+            allMembersOfKinds: [.variable],
+            includesCodingKeyCases: true
+        ),
+        "Encodable": SynthesizedMemberPolicy(
+            namesByKind: [
+                .enum: ["CodingKeys"],
+                .function: ["encode"]
+            ],
+            allMembersOfKinds: [.variable],
+            includesCodingKeyCases: true
+        ),
+        "Decodable": SynthesizedMemberPolicy(
+            namesByKind: [
+                .enum: ["CodingKeys"],
+                .initializer: ["init"]
+            ],
+            allMembersOfKinds: [.variable],
+            includesCodingKeyCases: true
+        ),
+        "Hashable": SynthesizedMemberPolicy(
+            namesByKind: [.function: ["==", "hash"]]
+        ),
+        "Equatable": SynthesizedMemberPolicy(
+            namesByKind: [.function: ["=="]]
+        ),
+        "CaseIterable": SynthesizedMemberPolicy(
+            namesByKind: [.variable: ["allCases"]],
+            allMembersOfKinds: [.case]
+        ),
+        "RawRepresentable": SynthesizedMemberPolicy(
+            namesByKind: [
+                .variable: ["rawValue"],
+                .initializer: ["init"]
+            ]
+        )
+    ]
+
     private let graph: GlobalReferenceGraph
     private let configuration: DeadCodeConfiguration
     private let testSourcePaths: Set<String>
@@ -309,68 +380,68 @@ public final class DeadCodeAnalyzer: Sendable {
     /// Perform dead code analysis
     public func analyze() -> DeadCodeResult {
         let startTime = Date()
-        
         let allSymbols = graph.allSymbols()
-        
-        // Step 1: Identify entry points and ignored symbols
-        var entryPoints: [Symbol] = []
-        var ignored: [Symbol] = []
-        var ignoredButLive: [Symbol] = []  // Framework callbacks that should be treated as live
-        
+        let classification = classify(allSymbols)
+        let liveSymbols = traceReachability(
+            from: classification.reachabilityRoots,
+            reservingCapacity: allSymbols.count
+        )
+        return makeResult(
+            allSymbols: allSymbols,
+            classification: classification,
+            liveSymbols: liveSymbols,
+            elapsedMilliseconds: Date().timeIntervalSince(startTime) * 1000
+        )
+    }
+
+    private func classify(_ allSymbols: [Symbol]) -> DeadCodeSymbolClassification {
+        var classification = DeadCodeSymbolClassification()
         for symbol in allSymbols {
             if shouldIgnore(symbol) {
-                ignored.append(symbol)
-                // If ignored due to being a framework callback method (ignoredMethodNames),
-                // treat it as live so internal references get followed
+                classification.ignored.append(symbol)
                 if symbol.kind == .function && configuration.ignoredMethodNames.contains(symbol.name) {
-                    ignoredButLive.append(symbol)
+                    classification.reachabilityRoots.append(symbol.id)
                 }
             } else if isEntryPoint(symbol) {
-                entryPoints.append(symbol)
+                classification.entryPoints.append(symbol)
+                classification.reachabilityRoots.append(symbol.id)
             }
         }
-        
-        // Step 2: BFS from entry points AND ignored-but-live symbols to find all reachable symbols
+        return classification
+    }
+
+    private func traceReachability(
+        from roots: [SymbolID],
+        reservingCapacity capacity: Int
+    ) -> Set<SymbolID> {
         var visited = Set<SymbolID>()
         var scheduled = Set<SymbolID>()
         var queue: [SymbolID] = []
-        queue.reserveCapacity(allSymbols.count)
-        for symbolID in entryPoints.map({ $0.id }) + ignoredButLive.map({ $0.id }) {
+        queue.reserveCapacity(capacity)
+        for symbolID in roots {
             enqueue(symbolID, visited: visited, scheduled: &scheduled, queue: &queue)
         }
         var queueIndex = 0
-        
         while queueIndex < queue.count {
             let current = queue[queueIndex]
             queueIndex += 1
-            
-            if visited.contains(current) {
-                continue
-            }
-            visited.insert(current)
-            
-            // Follow outgoing reference edges
+            guard visited.insert(current).inserted else { continue }
+
             for referenced in graph.getReferences(current) {
                 enqueue(referenced, visited: visited, scheduled: &scheduled, queue: &queue)
             }
-            
-            // Mark children as live if parent is live
             markChildrenLive(
                 of: current,
                 visited: visited,
                 scheduled: &scheduled,
                 queue: &queue
             )
-            
-            // Mark protocol implementations as live
             markProtocolImplementationsLive(
                 for: current,
                 visited: visited,
                 scheduled: &scheduled,
                 queue: &queue
             )
-            
-            // Mark synthesized members as live for special protocols
             markSynthesizedMembersLive(
                 for: current,
                 visited: visited,
@@ -378,49 +449,52 @@ public final class DeadCodeAnalyzer: Sendable {
                 queue: &queue
             )
         }
-        
-        // Step 3: Identify dead symbols (not visited and not ignored)
-        let ignoredIDs = Set(ignored.map { $0.id })
-        let deadSymbols = allSymbols.filter { symbol in
-            !visited.contains(symbol.id) && !ignoredIDs.contains(symbol.id)
-        }
-        
-        // Step 4: Calculate confidence levels for dead symbols
-        let deadSymbolsWithConfidence = deadSymbols.map { symbol in
-            DeadSymbolInfo(symbol: symbol, confidence: calculateConfidence(for: symbol))
-        }
-        
-        let elapsed = Date().timeIntervalSince(startTime) * 1000
-        
-        // Calculate statistics with confidence breakdown
-        let confidenceBreakdown = DeadCodeResult.AnalysisStatistics.ConfidenceBreakdown(
-            high: deadSymbolsWithConfidence.filter { $0.confidence == .high }.count,
-            medium: deadSymbolsWithConfidence.filter { $0.confidence == .medium }.count,
-            low: deadSymbolsWithConfidence.filter { $0.confidence == .low }.count
-        )
-        
-        // Calculate kind breakdown
+        return visited
+    }
+
+    private func makeResult(
+        allSymbols: [Symbol],
+        classification: DeadCodeSymbolClassification,
+        liveSymbols: Set<SymbolID>,
+        elapsedMilliseconds: Double
+    ) -> DeadCodeResult {
+        let ignoredIDs = Set(classification.ignored.map(\.id))
+        var deadSymbols: [DeadSymbolInfo] = []
+        var highConfidenceCount = 0
+        var mediumConfidenceCount = 0
+        var lowConfidenceCount = 0
         var kindCounts: [String: Int] = [:]
-        for symbol in deadSymbols {
+        for symbol in allSymbols where
+            !liveSymbols.contains(symbol.id) && !ignoredIDs.contains(symbol.id) {
+            let confidence = calculateConfidence(for: symbol)
+            deadSymbols.append(DeadSymbolInfo(symbol: symbol, confidence: confidence))
             kindCounts[symbol.kind.rawValue, default: 0] += 1
+            switch confidence {
+            case .high: highConfidenceCount += 1
+            case .medium: mediumConfidenceCount += 1
+            case .low: lowConfidenceCount += 1
+            }
         }
-        
+        let confidenceBreakdown = DeadCodeResult.AnalysisStatistics.ConfidenceBreakdown(
+            high: highConfidenceCount,
+            medium: mediumConfidenceCount,
+            low: lowConfidenceCount
+        )
         let statistics = DeadCodeResult.AnalysisStatistics(
             totalSymbols: allSymbols.count,
-            entryPointCount: entryPoints.count,
-            liveCount: visited.count,
+            entryPointCount: classification.entryPoints.count,
+            liveCount: liveSymbols.count,
             deadCount: deadSymbols.count,
-            ignoredCount: ignored.count,
-            analysisTimeMs: elapsed,
+            ignoredCount: classification.ignored.count,
+            analysisTimeMs: elapsedMilliseconds,
             byConfidence: confidenceBreakdown,
             byKind: kindCounts
         )
-        
         return DeadCodeResult(
-            entryPoints: entryPoints,
-            liveSymbols: visited,
-            deadSymbolsWithConfidence: deadSymbolsWithConfidence,
-            ignoredSymbols: ignored,
+            entryPoints: classification.entryPoints,
+            liveSymbols: liveSymbols,
+            deadSymbolsWithConfidence: deadSymbols,
+            ignoredSymbols: classification.ignored,
             statistics: statistics
         )
     }
@@ -639,91 +713,38 @@ public final class DeadCodeAnalyzer: Sendable {
         scheduled: inout Set<SymbolID>,
         queue: inout [SymbolID]
     ) {
-        guard let symbol = graph.symbol(for: symbolID) else { return }
-        guard isTypeKind(symbol.kind) else { return }
-        
-        // Get conformance from both SymbolID-based and name-based tracking
-        // Name-based is needed for stdlib protocols like CaseIterable
-        let conformedProtocols = graph.getConformedProtocols(symbolID)
-        let conformedProtocolNames = graph.getConformedProtocolNames(symbolID)
-        
-        // Combine: get names from both sources
-        var allProtocolNames = conformedProtocolNames
-        for protocolID in conformedProtocols {
-            if let protocolSymbol = graph.symbol(for: protocolID) {
-                allProtocolNames.insert(protocolSymbol.name)
+        guard let symbol = graph.symbol(for: symbolID), isTypeKind(symbol.kind) else { return }
+        let policies: [SynthesizedMemberPolicy] = synthesizedProtocolNames(for: symbolID).compactMap {
+            protocolName -> SynthesizedMemberPolicy? in
+            guard configuration.synthesizedMemberProtocols.contains(protocolName) else {
+                return nil
             }
+            return Self.synthesizedMemberPolicies[protocolName]
         }
-        
-        // Check each protocol name
-        for protocolName in allProtocolNames {
-            // Check if this is a protocol with synthesized members
-            if configuration.synthesizedMemberProtocols.contains(protocolName) {
-                // Mark synthesized members as live
-                let children = graph.directChildren(of: symbolID)
-                
-                for child in children {
-                    // CodingKeys enum for Codable
-                    if child.name == "CodingKeys" && child.kind == .enum {
-                        if !visited.contains(child.id) {
-                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                        }
-                    }
-                    
-                    // encode(to:) and init(from:) for Codable, plus all stored properties
-                    if protocolName == "Codable" || protocolName == "Encodable" || protocolName == "Decodable" {
-                        // Mark encode/init methods
-                        if child.name == "encode" || child.name == "init" {
-                            if !visited.contains(child.id) {
-                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                            }
-                        }
-                        // Mark stored properties as live (they're encoded/decoded)
-                        if child.kind == .variable {
-                            if !visited.contains(child.id) {
-                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                            }
-                        }
-                    }
-                    
-                    // == operator for Equatable
-                    if child.name == "==" && protocolName == "Equatable" {
-                        if !visited.contains(child.id) {
-                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                        }
-                    }
-                    
-                    // hash(into:) for Hashable
-                    if child.name == "hash" && protocolName == "Hashable" {
-                        if !visited.contains(child.id) {
-                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                        }
-                    }
-                    
-                    // allCases for CaseIterable - also mark all enum cases as live
-                    if protocolName == "CaseIterable" {
-                        if child.name == "allCases" {
-                            if !visited.contains(child.id) {
-                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                            }
-                        }
-                        // Mark all enum cases as live when CaseIterable is conformed
-                        if child.kind == .case {
-                            if !visited.contains(child.id) {
-                                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                            }
-                        }
-                    }
-                    
-                    // rawValue for RawRepresentable
-                    if (child.name == "rawValue" || child.name == "init") && protocolName == "RawRepresentable" {
-                        if !visited.contains(child.id) {
-                            enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
-                        }
-                    }
+        guard !policies.isEmpty else { return }
+
+        for child in graph.directChildren(of: symbolID) {
+            if policies.contains(where: { $0.includes(child) }) {
+                enqueue(child.id, visited: visited, scheduled: &scheduled, queue: &queue)
+            }
+            if child.kind == .enum,
+               child.name == "CodingKeys",
+               policies.contains(where: { $0.includesCodingKeyCases }) {
+                for codingKey in graph.directChildren(of: child.id) where codingKey.kind == .case {
+                    enqueue(codingKey.id, visited: visited, scheduled: &scheduled, queue: &queue)
                 }
             }
         }
+    }
+
+    private func synthesizedProtocolNames(for symbolID: SymbolID) -> Set<String> {
+        var names = graph.getConformedProtocolNames(symbolID)
+        for protocolID in graph.getConformedProtocols(symbolID) {
+            if let protocolSymbol = graph.symbol(for: protocolID) {
+                names.insert(protocolSymbol.name)
+            }
+        }
+        return names
     }
     
     // MARK: - Utility Methods

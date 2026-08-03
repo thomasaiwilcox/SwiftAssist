@@ -60,6 +60,10 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     /// File-based index for incremental updates: file URL → [SymbolID]
     private var symbolsByFile: [URL: Set<SymbolID>] = [:]
 
+    /// Parsed files retained so an incremental declaration change can
+    /// deterministically re-resolve references contributed by unchanged files.
+    private var sourceFilesByURL: [URL: SourceFile] = [:]
+
     /// Direct containment index: parent symbol → child symbols.
     ///
     /// Whole-project rules frequently need a type's direct members. Keeping
@@ -73,6 +77,28 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     /// Outgoing edges: source symbol → set of symbols it references
     private var references: [SymbolID: Set<SymbolID>] = [:]
+
+    /// Incoming edges for references with one lexical source and one resolved target.
+    ///
+    /// The primary edge indexes deliberately retain every plausible candidate for
+    /// conservative reachability analysis. Metrics must not interpret that fanout
+    /// as exact coupling evidence, so they consume this narrower view instead.
+    private var uniquelyResolvedReferencedBy: [SymbolID: Set<SymbolID>] = [:]
+
+    /// Outgoing edges for references with one lexical source and one resolved target.
+    private var uniquelyResolvedReferences: [SymbolID: Set<SymbolID>] = [:]
+
+    /// Incoming edges whose syntax shape is stable enough to support coupling metrics.
+    ///
+    /// A uniquely named bare identifier is not sufficient evidence: adding an
+    /// unrelated declaration with the same member name would otherwise change
+    /// the reported architecture. This index retains only explicit edges, type
+    /// relationships, semantically resolved references, and member references
+    /// whose base matches the target's owning type.
+    private var couplingReferencedBy: [SymbolID: Set<SymbolID>] = [:]
+
+    /// Outgoing counterpart to `couplingReferencedBy`.
+    private var couplingReferences: [SymbolID: Set<SymbolID>] = [:]
     
     /// File-based reference tracking for incremental updates
     private var referencesByFile: [URL: [SymbolReference]] = [:]
@@ -235,13 +261,41 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     // MARK: - Edge Management
     
-    /// Add a reference edge from source to target
+    /// Add an explicit reference edge from source to target.
+    ///
+    /// Callers supplying concrete symbol IDs have already resolved both endpoints,
+    /// so an explicit edge is also available to precision-sensitive graph clients.
     public func addEdge(from source: SymbolID, to target: SymbolID) {
         lock.lock()
         defer { lock.unlock() }
-        
+
+        recordEdgeLocked(
+            from: source,
+            to: target,
+            isUniquelyResolved: true,
+            isCouplingEvidence: true
+        )
+    }
+
+    /// Record an edge while the graph lock is held.
+    private func recordEdgeLocked(
+        from source: SymbolID,
+        to target: SymbolID,
+        isUniquelyResolved: Bool,
+        isCouplingEvidence: Bool
+    ) {
         references[source, default: []].insert(target)
         referencedBy[target, default: []].insert(source)
+
+        if isUniquelyResolved {
+            uniquelyResolvedReferences[source, default: []].insert(target)
+            uniquelyResolvedReferencedBy[target, default: []].insert(source)
+        }
+
+        if isUniquelyResolved && isCouplingEvidence {
+            couplingReferences[source, default: []].insert(target)
+            couplingReferencedBy[target, default: []].insert(source)
+        }
     }
     
     /// Get all symbols that reference the given symbol
@@ -257,6 +311,35 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         defer { lock.unlock() }
         return references[symbolID] ?? []
     }
+
+    /// Get incoming edges whose syntax resolution had one source and one target.
+    ///
+    /// This is stronger than the conservative graph but remains syntax-derived
+    /// evidence rather than a claim of compiler-proven completeness.
+    public func getUniquelyResolvedReferencedBy(_ symbolID: SymbolID) -> Set<SymbolID> {
+        lock.lock()
+        defer { lock.unlock() }
+        return uniquelyResolvedReferencedBy[symbolID] ?? []
+    }
+
+    /// Get outgoing edges whose syntax resolution had one source and one target.
+    public func getUniquelyResolvedReferences(_ symbolID: SymbolID) -> Set<SymbolID> {
+        lock.lock()
+        defer { lock.unlock() }
+        return uniquelyResolvedReferences[symbolID] ?? []
+    }
+
+    /// Get both directions of the edges supported by stable coupling evidence.
+    public func getCouplingEdges(
+        for symbolID: SymbolID
+    ) -> (referencedBy: Set<SymbolID>, references: Set<SymbolID>) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (
+            referencedBy: couplingReferencedBy[symbolID] ?? [],
+            references: couplingReferences[symbolID] ?? []
+        )
+    }
     
     // MARK: - Protocol Conformance
     
@@ -265,6 +348,7 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         implementsProtocol[typeID, default: []].insert(protocolID)
+        sendableConformanceCache.removeValue(forKey: typeID)
     }
     
     /// Record that a type conforms to a protocol by name (for stdlib/external protocols)
@@ -272,6 +356,7 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         conformsToProtocolName[typeID, default: []].insert(protocolName)
+        sendableConformanceCache.removeValue(forKey: typeID)
     }
     
     /// Record that a method implements a protocol requirement
@@ -549,19 +634,55 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     /// Build the reference graph from a collection of source files
     public func build(from files: [SourceFile]) {
-        // Pass 1: Register all symbols
+        clear()
+
+        lock.lock()
         for file in files {
+            sourceFilesByURL[file.url] = file
+        }
+        let uniqueFiles = sourceFilesByURL.values.sorted { $0.url.path < $1.url.path }
+        lock.unlock()
+
+        // Pass 1: Register all symbols
+        for file in uniqueFiles {
             for symbol in file.symbols {
                 registerSymbol(symbol)
             }
         }
 
+        rebuildDerivedState(from: uniqueFiles)
+    }
+
+    /// Recompute every relationship whose truth can change when declarations
+    /// change, while retaining the symbol indexes and any explicitly registered
+    /// symbols that are not owned by parsed source files.
+    private func rebuildDerivedState(from files: [SourceFile]) {
+        lock.lock()
+        references.removeAll()
+        referencedBy.removeAll()
+        uniquelyResolvedReferences.removeAll()
+        uniquelyResolvedReferencedBy.removeAll()
+        couplingReferences.removeAll()
+        couplingReferencedBy.removeAll()
+        referencesByFile.removeAll()
+        staticallyReferencedSymbols.removeAll()
+        protocolImplementations.removeAll()
+        implementsProtocol.removeAll()
+        conformsToProtocolName.removeAll()
+        associatedTypeBindings.removeAll()
+        conditionalConformances.removeAll()
+        sendableConformanceCache.removeAll()
+        _unresolvedReferences.removeAll()
+        lock.unlock()
+
+        let orderedFiles = files.sorted { $0.url.path < $1.url.path }
+
         // Collect syntax references once. Protocol conformance discovery and
         // edge resolution consume the same data; walking every large syntax
         // tree twice materially slows project-graph advisory rules.
         var collectedReferences: [URL: [SymbolReference]] = [:]
-        collectedReferences.reserveCapacity(files.count)
-        for file in files {
+        collectedReferences.reserveCapacity(orderedFiles.count)
+        for file in orderedFiles {
             let collector = ReferenceCollector(
                 fileURL: file.url,
                 tree: file.tree,
@@ -573,16 +694,16 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         }
 
         // Pass 2: Build protocol conformance mappings
-        buildProtocolConformances(from: files, referencesByFile: collectedReferences)
+        buildProtocolConformances(from: orderedFiles, referencesByFile: collectedReferences)
         
         // Pass 3: Build associated type bindings
-        buildAssociatedTypeBindings(from: files)
+        buildAssociatedTypeBindings(from: orderedFiles)
         
         // Pass 4: Build conditional conformance mappings
-        buildConditionalConformances(from: files)
+        buildConditionalConformances(from: orderedFiles)
         
         // Pass 5: Collect references and resolve edges
-        for file in files {
+        for file in orderedFiles {
             collectAndResolveReferences(
                 from: file,
                 references: collectedReferences[file.url] ?? []
@@ -741,10 +862,21 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
 
                 // Find the source symbol (the one containing this reference)
                 let sourceSymbols = findContainingSymbol(for: ref, in: file)
-                
+
+                let isUniquelyResolved = sourceSymbols.count == 1 && resolved.count == 1
                 for sourceID in sourceSymbols {
                     for targetID in resolved {
-                        addEdge(from: sourceID, to: targetID)
+                        lock.lock()
+                        recordEdgeLocked(
+                            from: sourceID,
+                            to: targetID,
+                            isUniquelyResolved: isUniquelyResolved,
+                            isCouplingEvidence: isCouplingEvidence(
+                                for: ref,
+                                targetID: targetID
+                            )
+                        )
+                        lock.unlock()
                     }
                 }
             }
@@ -753,6 +885,39 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         lock.lock()
         staticallyReferencedSymbols.formUnion(resolvedTargets)
         lock.unlock()
+    }
+
+    /// Whether a syntax-derived edge is stable enough for architecture metrics.
+    /// Called with the graph lock held.
+    private func isCouplingEvidence(
+        for reference: SymbolReference,
+        targetID: SymbolID
+    ) -> Bool {
+        switch reference.kind {
+        case .typeReference, .inheritance, .conformance, .extensionTarget,
+             .initializer, .genericArgument:
+            return true
+        case .identifier:
+            return false
+        case .functionCall, .propertyAccess, .enumCase:
+            guard let target = symbolsByID[targetID] else { return false }
+            guard let parentID = target.parentID else {
+                return reference.kind == .functionCall
+            }
+            guard let baseType = reference.inferredBaseType else { return false }
+
+            var ownerID: SymbolID? = parentID
+            while let candidateID = ownerID,
+                  let candidate = symbolsByID[candidateID] {
+                if candidate.name == baseType
+                    || candidate.qualifiedName == baseType
+                    || candidate.qualifiedName.hasSuffix(".\(baseType)") {
+                    return true
+                }
+                ownerID = candidate.parentID
+            }
+            return false
+        }
     }
     
     /// Find the symbol that contains a reference (based on scope context)
@@ -773,70 +938,43 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
     
     /// Add a file to the graph (incremental update)
     public func addFile(_ file: SourceFile) {
+        // Treat direct additions as upserts. Without this boundary, repeated
+        // watcher events duplicate index entries and retain stale conformance state.
+        removeFileState(file.url)
+
+        lock.lock()
+        sourceFilesByURL[file.url] = file
+        let files = Array(sourceFilesByURL.values)
+        lock.unlock()
+
         // Register symbols
         for symbol in file.symbols {
             registerSymbol(symbol)
         }
-        
-        // Collect and resolve references
-        collectAndResolveReferences(from: file)
+
+        rebuildDerivedState(from: files)
     }
     
     /// Remove a file from the graph (incremental update)
-    public func removeFile(_ url: URL) {
+    private func removeFileState(_ url: URL) {
         lock.lock()
         defer { lock.unlock() }
 
-        // Get symbols in this file
-        guard let symbolIDs = symbolsByFile[url] else { return }
+        // A file can contribute unresolved references even when it declares no
+        // symbols, so cleanup must not return early for an empty symbol index.
+        let symbolIDs = symbolsByFile[url] ?? []
         
         // Remove symbols from all indexes
         for symbolID in symbolIDs {
-            if let symbol = symbolsByID[symbolID] {
-                if let parentID = symbol.parentID {
-                    childrenByParent[parentID]?.remove(symbolID)
-                    if childrenByParent[parentID]?.isEmpty == true {
-                        childrenByParent.removeValue(forKey: parentID)
-                    }
-                }
-
-                // A removed parent cannot retain a stale containment bucket.
-                childrenByParent.removeValue(forKey: symbolID)
-
-                // Remove from name index
-                symbolsByName[symbol.name]?.removeAll { $0 == symbolID }
-                if symbolsByName[symbol.name]?.isEmpty == true {
-                    symbolsByName.removeValue(forKey: symbol.name)
-                }
-                
-                // Remove from qualified name index
-                symbolsByQualifiedName[symbol.qualifiedName]?.removeAll { $0 == symbolID }
-                if symbolsByQualifiedName[symbol.qualifiedName]?.isEmpty == true {
-                    symbolsByQualifiedName.removeValue(forKey: symbol.qualifiedName)
-                }
-                
-                // Remove from primary index
-                symbolsByID.removeValue(forKey: symbolID)
-            }
-            
-            // Remove edges involving this symbol
-            references.removeValue(forKey: symbolID)
-            referencedBy.removeValue(forKey: symbolID)
-            
-            // Remove from other symbols' edge lists
-            for (otherID, _) in references {
-                references[otherID]?.remove(symbolID)
-            }
-            for (otherID, _) in referencedBy {
-                referencedBy[otherID]?.remove(symbolID)
-            }
-            
-            // Remove protocol conformance data
-            implementsProtocol.removeValue(forKey: symbolID)
-            protocolImplementations.removeValue(forKey: symbolID)
-            associatedTypeBindings.removeValue(forKey: symbolID)
-            conditionalConformances.removeValue(forKey: symbolID)
+            removeSymbolFromIndexesLocked(symbolID)
+            removeSymbolFromRelationshipsLocked(symbolID)
         }
+
+        removeSymbolsFromRelationshipValuesLocked(symbolIDs)
+
+        // Conformance results are cheap to recompute and can depend transitively
+        // on any removed protocol, superclass, or updated declaration.
+        sendableConformanceCache.removeAll()
         
         // Remove file tracking
         symbolsByFile.removeValue(forKey: url)
@@ -845,10 +983,84 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         // Remove unresolved references from this file
         _unresolvedReferences.removeAll { $0.location.file == url }
     }
+
+    /// Remove one symbol from declaration indexes while the graph lock is held.
+    private func removeSymbolFromIndexesLocked(_ symbolID: SymbolID) {
+        guard let symbol = symbolsByID.removeValue(forKey: symbolID) else { return }
+
+        if let parentID = symbol.parentID {
+            childrenByParent[parentID]?.remove(symbolID)
+            if childrenByParent[parentID]?.isEmpty == true {
+                childrenByParent.removeValue(forKey: parentID)
+            }
+        }
+        childrenByParent.removeValue(forKey: symbolID)
+
+        symbolsByName[symbol.name]?.removeAll { $0 == symbolID }
+        if symbolsByName[symbol.name]?.isEmpty == true {
+            symbolsByName.removeValue(forKey: symbol.name)
+        }
+
+        symbolsByQualifiedName[symbol.qualifiedName]?.removeAll { $0 == symbolID }
+        if symbolsByQualifiedName[symbol.qualifiedName]?.isEmpty == true {
+            symbolsByQualifiedName.removeValue(forKey: symbol.qualifiedName)
+        }
+    }
+
+    /// Remove one symbol from relationship keys and adjacency values while locked.
+    private func removeSymbolFromRelationshipsLocked(_ symbolID: SymbolID) {
+        Self.remove(symbolID, from: &references)
+        Self.remove(symbolID, from: &referencedBy)
+        Self.remove(symbolID, from: &uniquelyResolvedReferences)
+        Self.remove(symbolID, from: &uniquelyResolvedReferencedBy)
+        Self.remove(symbolID, from: &couplingReferences)
+        Self.remove(symbolID, from: &couplingReferencedBy)
+
+        implementsProtocol.removeValue(forKey: symbolID)
+        conformsToProtocolName.removeValue(forKey: symbolID)
+        protocolImplementations.removeValue(forKey: symbolID)
+        associatedTypeBindings.removeValue(forKey: symbolID)
+        conditionalConformances.removeValue(forKey: symbolID)
+    }
+
+    private static func remove(
+        _ symbolID: SymbolID,
+        from adjacency: inout [SymbolID: Set<SymbolID>]
+    ) {
+        adjacency.removeValue(forKey: symbolID)
+        for ownerID in Array(adjacency.keys) {
+            adjacency[ownerID]?.remove(symbolID)
+        }
+    }
+
+    /// Remove relationship values that point at declarations removed with a file.
+    private func removeSymbolsFromRelationshipValuesLocked(_ symbolIDs: Set<SymbolID>) {
+        for ownerID in Array(implementsProtocol.keys) {
+            implementsProtocol[ownerID]?.subtract(symbolIDs)
+        }
+        for requirementID in Array(protocolImplementations.keys) {
+            protocolImplementations[requirementID]?.subtract(symbolIDs)
+        }
+        for ownerID in Array(associatedTypeBindings.keys) {
+            associatedTypeBindings[ownerID] = associatedTypeBindings[ownerID]?.filter {
+                !symbolIDs.contains($0.value)
+            }
+        }
+    }
+
+    public func removeFile(_ url: URL) {
+        removeFileState(url)
+
+        lock.lock()
+        sourceFilesByURL.removeValue(forKey: url)
+        let files = Array(sourceFilesByURL.values)
+        lock.unlock()
+
+        rebuildDerivedState(from: files)
+    }
     
     /// Update a file in the graph (atomic remove + add)
     public func updateFile(_ file: SourceFile) {
-        removeFile(file.url)
         addFile(file)
     }
     
@@ -861,15 +1073,22 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         symbolsByName.removeAll()
         symbolsByQualifiedName.removeAll()
         symbolsByFile.removeAll()
+        sourceFilesByURL.removeAll()
         childrenByParent.removeAll()
         references.removeAll()
         referencedBy.removeAll()
+        uniquelyResolvedReferences.removeAll()
+        uniquelyResolvedReferencedBy.removeAll()
+        couplingReferences.removeAll()
+        couplingReferencedBy.removeAll()
         referencesByFile.removeAll()
         staticallyReferencedSymbols.removeAll()
         protocolImplementations.removeAll()
         implementsProtocol.removeAll()
+        conformsToProtocolName.removeAll()
         associatedTypeBindings.removeAll()
         conditionalConformances.removeAll()
+        sendableConformanceCache.removeAll()
         _unresolvedReferences.removeAll()
     }
     
@@ -960,7 +1179,7 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let unresolvedRefs = _unresolvedReferences
-        let filesToProcess = files ?? []
+        let filesToProcess = files ?? sourceFilesByURL.values.sorted { $0.url.path < $1.url.path }
         return (unresolvedRefs, filesToProcess)
     }
     
@@ -1019,12 +1238,12 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
         guard !candidates.isEmpty else { return result }
         
         // Find the source symbol (who is referencing)
-        let sourceID: SymbolID?
+        let sourceIDs: [SymbolID]
         if !ref.scopeContext.isEmpty {
             // Find the symbol at this scope
-            sourceID = symbolsByQualifiedName[ref.scopeContext]?.first
+            sourceIDs = symbolsByQualifiedName[ref.scopeContext] ?? []
         } else {
-            sourceID = nil
+            sourceIDs = []
         }
         
         // If we have a single clear match, it's high confidence
@@ -1032,19 +1251,17 @@ public final class GlobalReferenceGraph: @unchecked Sendable {
             let wasUnresolved = _unresolvedReferences.contains(ref)
             
             // Add the edge
-            if let sourceID = sourceID {
-                if references[sourceID] == nil {
-                    references[sourceID] = []
-                }
-                let wasNew = references[sourceID]?.insert(targetID).inserted ?? false
+            if let sourceID = sourceIDs.first {
+                let wasNew = references[sourceID]?.contains(targetID) != true
+                recordEdgeLocked(
+                    from: sourceID,
+                    to: targetID,
+                    isUniquelyResolved: sourceIDs.count == 1,
+                    isCouplingEvidence: sourceIDs.count == 1
+                )
                 if wasNew {
                     result.edgesAdded += 1
                 }
-                
-                if referencedBy[targetID] == nil {
-                    referencedBy[targetID] = []
-                }
-                referencedBy[targetID]?.insert(sourceID)
             }
             
             // Remove from unresolved

@@ -75,7 +75,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-navigation-destination@1",
-  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
   "schema" : 2,
   "sourceSnapshotSHA256" : "7e2afba4cfa767adb96f06df01e14f8345ebae678e0b9c97d25ea08227cbc365",
   "topologySHA256" : "10a9d885e6c1cdc82dfbee26460484f2fb0e3e370825e36e378f65e190f68d2b",

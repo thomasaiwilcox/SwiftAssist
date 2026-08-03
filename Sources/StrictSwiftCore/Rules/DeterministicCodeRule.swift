@@ -94,7 +94,8 @@ private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
         
         // Pattern 2: UUID() initializer
         if calleeName == "UUID" && node.arguments.isEmpty {
-            if let _ = node.calledExpression.as(DeclReferenceExprSyntax.self) {
+            if node.calledExpression.is(DeclReferenceExprSyntax.self),
+               !isUsedOnlyAsPathComponent(node) {
                 return "UUID()"
             }
         }
@@ -115,6 +116,31 @@ private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
         }
         
         return nil
+    }
+
+    /// A UUID used solely as an appended path component gives a test fixture a
+    /// collision-resistant location; it does not influence the behavior under test.
+    /// Filesystem isolation remains the responsibility of `test-isolation`.
+    private func isUsedOnlyAsPathComponent(_ node: FunctionCallExprSyntax) -> Bool {
+        var ancestor = node.parent
+        while let syntax = ancestor {
+            if let call = syntax.as(FunctionCallExprSyntax.self),
+               let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+               member.declName.baseName.text == "appendingPathComponent" {
+                let uuidRange = node.positionAfterSkippingLeadingTrivia..<node.endPositionBeforeTrailingTrivia
+                return call.arguments.contains(where: { argument in
+                    let argumentStart = argument.expression.positionAfterSkippingLeadingTrivia
+                    let argumentEnd = argument.expression.endPositionBeforeTrailingTrivia
+                    return argumentStart <= uuidRange.lowerBound
+                        && uuidRange.upperBound <= argumentEnd
+                })
+            }
+            if syntax.is(CodeBlockItemSyntax.self) || syntax.is(DeclSyntax.self) {
+                return false
+            }
+            ancestor = syntax.parent
+        }
+        return false
     }
     
     /// Extract full expression for better error messages

@@ -1,0 +1,78 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "blocked",
+  "blockers" : [
+    "Output 'Tests/DomainTests/Generated/LoaderDouble.swift' already exists without exact SwiftAssist ownership provenance."
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "managed-generation",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "blocked-plan",
+      "id" : "gap-8acad1da84b3115401a8f0a7",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Output 'Tests/DomainTests/Generated/LoaderDouble.swift' already exists without exact SwiftAssist ownership provenance.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
+  "intentID" : "scenario-04-unowned",
+  "intentSHA256" : "a9365b6dbc910fcce1045ff7fd05e19d7351d54c25d8a4ed684db65127d30f6e",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 283,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "managed",
+  "recipe" : "derive-test-double@1",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "schema" : 2,
+  "sourceSnapshotSHA256" : "c03ea870f8333423aced5584e7582d3b278be014ceb154face26334933e524aa",
+  "topologySHA256" : "a7eac72bd157c9edc10285afead38386c59389cac7070a6038ad82fd68c92e85",
+  "warnings" : [
+
+  ]
+}

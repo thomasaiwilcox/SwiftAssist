@@ -75,7 +75,7 @@
   ],
   "ownership" : "managed",
   "recipe" : "scaffold-swiftui-feature@1",
-  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
   "schema" : 2,
   "sourceSnapshotSHA256" : "aa133bee99194a5c56d784bf09bc44ed6bf5c9495b2ab8824e357525c07f1c09",
   "topologySHA256" : "06c176e70fd0c7abc0cdc2a5c6152c3cbc8c004576a53884552928a993e12e90",

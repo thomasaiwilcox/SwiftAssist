@@ -3,6 +3,63 @@ import XCTest
 
 /// Tests for the SourceKit C API integration
 final class SourceKitDTests: XCTestCase {
+    func testSymbolKindParsesKnownAccessorAndUnknownValues() {
+        let knownKinds: [SourceKitClient.CursorInfo.SymbolKind] = [
+            .class, .struct, .enum, .protocol, .actor, .function, .method,
+            .staticMethod, .classMethod, .property, .staticProperty, .classProperty,
+            .globalVariable, .localVariable, .parameter, .typealias, .associatedType,
+            .genericTypeParam, .extension, .enumCase, .initializer, .deinit, .subscript
+        ]
+
+        for kind in knownKinds {
+            XCTAssertEqual(SourceKitClient.CursorInfo.SymbolKind(rawValue: kind.rawValue), kind)
+        }
+        XCTAssertEqual(
+            SourceKitClient.CursorInfo.SymbolKind(
+                rawValue: "source.lang.swift.decl.function.accessor.setter"
+            ),
+            .accessor
+        )
+        XCTAssertEqual(
+            SourceKitClient.CursorInfo.SymbolKind(rawValue: "source.lang.swift.decl.future"),
+            .unknown
+        )
+    }
+
+    func testCursorInfoResponseParserMapsEverySupportedField() {
+        let response = """
+        {
+          key.name: "value",
+          key.usr: "s:4Test5valueSSvp",
+          key.typename: "Swift.String",
+          key.kind: "source.lang.swift.decl.var.global",
+          key.filepath: "/tmp/App.swift",
+          key.line: 17,
+          key.column: 9,
+          key.modulename: "Test",
+          key.is_system: true,
+          key.annotated_decl: "var value: String",
+          key.fully_annotated_decl: "@_typeEraser var value: Swift.String",
+          key.doc.full_as_xml: "<doc>Value</doc>",
+          key.future: "ignored"
+        }
+        """
+
+        let result = CursorInfoResult.parse(from: response)
+
+        XCTAssertEqual(result.name, "value")
+        XCTAssertEqual(result.usr, "s:4Test5valueSSvp")
+        XCTAssertEqual(result.typeName, "Swift.String")
+        XCTAssertEqual(result.kind, "source.lang.swift.decl.var.global")
+        XCTAssertEqual(result.filePath, "/tmp/App.swift")
+        XCTAssertEqual(result.line, 17)
+        XCTAssertEqual(result.column, 9)
+        XCTAssertEqual(result.moduleName, "Test")
+        XCTAssertTrue(result.isSystem)
+        XCTAssertEqual(result.annotatedDecl, "var value: String")
+        XCTAssertEqual(result.fullyAnnotatedDecl, "@_typeEraser var value: Swift.String")
+        XCTAssertEqual(result.docFullAsXML, "<doc>Value</doc>")
+    }
     
     // MARK: - Loader Tests
     

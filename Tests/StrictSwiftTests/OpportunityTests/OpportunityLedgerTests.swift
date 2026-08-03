@@ -44,6 +44,59 @@ final class OpportunityLedgerTests: XCTestCase {
         }
     }
 
+    func testEventKindsRejectMissingRequiredPayload() throws {
+        let requirements: [(OpportunityEventKind, String)] = [
+            (.observationRecorded, "observation-recorded requires an observation"),
+            (.evidenceAttached, "evidence-attached requires an attachment and grade"),
+            (.candidateProposed, "event requires an assessment binding"),
+            (.opportunitiesMerged, "opportunities-merged requires source and target topics"),
+            (.opportunitySplit, "opportunity-split requires observation assignments"),
+            (.implementationMarkedExemplary, "mark-exemplar requires observations and the exemplary grade"),
+            (.candidateDesignApproved, "event requires an assessment binding"),
+            (.recipeScaffolded, "event requires an assessment binding"),
+            (.recipeImplementationReviewed, "event requires an assessment binding"),
+            (.recipeAdmitted, "recipe lifecycle events require an assessment binding"),
+            (.recipeDeprecated, "recipe lifecycle events require an assessment binding"),
+            (.recipeRevoked, "recipe lifecycle events require an assessment binding"),
+            (.opportunityClassified, "classification event requires a destination"),
+            (.decisionSuperseded, "decision-superseded requires an event hash"),
+        ]
+
+        for (kind, expectedMessage) in requirements {
+            let event = OpportunityLedgerEvent(payload: OpportunityEventPayload(
+                id: "EVENT-\(kind.rawValue)",
+                kind: kind,
+                topic: "validation-boundary",
+                actor: "validator",
+                role: OpportunityEventDocument.requiredRole(for: kind),
+                occurredAt: Date(timeIntervalSince1970: 1_786_000_000),
+                rationale: "Validate the payload requirements for this event kind."
+            ))
+
+            XCTAssertThrowsError(try OpportunityEventDocument.validate(event), kind.rawValue) { error in
+                XCTAssertTrue(
+                    error.localizedDescription.contains(expectedMessage),
+                    "\(kind.rawValue): \(error.localizedDescription)"
+                )
+            }
+        }
+
+        let selfMergingEvent = OpportunityLedgerEvent(payload: OpportunityEventPayload(
+            id: "EVENT-self-merge",
+            kind: .opportunitiesMerged,
+            topic: "shared-topic",
+            actor: "validator",
+            role: .reviewer,
+            occurredAt: Date(timeIntervalSince1970: 1_786_000_000),
+            sourceTopics: ["shared-topic"],
+            targetTopic: "shared-topic",
+            rationale: "A merge target must remain distinct from its source topics."
+        ))
+        XCTAssertThrowsError(try OpportunityEventDocument.validate(selfMergingEvent)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("merge target must differ"))
+        }
+    }
+
     func testExpiredAndSupersededMergeEventsDoNotChangeEffectiveMembership() async throws {
         let fixture = try OpportunityFixture()
         defer { fixture.cleanup() }
@@ -124,6 +177,51 @@ final class OpportunityLedgerTests: XCTestCase {
         )
     }
 
+    func testSplitAssignmentsCreateDiscoverableStateAndRetainAuditEvent() async throws {
+        let fixture = try OpportunityFixture()
+        defer { fixture.cleanup() }
+        let reviewPath = try await fixture.makeReview()
+        let observation = try OpportunityLedger(projectRoot: fixture.candidate).recordObservation(
+            requestURL: fixture.writeObservationRequest(
+                id: "NORTHSTAR-OBS-SPLIT-MEMBERSHIP",
+                review: reviewPath,
+                rationale: "A reviewer may split this exact occurrence into a narrower topic."
+            )
+        )
+        let destinationTopic = "selection-command-title-propagation"
+        let splitDate = Date(timeIntervalSince1970: 1_786_000_040)
+        let split = OpportunityStoredEvent(
+            path: "split.json",
+            sha256: String(repeating: "f", count: 64),
+            value: OpportunityLedgerEvent(payload: OpportunityEventPayload(
+                id: "NORTHSTAR-SPLIT-MEMBERSHIP",
+                kind: .opportunitySplit,
+                topic: observation.value.topic,
+                actor: "reviewer",
+                role: .reviewer,
+                occurredAt: splitDate,
+                validUntil: Date(timeIntervalSince1970: 1_786_000_100),
+                assignments: [OpportunityObservationAssignment(
+                    observationSHA256: observation.sha256,
+                    topic: destinationTopic
+                )],
+                rationale: "Move the exact observation into its narrower reviewed topic."
+            ))
+        )
+        let snapshot = OpportunityLedgerSnapshot(
+            observations: [observation], assessments: [], events: [split], validationFailures: []
+        )
+        let intelligence = OpportunityIntelligence()
+
+        let destination = try XCTUnwrap(intelligence.states(
+            snapshot: snapshot,
+            now: Date(timeIntervalSince1970: 1_786_000_050)
+        ).first { $0.topic == destinationTopic })
+        XCTAssertEqual(destination.observationSHA256, [observation.sha256])
+        XCTAssertEqual(destination.eventSHA256, [split.sha256])
+        XCTAssertEqual(destination.updatedAt, splitDate)
+    }
+
     func testObserverEventsRemainNonAuthoritativeAndIntelligenceReportsVisibleDimensions() async throws {
         let fixture = try OpportunityFixture()
         defer { fixture.cleanup() }
@@ -134,30 +232,7 @@ final class OpportunityLedgerTests: XCTestCase {
             review: reviewPath,
             rationale: "One exact surface remains outside the installed recipe."
         ))
-        _ = try fixture.write(
-            ".swiftassist/opportunity-policy.yml",
-            in: fixture.candidate,
-            contents: """
-            schema: 1
-            format: swiftassist-opportunity-policy
-            roles:
-              observer:
-                identities: [routine-agent]
-                permissions: [record-observation, attach-evidence, suggest-intent, append-comment]
-              reviewer:
-                identities: [reviewer]
-                permissions: [merge-opportunities, split-opportunity, reject-opportunity, classify-opportunity, mark-exemplar, approve-for-design, approve-candidate-design]
-              maintainer:
-                identities: [maintainer]
-                permissions: [scaffold-trusted-recipe, admit-recipe, deprecate-recipe, publish-registry]
-            requirements:
-              approveCandidateDesignReviewerSignatures: 1
-              privilegedDecisionReviewerSignatures: 1
-              privilegedDecisionMaintainerSignatures: 1
-              maximumDecisionLifetimeSeconds: 3600
-            """ + "\n"
-        )
-        let policy = try OpportunityAuthorityPolicy.discover(in: fixture.candidate).0
+        let policy = try fixture.writeOpportunityPolicy()
         let comment = OpportunityLedgerEvent(payload: OpportunityEventPayload(
             id: "NORTHSTAR-EVENT-COMMENT-1",
             kind: .commentAppended,
@@ -197,6 +272,84 @@ final class OpportunityLedgerTests: XCTestCase {
             attemptedEscalation,
             now: Date(timeIntervalSince1970: 1_786_000_001)
         ))
+    }
+
+    func testEvidenceAttachmentRejectsParentSymlinkEscape() async throws {
+        let fixture = try OpportunityFixture()
+        defer { fixture.cleanup() }
+        let reviewPath = try await fixture.makeReview()
+        let ledger = OpportunityLedger(projectRoot: fixture.candidate)
+        let observation = try ledger.recordObservation(requestURL: fixture.writeObservationRequest(
+            id: "NORTHSTAR-OBS-ATTACHMENT-SYMLINK",
+            review: reviewPath,
+            rationale: "Evidence locators must remain confined to the repository."
+        ))
+        let policy = try fixture.writeOpportunityPolicy()
+        let admitted = try fixture.write(
+            "Evidence/admitted.txt",
+            in: .candidate,
+            contents: "repository evidence\n"
+        )
+        let admittedEvent = OpportunityLedgerEvent(payload: OpportunityEventPayload(
+            id: "NORTHSTAR-EVENT-ATTACHMENT-ADMITTED",
+            kind: .evidenceAttached,
+            topic: observation.value.topic,
+            actor: "routine-agent",
+            role: .observer,
+            occurredAt: Date(timeIntervalSince1970: 1_786_000_000),
+            opportunityPolicySHA256: policy.sha256,
+            observationSHA256: [observation.sha256],
+            evidenceGrade: .reviewed,
+            attachment: .init(
+                repositoryRelativePath: "Evidence/admitted.txt",
+                contentSHA256: SHA256Digest.hexDigest(try Data(contentsOf: admitted))
+            ),
+            rationale: "A regular repository-owned evidence file remains admissible."
+        ))
+        let admittedStored = try ledger.recordEvent(
+            admittedEvent,
+            now: Date(timeIntervalSince1970: 1_786_000_000)
+        )
+        XCTAssertEqual(
+            admittedStored.value.payload.attachment?.repositoryRelativePath,
+            "Evidence/admitted.txt"
+        )
+
+        let outside = try fixture.write(
+            "outside-evidence.txt",
+            in: .root,
+            contents: "outside repository evidence\n"
+        )
+        try FileManager.default.createSymbolicLink(
+            at: fixture.candidate.appendingPathComponent("escaped-evidence"),
+            withDestinationURL: fixture.root
+        )
+        let event = OpportunityLedgerEvent(payload: OpportunityEventPayload(
+            id: "NORTHSTAR-EVENT-ATTACHMENT-SYMLINK",
+            kind: .evidenceAttached,
+            topic: observation.value.topic,
+            actor: "routine-agent",
+            role: .observer,
+            occurredAt: Date(timeIntervalSince1970: 1_786_000_000),
+            opportunityPolicySHA256: policy.sha256,
+            observationSHA256: [observation.sha256],
+            evidenceGrade: .reviewed,
+            attachment: .init(
+                repositoryRelativePath: "escaped-evidence/outside-evidence.txt",
+                contentSHA256: SHA256Digest.hexDigest(try Data(contentsOf: outside))
+            ),
+            rationale: "A parent symlink must not make external bytes admissible."
+        ))
+
+        XCTAssertThrowsError(try ledger.recordEvent(
+            event,
+            now: Date(timeIntervalSince1970: 1_786_000_000)
+        )) { error in
+            let escapedPath = fixture.candidate
+                .appendingPathComponent("escaped-evidence/outside-evidence.txt")
+                .standardizedFileURL.path
+            XCTAssertEqual(error as? OpportunityDocumentError, .unsafePath(escapedPath))
+        }
     }
 
     func testRecordBindsExactReviewAndIsIdempotentByHumanIDAndContent() async throws {
@@ -289,7 +442,7 @@ final class OpportunityLedgerTests: XCTestCase {
         defer { fixture.cleanup() }
         let unknown = try fixture.write(
             "Requests/unknown.yml",
-            in: fixture.candidate,
+            in: .candidate,
             contents: fixture.observationRequestSource(
                 id: "OBS-UNKNOWN",
                 review: ".swiftassist/reviews/review.json",
@@ -302,7 +455,7 @@ final class OpportunityLedgerTests: XCTestCase {
 
         let duplicate = try fixture.write(
             "Requests/duplicate.yml",
-            in: fixture.candidate,
+            in: .candidate,
             contents: fixture.observationRequestSource(
                 id: "OBS-DUPLICATE",
                 review: ".swiftassist/reviews/review.json",
@@ -316,7 +469,7 @@ final class OpportunityLedgerTests: XCTestCase {
 
         let secret = try fixture.write(
             "Requests/secret.yml",
-            in: fixture.candidate,
+            in: .candidate,
             contents: fixture.observationRequestSource(
                 id: "OBS-SECRET",
                 review: ".swiftassist/reviews/review.json",
@@ -329,7 +482,7 @@ final class OpportunityLedgerTests: XCTestCase {
 
         let sourceExcerpt = try fixture.write(
             "Requests/source-excerpt.yml",
-            in: fixture.candidate,
+            in: .candidate,
             contents: fixture.observationRequestSource(
                 id: "OBS-SOURCE",
                 review: ".swiftassist/reviews/review.json",
@@ -342,7 +495,7 @@ final class OpportunityLedgerTests: XCTestCase {
 
         let environmentDump = try fixture.write(
             "Requests/environment.yml",
-            in: fixture.candidate,
+            in: .candidate,
             contents: fixture.observationRequestSource(
                 id: "OBS-ENVIRONMENT",
                 review: ".swiftassist/reviews/review.json",
@@ -355,7 +508,7 @@ final class OpportunityLedgerTests: XCTestCase {
 
         let oversized = try fixture.write(
             "Requests/oversized.yml",
-            in: fixture.candidate,
+            in: .candidate,
             contents: fixture.observationRequestSource(
                 id: "OBS-OVERSIZED",
                 review: ".swiftassist/reviews/review.json",
@@ -368,7 +521,7 @@ final class OpportunityLedgerTests: XCTestCase {
 
         let controlCharacter = try fixture.write(
             "Requests/control.json",
-            in: fixture.candidate,
+            in: .candidate,
             contents: """
             {"schema":1,"format":"swiftassist-recipe-opportunity-request","id":"OBS-CONTROL","topic":"selection-command-propagation","review":"review.json","gap":{"category":"unknown","rationale":"bad\\u0001text"}}
             """
@@ -557,7 +710,7 @@ final class OpportunityLedgerTests: XCTestCase {
         ))
         _ = try fixture.write(
             ".swiftassist/opportunities/observations/tampered.json",
-            in: fixture.candidate,
+            in: .candidate,
             contents: "{\"schema\":1,\"format\":\"swiftassist-recipe-opportunity-observation\",\"unknown\":true}"
         )
         let request = try fixture.writeAssessmentRequest(
@@ -628,7 +781,7 @@ final class OpportunityLedgerTests: XCTestCase {
         object["gap"] = gap
         let tampered = try fixture.write(
             "tampered-observation.json",
-            in: fixture.candidate,
+            in: .candidate,
             data: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         )
 
@@ -732,6 +885,20 @@ final class OpportunityLedgerTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("selected exemplars must be supporting"))
         }
 
+        let incompleteRecipe = try fixture.writeAssessmentRequest(
+            id: "NORTHSTAR-ASSESS-INCOMPLETE-RECIPE",
+            version: 1,
+            coverage: [(
+                observation.sha256,
+                "supporting",
+                "The occurrence supports a recipe but its execution contract is incomplete."
+            )],
+            transformationClass: nil
+        )
+        XCTAssertThrowsError(try ledger.recordAssessment(requestURL: incompleteRecipe)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("recipe assessments require class"))
+        }
+
         let invalidClass = try fixture.writeAssessmentRequest(
             id: "NORTHSTAR-ASSESS-INVALID-CLASS",
             version: 1,
@@ -768,6 +935,12 @@ final class OpportunityLedgerTests: XCTestCase {
 }
 
 final class OpportunityFixture {
+    enum Destination {
+        case root
+        case before
+        case candidate
+    }
+
     let root: URL
     let before: URL
     let candidate: URL
@@ -779,10 +952,10 @@ final class OpportunityFixture {
         candidate = root.appendingPathComponent("candidate", isDirectory: true)
         try FileManager.default.createDirectory(at: before, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
-        _ = try write("Sources/App/Value.swift", in: before, contents: "struct Value {}\n")
+        _ = try write("Sources/App/Value.swift", in: .before, contents: "struct Value {}\n")
         _ = try write(
             "Sources/App/Value.swift",
-            in: candidate,
+            in: .candidate,
             contents: "struct Value { let count: Int }\n"
         )
     }
@@ -797,8 +970,35 @@ final class OpportunityFixture {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let path = ".swiftassist/reviews/opportunity/review.json"
-        _ = try write(path, in: candidate, data: encoder.encode(report))
+        _ = try write(path, in: .candidate, data: encoder.encode(report))
         return path
+    }
+
+    func writeOpportunityPolicy() throws -> OpportunityAuthorityPolicy {
+        _ = try write(
+            ".swiftassist/opportunity-policy.yml",
+            in: .candidate,
+            contents: """
+            schema: 1
+            format: swiftassist-opportunity-policy
+            roles:
+              observer:
+                identities: [routine-agent]
+                permissions: [record-observation, attach-evidence, suggest-intent, append-comment]
+              reviewer:
+                identities: [reviewer]
+                permissions: [merge-opportunities, split-opportunity, reject-opportunity, classify-opportunity, mark-exemplar, approve-for-design, approve-candidate-design]
+              maintainer:
+                identities: [maintainer]
+                permissions: [scaffold-trusted-recipe, admit-recipe, deprecate-recipe, publish-registry]
+            requirements:
+              approveCandidateDesignReviewerSignatures: 1
+              privilegedDecisionReviewerSignatures: 1
+              privilegedDecisionMaintainerSignatures: 1
+              maximumDecisionLifetimeSeconds: 3600
+            """ + "\n"
+        )
+        return try OpportunityAuthorityPolicy.discover(in: candidate).0
     }
 
     func writeObservationRequest(
@@ -814,7 +1014,7 @@ final class OpportunityFixture {
     ) throws -> URL {
         try write(
             "Requests/\(filename)",
-            in: candidate,
+            in: .candidate,
             contents: observationRequestSource(
                 id: id,
                 review: review,
@@ -951,17 +1151,17 @@ final class OpportunityFixture {
           - The assessment does not grant transformation authority.
         \(supersessionLine)
         """ + "\n"
-        return try write("Requests/assessment-\(id)-v\(version).yml", in: candidate, contents: source)
+        return try write("Requests/assessment-\(id)-v\(version).yml", in: .candidate, contents: source)
     }
 
     @discardableResult
-    func write(_ path: String, in directory: URL, contents: String) throws -> URL {
-        try write(path, in: directory, data: Data(contents.utf8))
+    func write(_ path: String, in destination: Destination, contents: String) throws -> URL {
+        try write(path, in: destination, data: Data(contents.utf8))
     }
 
     @discardableResult
-    func write(_ path: String, in directory: URL, data: Data) throws -> URL {
-        let url = directory.appendingPathComponent(path)
+    func write(_ path: String, in destination: Destination, data: Data) throws -> URL {
+        let url = directory(for: destination).appendingPathComponent(path)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -970,7 +1170,22 @@ final class OpportunityFixture {
         return url
     }
 
+    func removeRootFile(_ path: String) throws {
+        try FileManager.default.removeItem(at: root.appendingPathComponent(path))
+    }
+
     func cleanup() {
         try? FileManager.default.removeItem(at: root)
+    }
+
+    private func directory(for destination: Destination) -> URL {
+        switch destination {
+        case .root:
+            return root
+        case .before:
+            return before
+        case .candidate:
+            return candidate
+        }
     }
 }

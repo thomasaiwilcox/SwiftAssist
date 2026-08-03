@@ -1,195 +1,130 @@
-import XCTest
 import Foundation
+import XCTest
 @testable import SwiftAssistCore
 
 final class FireAndForgetTaskRuleTests: XCTestCase {
-    
-    /// Test that the rule detects unhandled Task {}
-    func testDetectsUnhandledTask() async throws {
-        let source = """
-        class MyService {
+    func testRegistryDoesNotAdvertiseDiscardingTheHandleAsAFix() throws {
+        let descriptor = try XCTUnwrap(
+            RuleEngine.defaultRegistry.descriptor(for: "fire-and-forget-task")
+        )
+
+        XCTAssertEqual(descriptor.fixPolicy, .none)
+    }
+
+    func testReportsBareTaskWithoutOfferingSemanticNoOpFix() async throws {
+        let findings = try await analyze("""
+        func trigger() {
+            Task {
+                try await performWork()
+            }
+        }
+        """)
+
+        let finding = try XCTUnwrap(findings.first)
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertTrue(finding.message.contains("immediately discarded"))
+        XCTAssertTrue(finding.structuredFixes.isEmpty)
+    }
+
+    func testReportsDetachedAndExplicitlyDiscardedTaskHandles() async throws {
+        let findings = try await analyze("""
+        func trigger() {
+            Task.detached { await refresh() }
+            _ = Task { await refresh() }
+            let _ = Task { await refresh() }
+        }
+        """)
+
+        XCTAssertEqual(findings.count, 3)
+    }
+
+    func testDoesNotReportOwnedTaskHandles() async throws {
+        let findings = try await analyze("""
+        final class Controller {
+            var refreshTask: Task<Void, Never>?
+
             func trigger() {
-                Task {
-                    try await performWork()
-                }
+                let localTask = Task { await refresh() }
+                refreshTask = Task { await refresh() }
+                consume(Task { await refresh() })
+                _ = localTask
             }
-            
-            func performWork() async throws {}
         }
-        """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = FireAndForgetTaskRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertGreaterThan(violations.count, 0, "Should detect unhandled Task")
-        XCTAssertTrue(violations.contains { $0.message.contains("Task") && $0.message.contains("not stored") })
-    }
-    
-    /// Test that the rule skips assigned Tasks
-    func testSkipsAssignedTask() async throws {
-        let source = """
-        class MyService {
-            var task: Task<Void, Never>?
-            
-            func trigger() {
-                task = Task {
-                    try? await performWork()
-                }
-            }
-            
-            func performWork() async throws {}
-        }
-        """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = FireAndForgetTaskRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag assigned Tasks")
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
     }
 
-    func testSkipsAssignedTaskWithLongPropertyName() async throws {
-        let source = """
-        class ExportController {
-            var encryptedExportTask: Task<Void, Never>?
-
-            func start() {
-                encryptedExportTask = Task {
-                    await performWork()
-                }
-            }
-
-            func performWork() async {}
+    func testDoesNotReportAwaitedOrReturnedTaskHandles() async throws {
+        let findings = try await analyze("""
+        func refreshNow() async {
+            await Task { await refresh() }.value
         }
-        """
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        let fileURL = tempDir.appendingPathComponent("Assignment.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
 
-        let sourceFile = try SourceFile(url: fileURL)
-        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: tempDir)
-        let violations = await FireAndForgetTaskRule().analyze(sourceFile, in: context)
-
-        XCTAssertTrue(violations.isEmpty)
-    }
-    
-    /// Test that the rule skips awaited Tasks
-    func testSkipsAwaitedTask() async throws {
-        let source = """
-        class MyService {
-            func trigger() async {
-                await Task {
-                    try? await performWork()
-                }.value
-            }
-            
-            func performWork() async throws {}
+        func makeRefreshTask() -> Task<Void, Never> {
+            return Task { await refresh() }
         }
-        """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = FireAndForgetTaskRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag awaited Tasks")
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
     }
-    
-    /// Test that the rule exempts SwiftUI .task modifier
-    func testExemptsSwiftUITaskModifier() async throws {
-        let source = """
-        import SwiftUI
-        
-        struct MyView: View {
+
+    func testMatchesOnlyStandardTaskConstructors() async throws {
+        let findings = try await analyze("""
+        enum MyTask {
+            static func detached(operation: () -> Void) {}
+        }
+
+        func trigger() {
+            MyTask.detached { refresh() }
+            Task.init { await refresh() }
+        }
+        """)
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertTrue(findings[0].matchedConstruct?.hasPrefix("Task.init") == true)
+    }
+
+    func testRequiresExplicitFireAndForgetReason() async throws {
+        let findings = try await analyze("""
+        func trigger() {
+            // This background task is intentional.
+            Task { await refresh() }
+
+            // fire-and-forget
+            Task { await refresh() }
+
+            // fire-and-forget: best-effort telemetry only
+            Task { await emitTelemetry() }
+        }
+        """)
+
+        XCTAssertEqual(findings.count, 2)
+    }
+
+    func testDoesNotConfuseSwiftUITaskModifierWithTaskCreation() async throws {
+        let findings = try await analyze("""
+        struct ContentView: View {
             var body: some View {
                 Text("Hello")
-                    .task {
-                        await loadData()
-                    }
+                    .task { await refresh() }
             }
-            
-            func loadData() async {}
         }
-        """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = FireAndForgetTaskRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag SwiftUI .task modifier")
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
     }
-    
-    /// Test that justification comments suppress violations
-    func testJustificationCommentSuppressesViolation() async throws {
-        let source = """
-        class MyService {
-            func trigger() {
-                // fire-and-forget: background cleanup
-                Task {
-                    cleanup()
-                }
-            }
-            
-            func cleanup() {}
-        }
-        """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
+
+    private func analyze(_ source: String) async throws -> [Violation] {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let fileURL = directory.appendingPathComponent("Input.swift")
         try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
         let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = FireAndForgetTaskRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertEqual(violations.count, 0, "Should skip Task with justification comment")
+        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: directory)
+        return await FireAndForgetTaskRule().analyze(sourceFile, in: context)
     }
 }

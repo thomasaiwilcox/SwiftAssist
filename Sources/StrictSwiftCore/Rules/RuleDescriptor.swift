@@ -332,10 +332,9 @@ enum RuleCatalog {
     ]
 
     private static let reviewOnlyFixes: Set<String> = [
-        "actor-reentrancy-issue", "combine-retain-cycle", "dead-code", "fire-and-forget-task",
+        "actor-reentrancy-issue", "combine-retain-cycle", "dead-code",
         "force-cast", "force-try", "force-unwrap", "print-in-production", "resource-leak",
-        "string-concatenation-loop", "swallowed-error", "unowned-async", "weak-delegate",
-        "weak-self-capture"
+        "swallowed-error", "unowned-async", "weak-delegate"
     ]
 
     private static let testOnlyRules: Set<String> = [
@@ -359,7 +358,7 @@ enum RuleCatalog {
             "maxModuleDependencies", "maxNestingDepth", "maxProperties", "maxPropertyComplexity",
             "maxComplexityInHotPath", "maxNestingInHotPath", "maxLengthInHotPath",
             "maxRetainsInLoop", "maxStructSize", "maxDepth", "minimumTokens",
-            "minimumStatements", "maxCandidatesPerRegion"
+            "minimumStatements", "maxCandidatesPerRegion", "minimumExceededMetrics"
         ].map { RuleOptionDescriptor(name: $0, type: .integer) }
         let booleans = [
             "allowCapturingSelf", "allowCycles", "allowInternalDependencies", "allowLayerCrossing",
@@ -374,7 +373,7 @@ enum RuleCatalog {
             "enforceStrictLayering", "excludeComments", "excludeEmptyLines", "excludeGenerated",
             "excludeTestFunctions", "flagAsyncInHotPath", "flagHeapAllocations", "halsteadMetricsEnabled",
             "treatOpenAsEntryPoint", "treatPublicAsEntryPoint", "compareAcrossModules",
-            "analyzeTests"
+            "analyzeTests", "requireHotPathAnnotation"
         ].map { RuleOptionDescriptor(name: $0, type: .boolean) }
         let arrays = [
             "allowedCrossLayers", "allowedLayerViolations", "forbiddenImportPatterns", "forbiddenImports",
@@ -413,7 +412,7 @@ enum RuleCatalog {
         ],
         "arc-churn": [
             "checkArrayOperations", "checkClosureCaptures", "checkHigherOrderFunctions", "checkHotPaths",
-            "checkOptionalChaining", "checkPropertyAccess", "maxRetainsInLoop"
+            "checkOptionalChaining", "checkPropertyAccess", "maxRetainsInLoop", "requireHotPathAnnotation"
         ],
         "async-test-timeout": ["maxSleepSeconds", "maxTimeoutSeconds"],
         "coupling-metrics": ["instabilityThreshold", "maxAfferentCoupling", "maxEfferentCoupling"],
@@ -424,7 +423,8 @@ enum RuleCatalog {
         ],
         "circular-dependency": ["sourceModuleMappings"],
         "cyclomatic-complexity": [
-            "checkAccessors", "checkInitializers", "excludeGenerated", "excludeTestFunctions", "maxComplexity"
+            "checkAccessors", "checkInitializers", "excludeGenerated", "excludeTestFunctions",
+            "ignoreSingleSwitchMappings", "maxComplexity"
         ],
         "dead-code": [
             "entryPointAttributes", "entryPointFilePatterns", "ignoredPatterns", "ignoredPrefixes", "minimumConfidence",
@@ -436,7 +436,9 @@ enum RuleCatalog {
         "function-length": [
             "checkAccessors", "checkInitializers", "excludeGenerated", "excludeTestFunctions", "maxFunctionLength"
         ],
-        "god-class": ["maxDependencies", "maxLines", "maxMethods", "maxProperties"],
+        "god-class": [
+            "maxDependencies", "maxLines", "maxMethods", "maxProperties", "minimumExceededMetrics"
+        ],
         "hot-path-validation": [
             "flagAsyncInHotPath", "flagHeapAllocations", "maxComplexityInHotPath",
             "maxLengthInHotPath", "maxNestingInHotPath"
@@ -483,9 +485,10 @@ enum RuleCatalog {
             "checkClosureCaptures": .booleanValue(false),
             "checkHigherOrderFunctions": .booleanValue(false),
             "checkHotPaths": .booleanValue(true),
-            "checkOptionalChaining": .booleanValue(true),
-            "checkPropertyAccess": .booleanValue(true),
-            "maxRetainsInLoop": .integerValue(10)
+            "checkOptionalChaining": .booleanValue(false),
+            "checkPropertyAccess": .booleanValue(false),
+            "maxRetainsInLoop": .integerValue(10),
+            "requireHotPathAnnotation": .booleanValue(true)
         ],
         "async-test-timeout": [
             "maxSleepSeconds": .doubleValue(5),
@@ -512,6 +515,7 @@ enum RuleCatalog {
             "checkInitializers": .booleanValue(true),
             "excludeGenerated": .booleanValue(true),
             "excludeTestFunctions": .booleanValue(true),
+            "ignoreSingleSwitchMappings": .booleanValue(true),
             "maxComplexity": .integerValue(10)
         ],
         "dead-code": ["minimumConfidence": .stringValue("high")],
@@ -540,7 +544,8 @@ enum RuleCatalog {
             "maxDependencies": .integerValue(10),
             "maxLines": .integerValue(200),
             "maxMethods": .integerValue(15),
-            "maxProperties": .integerValue(15)
+            "maxProperties": .integerValue(15),
+            "minimumExceededMetrics": .integerValue(2)
         ],
         "hot-path-validation": [
             "flagAsyncInHotPath": .booleanValue(true),

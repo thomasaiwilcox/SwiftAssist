@@ -1,4 +1,5 @@
 import Foundation
+import Yams
 
 /// The authoritative project surface inspected by an Apple project-evidence
 /// producer. Inputs remain files so StrictSwift can revalidate their bytes.
@@ -603,6 +604,7 @@ public struct ProjectEvidenceStore: Sendable {
     }
 
     private static func validateJSONShape(_ data: Data) throws {
+        try rejectDuplicateJSONKeys(data)
         let raw: Any
         do {
             raw = try JSONSerialization.jsonObject(with: data)
@@ -623,68 +625,87 @@ public struct ProjectEvidenceStore: Sendable {
             allowed: ["schema", "format", "producer", "targets", "coverage", "findings"],
             path: "manifest"
         )
-        if let targets = object["targets"] as? [[String: Any]] {
-            for (index, target) in targets.enumerated() {
-                try rejectUnknownKeys(
-                    target,
-                    allowed: [
-                        "id", "name", "productType", "platform", "configuration",
-                        "extractionComplete", "factsSHA256", "facts", "sources", "inputs",
-                    ],
-                    path: "targets[\(index)]"
-                )
-                if let facts = target["facts"] as? [String: Any] {
-                    try rejectUnknownKeys(
-                        facts,
-                        allowed: [
-                            "buildSettings", "entitlements", "infoPlist", "resources",
-                            "privacyAccessedAPITypes", "iCloudContainers", "appGroups",
-                            "backgroundModes", "persistence",
-                        ],
-                        path: "targets[\(index)].facts"
-                    )
-                }
-                if let sources = target["sources"] as? [[String: Any]] {
-                    for (sourceIndex, source) in sources.enumerated() {
-                        try rejectUnknownKeys(
-                            source,
-                            allowed: ["path", "sha256"],
-                            path: "targets[\(index)].sources[\(sourceIndex)]"
-                        )
-                    }
-                }
-                if let inputs = target["inputs"] as? [[String: Any]] {
-                    for (inputIndex, input) in inputs.enumerated() {
-                        try rejectUnknownKeys(
-                            input,
-                            allowed: ["kind", "path", "sha256"],
-                            path: "targets[\(index)].inputs[\(inputIndex)]"
-                        )
-                    }
-                }
-            }
+        try validateTargetJSONShapes(object["targets"])
+        try rejectUnknownKeys(
+            inObjectArray: object["coverage"],
+            allowed: ["ruleId", "targetIds"],
+            path: "coverage"
+        )
+        try rejectUnknownKeys(
+            inObjectArray: object["findings"],
+            allowed: [
+                "ruleId", "targetId", "factKind", "checkIdentifier",
+                "message", "file", "line", "column", "matchedConstruct",
+                "supportingContext",
+            ],
+            path: "findings"
+        )
+    }
+
+    private static func rejectDuplicateJSONKeys(_ data: Data) throws {
+        guard let source = String(data: data, encoding: .utf8) else {
+            throw ProjectEvidenceError.invalidJSON("manifest is not valid UTF-8")
         }
-        if let coverage = object["coverage"] as? [[String: Any]] {
-            for (index, entry) in coverage.enumerated() {
-                try rejectUnknownKeys(
-                    entry,
-                    allowed: ["ruleId", "targetIds"],
-                    path: "coverage[\(index)]"
-                )
-            }
+        do {
+            // JSONDecoder and JSONSerialization silently choose one duplicate.
+            // Yams rejects duplicate mapping keys recursively before either runs.
+            _ = try Yams.load(yaml: source)
+        } catch {
+            throw ProjectEvidenceError.invalidJSON(error.localizedDescription)
         }
-        if let findings = object["findings"] as? [[String: Any]] {
-            for (index, finding) in findings.enumerated() {
-                try rejectUnknownKeys(
-                    finding,
-                    allowed: [
-                        "ruleId", "targetId", "factKind", "checkIdentifier",
-                        "message", "file", "line", "column", "matchedConstruct",
-                        "supportingContext",
-                    ],
-                    path: "findings[\(index)]"
-                )
-            }
+    }
+
+    private static func validateTargetJSONShapes(_ rawTargets: Any?) throws {
+        guard let targets = rawTargets as? [[String: Any]] else { return }
+        for (index, target) in targets.enumerated() {
+            let path = "targets[\(index)]"
+            try rejectUnknownKeys(
+                target,
+                allowed: [
+                    "id", "name", "productType", "platform", "configuration",
+                    "extractionComplete", "factsSHA256", "facts", "sources", "inputs",
+                ],
+                path: path
+            )
+            try rejectUnknownKeys(
+                inObject: target["facts"],
+                allowed: [
+                    "buildSettings", "entitlements", "infoPlist", "resources",
+                    "privacyAccessedAPITypes", "iCloudContainers", "appGroups",
+                    "backgroundModes", "persistence",
+                ],
+                path: "\(path).facts"
+            )
+            try rejectUnknownKeys(
+                inObjectArray: target["sources"],
+                allowed: ["path", "sha256"],
+                path: "\(path).sources"
+            )
+            try rejectUnknownKeys(
+                inObjectArray: target["inputs"],
+                allowed: ["kind", "path", "sha256"],
+                path: "\(path).inputs"
+            )
+        }
+    }
+
+    private static func rejectUnknownKeys(
+        inObject rawObject: Any?,
+        allowed: Set<String>,
+        path: String
+    ) throws {
+        guard let object = rawObject as? [String: Any] else { return }
+        try rejectUnknownKeys(object, allowed: allowed, path: path)
+    }
+
+    private static func rejectUnknownKeys(
+        inObjectArray rawObjects: Any?,
+        allowed: Set<String>,
+        path: String
+    ) throws {
+        guard let objects = rawObjects as? [[String: Any]] else { return }
+        for (index, object) in objects.enumerated() {
+            try rejectUnknownKeys(object, allowed: allowed, path: "\(path)[\(index)]")
         }
     }
 

@@ -11,23 +11,199 @@ struct SwiftAssistLSP {
     }
 }
 
-// MARK: - LSP Server
+private struct LSPThresholdSettings {
+    var maxFileLines = 200
+    var maxFunctionLines = 50
+    var maxCyclomaticComplexity = 10
+    var analysisScope: AnalysisScope = .production
+    var testPolicy: TestAnalysisPolicy = .relaxed
 
-/// Language Server Protocol implementation for SwiftAssist.
-actor LSPServer {
-    private var transport: JSONRPCTransport
-    private var isRunning = true
-    private var isInitialized = false
-    private var shutdownRequested = false
-    private var isShuttingDown = false
-    
-    // Document management
-    private var openDocuments: [String: OpenDocument] = [:]
-    
-    // Store violations per document for hover lookup
-    private var documentViolations: [String: [Violation]] = [:]
-    
-    // Human-readable rule display names
+    mutating func applyNumbers(from values: [String: JSON]) {
+        if case .number(let value) = values["maxFileLines"] {
+            maxFileLines = Int(value)
+        }
+        if case .number(let value) = values["maxFunctionLines"] {
+            maxFunctionLines = Int(value)
+        }
+        if case .number(let value) = values["maxCyclomaticComplexity"] {
+            maxCyclomaticComplexity = Int(value)
+        }
+    }
+
+    mutating func applyScope(from values: [String: JSON]) {
+        if case .string(let value) = values["analysisScope"],
+           let parsed = AnalysisScope(rawValue: value) {
+            analysisScope = parsed
+        }
+        if case .string(let value) = values["testPolicy"],
+           let parsed = TestAnalysisPolicy(rawValue: value) {
+            testPolicy = parsed
+        }
+    }
+}
+
+private struct LSPConfigurationUpdate {
+    let configuration: Configuration
+    let summary: String
+}
+
+private enum LSPConfigurationParser {
+    static func parse(_ settings: [String: JSON]) -> LSPConfigurationUpdate {
+        let profile = profile(from: settings)
+        let safety = ruleConfiguration(
+            "safety", defaultSeverity: .error, settings: settings
+        )
+        let concurrency = ruleConfiguration(
+            "concurrency", defaultSeverity: .error, settings: settings
+        )
+        let memory = ruleConfiguration(
+            "memory", defaultSeverity: .error, settings: settings
+        )
+        let architecture = ruleConfiguration(
+            "architecture", defaultSeverity: .warning, settings: settings
+        )
+        let complexity = ruleConfiguration(
+            "complexity", defaultSeverity: .warning, settings: settings
+        )
+        let performance = ruleConfiguration(
+            "performance", defaultSeverity: .hint, settings: settings
+        )
+        let excludePaths = stringArray(
+            settings["excludePaths"],
+            default: ["**/.build/**", "**/*.generated.swift"]
+        )
+        let useEnhancedRules = bool(settings["useEnhancedRules"], default: false)
+        let thresholds = thresholdSettings(from: settings)
+        let configuration = Configuration(
+            profile: profile,
+            rules: RulesConfiguration(
+                memory: memory,
+                concurrency: concurrency,
+                architecture: architecture,
+                safety: safety,
+                performance: performance,
+                complexity: complexity,
+                monolith: architecture,
+                dependency: architecture
+            ),
+            include: [],
+            exclude: excludePaths,
+            advanced: advancedConfiguration(from: thresholds),
+            useEnhancedRules: useEnhancedRules
+        )
+        return LSPConfigurationUpdate(
+            configuration: configuration,
+            summary: "profile=\(profile), safety=\(safety.severity), " +
+                "useEnhancedRules=\(useEnhancedRules), " +
+                "maxFileLines=\(thresholds.maxFileLines), " +
+                "maxFunctionLines=\(thresholds.maxFunctionLines), " +
+                "maxCyclomaticComplexity=\(thresholds.maxCyclomaticComplexity)"
+        )
+    }
+
+    private static func profile(from settings: [String: JSON]) -> Profile {
+        guard case .string(let value) = settings["profile"] else {
+            return .critical
+        }
+        switch value {
+        case "standard": return .standard
+        case "apple-app": return .appleApp
+        case "server": return .server
+        case "library": return .library
+        case "critical": return .critical
+        default: return .critical
+        }
+    }
+
+    private static func ruleConfiguration(
+        _ category: String,
+        defaultSeverity: DiagnosticSeverity,
+        settings: [String: JSON]
+    ) -> RuleConfiguration {
+        guard case .object(let rules) = settings["rules"],
+              case .object(let categorySettings) = rules[category] else {
+            return RuleConfiguration(severity: defaultSeverity)
+        }
+        let enabled = bool(categorySettings["enabled"], default: true)
+        let severity: DiagnosticSeverity
+        if case .string(let value) = categorySettings["severity"] {
+            severity = DiagnosticSeverity(rawValue: value) ?? defaultSeverity
+        } else {
+            severity = defaultSeverity
+        }
+        return RuleConfiguration(severity: severity, enabled: enabled)
+    }
+
+    private static func thresholdSettings(
+        from settings: [String: JSON]
+    ) -> LSPThresholdSettings {
+        var result = LSPThresholdSettings()
+        if case .object(let nested) = settings["thresholds"] {
+            result.applyNumbers(from: nested)
+        }
+        result.applyNumbers(from: settings)
+        result.applyScope(from: settings)
+        return result
+    }
+
+    private static func advancedConfiguration(
+        from settings: LSPThresholdSettings
+    ) -> AdvancedConfiguration {
+        AdvancedConfiguration(
+            ruleSettings: [:],
+            conditionalSettings: [],
+            thresholds: ThresholdConfiguration(
+                maxCyclomaticComplexity: settings.maxCyclomaticComplexity,
+                maxMethodLength: settings.maxFunctionLines,
+                maxTypeComplexity: 100,
+                maxNestingDepth: 4,
+                maxParameterCount: 5,
+                maxPropertyCount: 20,
+                maxFileLength: settings.maxFileLines
+            ),
+            performanceSettings: PerformanceConfiguration(),
+            scopeSettings: ScopeConfiguration(
+                scope: settings.analysisScope,
+                testPolicy: settings.testPolicy
+            )
+        )
+    }
+
+    private static func stringArray(_ value: JSON?, default fallback: [String]) -> [String] {
+        guard case .array(let values) = value else {
+            return fallback
+        }
+        return values.compactMap {
+            guard case .string(let string) = $0 else { return nil }
+            return string
+        }
+    }
+
+    private static func bool(_ value: JSON?, default fallback: Bool) -> Bool {
+        guard case .bool(let bool) = value else { return fallback }
+        return bool
+    }
+}
+
+private struct LSPHoverRequest {
+    let uri: String
+    let sourceLine: Int
+
+    init?(_ params: JSON?) {
+        guard case .object(let object) = params,
+              case .object(let textDocument) = object["textDocument"],
+              case .string(let uri) = textDocument["uri"],
+              case .object(let position) = object["position"],
+              case .number(let line) = position["line"],
+              case .number = position["character"] else {
+            return nil
+        }
+        self.uri = uri
+        self.sourceLine = Int(line) + 1
+    }
+}
+
+private enum LSPHoverRenderer {
     private static let ruleDisplayNames: [String: String] = [
         "force-unwrap": "Force Unwrap",
         "force-try": "Force Try",
@@ -52,18 +228,92 @@ actor LSPServer {
         "repeated-allocation": "Repeated Allocation",
         "large-value-type": "Large Value Type",
         "arc-churn": "ARC Churn",
-        "hot-path-validation": "Hot Path Issue"
+        "hot-path-validation": "Hot Path Issue",
     ]
-    
-    // Human-readable category display names
+
     private static let categoryDisplayNames: [String: String] = [
         "safety": "🛡️ Safety",
-        "concurrency": "⚡ Concurrency", 
+        "concurrency": "⚡ Concurrency",
         "architecture": "🏛️ Architecture",
         "memory": "💾 Memory",
         "complexity": "🔀 Complexity",
-        "performance": "🚀 Performance"
+        "performance": "🚀 Performance",
     ]
+
+    static func markdown(for violation: Violation) -> String {
+        let ruleName = ruleDisplayNames[violation.ruleId] ??
+            violation.ruleId.replacingOccurrences(of: "_", with: " ").capitalized
+        let categoryName = categoryDisplayNames[violation.category.rawValue] ??
+            violation.category.rawValue
+        let severity = severityPresentation(for: violation.severity)
+        var markdown = "## \(severity.emoji) \(ruleName)\n\n"
+        markdown += "**Category:** \(categoryName)  •  **Severity:** \(severity.name)\n\n"
+        markdown += "---\n\n\(violation.message)\n\n"
+        appendSuggestedFixes(violation.suggestedFixes, to: &markdown)
+        appendStructuredFixes(violation.structuredFixes, to: &markdown)
+        appendContext(violation.context, to: &markdown)
+        return markdown
+    }
+
+    private static func severityPresentation(
+        for severity: DiagnosticSeverity
+    ) -> (emoji: String, name: String) {
+        switch severity {
+        case .error: return ("🔴", "Error")
+        case .warning: return ("🟡", "Warning")
+        case .hint: return ("💡", "Hint")
+        case .info: return ("ℹ️", "Info")
+        }
+    }
+
+    private static func appendSuggestedFixes(_ fixes: [String], to markdown: inout String) {
+        guard !fixes.isEmpty else { return }
+        markdown += "### Suggested Fixes\n\n"
+        for fix in fixes {
+            markdown += "- \(fix)\n"
+        }
+        markdown += "\n"
+    }
+
+    private static func appendStructuredFixes(
+        _ fixes: [StructuredFix],
+        to markdown: inout String
+    ) {
+        guard !fixes.isEmpty else { return }
+        markdown += "### Review-Required Suggestions\n\n"
+        for fix in fixes {
+            markdown += "- **\(fix.title)**"
+            if let description = fix.description {
+                markdown += ": \(description)"
+            }
+            markdown += "\n"
+        }
+        markdown += "\n_SwiftAssist does not automatically apply these suggestions._\n"
+    }
+
+    private static func appendContext(_ context: [String: String], to markdown: inout String) {
+        guard !context.isEmpty else { return }
+        markdown += "\n### Context\n\n"
+        for (key, value) in context.sorted(by: { $0.key < $1.key }) {
+            markdown += "- **\(key):** \(value)\n"
+        }
+    }
+}
+
+// MARK: - LSP Server
+
+/// Language Server Protocol implementation for SwiftAssist.
+actor LSPServer {
+    private var transport: JSONRPCTransport
+    private var isRunning = true
+    private var isInitialized = false
+    private var isShuttingDown = false
+
+    // Document management
+    private var openDocuments: [String: OpenDocument] = [:]
+
+    // Store violations per document for hover lookup
+    private var documentViolations: [String: [Violation]] = [:]
     
     /// Log a message to stderr in a thread-safe way
     private func log(_ message: String) {
@@ -72,8 +322,7 @@ actor LSPServer {
         }
     }
     
-    // Analysis engine
-    private var analyzer: Analyzer?
+    private var isReadyForAnalysis = false
     private var workspaceRoot = URL(
         fileURLWithPath: FileManager.default.currentDirectoryPath
     ).standardizedFileURL
@@ -94,146 +343,13 @@ actor LSPServer {
         exclude: ["**/.build/**", "**/*.generated.swift"]
     )
     
-    /// Apply configuration from VS Code settings
+    /// Apply configuration from VS Code settings.
     private func applyConfiguration(_ settings: [String: JSON]) {
         log("Applying configuration from VS Code settings")
-        
-        // Parse only schema-v2 profile names.
-        var profile: Profile = .critical
-        if case .string(let profileStr) = settings["profile"] {
-            switch profileStr {
-            case "standard": profile = .standard
-            case "apple-app": profile = .appleApp
-            case "server": profile = .server
-            case "library": profile = .library
-            case "critical": profile = .critical
-            default: break
-            }
-        }
-        
-        // Parse rule settings
-        func parseRuleConfig(_ category: String, defaultSeverity: DiagnosticSeverity) -> RuleConfiguration {
-            if case .object(let rules) = settings["rules"],
-               case .object(let catConfig) = rules[category] {
-                var enabled = true
-                if case .bool(let e) = catConfig["enabled"] {
-                    enabled = e
-                }
-                var severity = defaultSeverity
-                if case .string(let sevStr) = catConfig["severity"] {
-                    severity = DiagnosticSeverity(rawValue: sevStr) ?? defaultSeverity
-                }
-                return RuleConfiguration(severity: severity, enabled: enabled)
-            }
-            return RuleConfiguration(severity: defaultSeverity)
-        }
-        
-        let safetyConfig = parseRuleConfig("safety", defaultSeverity: .error)
-        let concurrencyConfig = parseRuleConfig("concurrency", defaultSeverity: .error)
-        let memoryConfig = parseRuleConfig("memory", defaultSeverity: .error)
-        let architectureConfig = parseRuleConfig("architecture", defaultSeverity: .warning)
-        let complexityConfig = parseRuleConfig("complexity", defaultSeverity: .warning)
-        let performanceConfig = parseRuleConfig("performance", defaultSeverity: .hint)
-        
-        // Parse exclude paths
-        var excludePaths = ["**/.build/**", "**/*.generated.swift"]
-        if case .array(let paths) = settings["excludePaths"] {
-            excludePaths = paths.compactMap { path in
-                if case .string(let str) = path { return str }
-                return nil
-            }
-        }
-        
-        // Parse useEnhancedRules setting
-        var useEnhancedRules = false
-        if case .bool(let enhanced) = settings["useEnhancedRules"] {
-            useEnhancedRules = enhanced
-        }
-        
-        // Parse threshold settings
-        var maxFileLines = 200
-        var maxFunctionLines = 50
-        var maxCyclomaticComplexity = 10
-        var analysisScope: AnalysisScope = .production
-        var testPolicy: TestAnalysisPolicy = .relaxed
-        
-        if case .object(let thresholds) = settings["thresholds"] {
-            if case .number(let val) = thresholds["maxFileLines"] {
-                maxFileLines = Int(val)
-            }
-            if case .number(let val) = thresholds["maxFunctionLines"] {
-                maxFunctionLines = Int(val)
-            }
-            if case .number(let val) = thresholds["maxCyclomaticComplexity"] {
-                maxCyclomaticComplexity = Int(val)
-            }
-        }
-        
-        // Also check for top-level settings (VS Code sends them flat)
-        if case .number(let val) = settings["maxFileLines"] {
-            maxFileLines = Int(val)
-        }
-        if case .number(let val) = settings["maxFunctionLines"] {
-            maxFunctionLines = Int(val)
-        }
-        if case .number(let val) = settings["maxCyclomaticComplexity"] {
-            maxCyclomaticComplexity = Int(val)
-        }
-        if case .string(let value) = settings["analysisScope"],
-           let parsed = AnalysisScope(rawValue: value) {
-            analysisScope = parsed
-        }
-        if case .string(let value) = settings["testPolicy"],
-           let parsed = TestAnalysisPolicy(rawValue: value) {
-            testPolicy = parsed
-        }
-        
-        // Create threshold configuration
-        let thresholdConfig = ThresholdConfiguration(
-            maxCyclomaticComplexity: maxCyclomaticComplexity,
-            maxMethodLength: maxFunctionLines,
-            maxTypeComplexity: 100,
-            maxNestingDepth: 4,
-            maxParameterCount: 5,
-            maxPropertyCount: 20,
-            maxFileLength: maxFileLines
-        )
-        
-        // Create advanced configuration with thresholds
-        let advancedConfig = AdvancedConfiguration(
-            ruleSettings: [:],
-            conditionalSettings: [],
-            thresholds: thresholdConfig,
-            performanceSettings: PerformanceConfiguration(),
-            scopeSettings: ScopeConfiguration(
-                scope: analysisScope,
-                testPolicy: testPolicy
-            )
-        )
-        
-        configuration = Configuration(
-            profile: profile,
-            rules: RulesConfiguration(
-                memory: memoryConfig,
-                concurrency: concurrencyConfig,
-                architecture: architectureConfig,
-                safety: safetyConfig,
-                performance: performanceConfig,
-                complexity: complexityConfig,
-                monolith: architectureConfig,
-                dependency: architectureConfig
-            ),
-            include: [],
-            exclude: excludePaths,
-            advanced: advancedConfig,
-            useEnhancedRules: useEnhancedRules
-        )
-        
-        // Recreate analyzer with new configuration
-        analyzer = Analyzer(configuration: configuration, projectRoot: workspaceRoot)
-        log("Configuration applied: profile=\(profile), safety=\(safetyConfig.severity), useEnhancedRules=\(useEnhancedRules), maxFileLines=\(maxFileLines), maxFunctionLines=\(maxFunctionLines), maxCyclomaticComplexity=\(maxCyclomaticComplexity)")
+        let update = LSPConfigurationParser.parse(settings)
+        configuration = update.configuration
+        log("Configuration applied: \(update.summary)")
     }
-    
     /// Handle workspace/didChangeConfiguration notification
     private func handleDidChangeConfiguration(params: JSON?) async {
         guard let params = params,
@@ -398,14 +514,11 @@ actor LSPServer {
     
     private func handleInitialized() {
         log("Server initialized successfully")
-        
-        // Initialize the analyzer
-        analyzer = Analyzer(configuration: configuration, projectRoot: workspaceRoot)
+        isReadyForAnalysis = true
     }
     
     private func handleShutdown() -> JSON {
         log("Shutdown requested")
-        shutdownRequested = true
         isShuttingDown = true
         return .null
     }
@@ -602,107 +715,24 @@ actor LSPServer {
     // MARK: - Hover
     
     private func handleHover(params: JSON?) async -> JSON {
-        guard let params = params,
-              case .object(let obj) = params,
-              case .object(let textDocument) = obj["textDocument"],
-              case .string(let uri) = textDocument["uri"],
-              case .object(let position) = obj["position"],
-              case .number(let line) = position["line"],
-              case .number(_) = position["character"] else {
+        guard let request = LSPHoverRequest(params),
+              openDocuments[request.uri] != nil,
+              let violation = documentViolations[request.uri]?.first(where: {
+                  $0.location.line == request.sourceLine
+              }) else {
             return .null
         }
-        
-        guard openDocuments[uri] != nil else {
-            return .null
-        }
-        
-        // Find violations at this position
-        guard let violations = documentViolations[uri] else {
-            return .null
-        }
-        
-        // LSP uses 0-based lines, our violations use 1-based
-        let targetLine = Int(line) + 1
-        
-        // Find a violation on this line
-        guard let violation = violations.first(where: { $0.location.line == targetLine }) else {
-            return .null
-        }
-        
-        // Get human-readable rule name
-        let ruleDisplayName = Self.ruleDisplayNames[violation.ruleId] ?? violation.ruleId.replacingOccurrences(of: "_", with: " ").capitalized
-        let categoryDisplayName = Self.categoryDisplayNames[violation.category.rawValue] ?? violation.category.rawValue
-        
-        // Build rich hover content
-        let severityEmoji: String
-        let severityName: String
-        switch violation.severity {
-        case .error: 
-            severityEmoji = "🔴"
-            severityName = "Error"
-        case .warning: 
-            severityEmoji = "🟡"
-            severityName = "Warning"
-        case .hint: 
-            severityEmoji = "💡"
-            severityName = "Hint"
-        case .info: 
-            severityEmoji = "ℹ️"
-            severityName = "Info"
-        }
-        
-        var markdown = "## \(severityEmoji) \(ruleDisplayName)\n\n"
-        markdown += "**Category:** \(categoryDisplayName)  •  **Severity:** \(severityName)\n\n"
-        markdown += "---\n\n"
-        markdown += "\(violation.message)\n\n"
-        
-        // Add suggested fixes
-        if !violation.suggestedFixes.isEmpty {
-            markdown += "### Suggested Fixes\n\n"
-            for fix in violation.suggestedFixes {
-                markdown += "- \(fix)\n"
-            }
-            markdown += "\n"
-        }
-        
-        // Structured fixes are review-required suggestions. They must not be
-        // presented as executable LSP code actions.
-        if !violation.structuredFixes.isEmpty {
-            markdown += "### Review-Required Suggestions\n\n"
-            for fix in violation.structuredFixes {
-                markdown += "- **\(fix.title)**"
-                if let description = fix.description {
-                    markdown += ": \(description)"
-                }
-                markdown += "\n"
-            }
-            markdown += "\n"
-            markdown += "_SwiftAssist does not automatically apply these suggestions._\n"
-        }
-        
-        // Add context info if available
-        if !violation.context.isEmpty {
-            markdown += "\n### Context\n\n"
-            for (key, value) in violation.context.sorted(by: { $0.key < $1.key }) {
-                markdown += "- **\(key):** \(value)\n"
-            }
-        }
-        
         return .object([
             "contents": .object([
                 "kind": .string("markdown"),
-                "value": .string(markdown)
+                "value": .string(LSPHoverRenderer.markdown(for: violation))
             ])
         ])
     }
-    
     // MARK: - Analysis
     
     private func analyzeAndPublishDiagnostics(for document: OpenDocument) async {
-        guard analyzer != nil else {
-            // No analyzer available
-            return 
-        }
+        guard isReadyForAnalysis else { return }
         
         // Convert URI to file path
         guard let url = URL(string: document.uri),

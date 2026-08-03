@@ -3,7 +3,7 @@ import SwiftSyntax
 
 /// Project-scoped repeated-code analysis. Candidate generation is fingerprint
 /// based so fuzzy matching does not devolve into an all-pairs comparison.
-final class DuplicationAnalyzer: @unchecked Sendable {
+final class DuplicationAnalyzer: Sendable {
     struct Settings: Sendable {
         let minimumTokens: Int
         let minimumStatements: Int
@@ -32,18 +32,18 @@ final class DuplicationAnalyzer: @unchecked Sendable {
         }
     }
 
-    private struct CallReference: Hashable, Sendable {
+    struct CallReference: Hashable, Sendable {
         let name: String
         let location: SemanticTypeResolver.ReferenceLocation
     }
 
-    private struct Candidate: Sendable {
+    struct Candidate: Sendable {
         let file: SourceFile
         let range: SourceRange
         let symbol: String
-        let container: String
         let module: String
         let role: DuplicationCodeRole
+        let declaredContracts: Set<String>
         let exactTokens: [String]
         let renamedTokens: [String]
         let exactHash: UInt64
@@ -109,9 +109,18 @@ final class DuplicationAnalyzer: @unchecked Sendable {
         static func hex(_ value: UInt64) -> String {
             String(format: "%016llx", value)
         }
+
+        static func precedes(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+            if lhs.file.url.path != rhs.file.url.path { return lhs.file.url.path < rhs.file.url.path }
+            if lhs.range.startLine != rhs.range.startLine { return lhs.range.startLine < rhs.range.startLine }
+            if lhs.range.startColumn != rhs.range.startColumn {
+                return lhs.range.startColumn < rhs.range.startColumn
+            }
+            return lhs.range.endLine < rhs.range.endLine
+        }
     }
 
-    private struct Match: Sendable {
+    struct Match: Sendable {
         let indices: [Int]
         let classification: DuplicationClassification
         let syntax: Double
@@ -143,32 +152,51 @@ final class DuplicationAnalyzer: @unchecked Sendable {
                     shouldAnalyze(file)
             }
             .flatMap(collectCandidates)
-            .sorted(by: candidateOrder)
+            .sorted(by: Candidate.precedes)
         StrictSwiftLogger.debug(
             "Code duplication candidate regions: \(candidates.count) in \(elapsed(since: startedAt))s"
         )
         guard candidates.count > 1 else { return [] }
 
-        let matches = coalescedMatches(findMatches(in: candidates), candidates: candidates)
+        let matcher = DuplicationMatcher(settings: settings)
+        let matches = matcher.coalescedMatches(
+            matcher.findMatches(in: candidates),
+            candidates: candidates
+        )
         let matchedAt = Date()
         StrictSwiftLogger.debug(
             "Code duplication candidate matches: \(matches.count) in \(elapsed(since: startedAt))s"
         )
         var packets: [DuplicationDecisionPacket] = []
         var seenGroups = Set<String>()
+        let packetBuilder = DuplicationPacketBuilder(context: context)
         for match in matches {
-            let group = match.indices.map { candidates[$0] }.sorted(by: candidateOrder)
+            let group = match.indices.map { candidates[$0] }.sorted(by: Candidate.precedes)
             let regionKey = group.map(\.regionIdentity).joined(separator: "|")
             guard seenGroups.insert(regionKey).inserted else { continue }
-            packets.append(await makePacket(for: group, match: match, context: context))
+            packets.append(await packetBuilder.makePacket(for: group, match: match))
         }
         StrictSwiftLogger.debug(
             "Code duplication decision packets: \(packets.count) in \(elapsed(since: matchedAt))s"
         )
 
-        // Prefer maximal regions and stronger classifications when two windows
-        // describe the same repeated source. Exact groups are sorted first.
-        let ordered = packets.sorted { lhs, rhs in
+        // A packet assessed as likely intentional is evidence against emitting
+        // an extraction warning. Low-confidence fuzzy resemblance is likewise
+        // not strong enough for a formal finding. Exact and identifier-renamed
+        // hashes remain verified clone evidence even when differing names lower
+        // the aggregate similarity score.
+        let actionablePackets = packets.filter {
+            let isVerifiedHashClone = $0.classification == .exact || $0.classification == .renamed
+            return (isVerifiedHashClone || $0.confidenceBand != .low) &&
+                $0.recommendation != .likelyIntentional
+        }
+        StrictSwiftLogger.debug(
+            "Code duplication abstained from \(packets.count - actionablePackets.count) low-confidence fuzzy or likely-intentional packets"
+        )
+
+        // Prefer maximal regions and stronger classifications when overlapping
+        // windows describe the same repeated source. Exact groups are sorted first.
+        let ordered = actionablePackets.sorted { lhs, rhs in
             if classificationRank(lhs.classification) != classificationRank(rhs.classification) {
                 return classificationRank(lhs.classification) < classificationRank(rhs.classification)
             }
@@ -178,7 +206,7 @@ final class DuplicationAnalyzer: @unchecked Sendable {
             return lhs.groupId < rhs.groupId
         }
         var accepted: [DuplicationDecisionPacket] = []
-        for packet in ordered where !isSubgroup(packet, ofAny: accepted) {
+        for packet in ordered where !isRedundant(packet, withAny: accepted) {
             accepted.append(packet)
         }
         return accepted.sorted { $0.groupId < $1.groupId }.compactMap(makeViolation)
@@ -204,7 +232,7 @@ final class DuplicationAnalyzer: @unchecked Sendable {
 
     private func collectCandidates(from file: SourceFile) -> [Candidate] {
         let converter = file.cachedLocationConverter
-        let collector = CodeRegionCollector(sourceFile: file, converter: converter)
+        let collector = CodeRegionCollector(converter: converter)
         collector.walk(file.tree)
         let module = resolvedModule(for: file)
         let role: DuplicationCodeRole = file.isTestSource ? .test : .production
@@ -228,8 +256,8 @@ final class DuplicationAnalyzer: @unchecked Sendable {
                     first: statements[window.lowerBound],
                     last: statements[window.upperBound - 1],
                     symbol: region.symbol,
-                    container: region.container,
                     declarationEffects: region.declarationEffects,
+                    declaredContracts: region.declaredContracts,
                     module: module,
                     role: role,
                     file: file,
@@ -252,8 +280,8 @@ final class DuplicationAnalyzer: @unchecked Sendable {
         first: CodeBlockItemSyntax,
         last: CodeBlockItemSyntax,
         symbol: String,
-        container: String,
         declarationEffects: Set<String>,
+        declaredContracts: Set<String>,
         module: String,
         role: DuplicationCodeRole,
         file: SourceFile,
@@ -312,9 +340,9 @@ final class DuplicationAnalyzer: @unchecked Sendable {
             file: file,
             range: SourceRange(start: start, end: end),
             symbol: symbol,
-            container: container,
             module: module,
             role: role,
+            declaredContracts: declaredContracts,
             exactTokens: texts,
             renamedTokens: renamed,
             exactHash: Candidate.hashTokens(texts),
@@ -330,325 +358,6 @@ final class DuplicationAnalyzer: @unchecked Sendable {
             signature: signature,
             callNames: Set(calls.map(\.name))
         )
-    }
-
-    private func findMatches(in candidates: [Candidate]) -> [Match] {
-        let startedAt = Date()
-        var result: [Match] = []
-        var claimedPairs = Set<String>()
-
-        appendHashGroups(
-            candidates: candidates,
-            hash: { $0.exactHash },
-            classification: .exact,
-            claimedPairs: &claimedPairs,
-            result: &result
-        )
-        StrictSwiftLogger.debug("Code duplication exact grouping: \(elapsed(since: startedAt))s")
-        appendHashGroups(
-            candidates: candidates,
-            hash: { $0.renamedHash },
-            classification: .renamed,
-            claimedPairs: &claimedPairs,
-            result: &result
-        )
-        StrictSwiftLogger.debug("Code duplication renamed grouping: \(elapsed(since: startedAt))s")
-
-        var inverted: [String: [Int]] = [:]
-        for (index, candidate) in candidates.enumerated() {
-            if candidate.signature.count < 2 {
-                for hash in candidate.signature {
-                    inverted["\(partition(candidate))|\(hash)", default: []].append(index)
-                }
-                continue
-            }
-            // Locality-sensitive bands avoid the enormous buckets produced by
-            // common individual syntax shingles. At the configured high
-            // similarity thresholds, a genuine near clone should share at
-            // least one adjacent pair from the deterministic min-signature.
-            var offset = 0
-            while offset + 1 < candidate.signature.count {
-                let key = "\(partition(candidate))|\(candidate.signature[offset])|\(candidate.signature[offset + 1])"
-                inverted[key, default: []].append(index)
-                offset += 2
-            }
-        }
-        var proposals: [Int: [Int: Int]] = [:]
-        for indices in inverted.values where indices.count > 1 {
-            let ordered = indices.sorted()
-            for leftOffset in ordered.indices {
-                let upperBound = min(
-                    ordered.endIndex,
-                    leftOffset + settings.maxCandidatesPerRegion + 1
-                )
-                guard leftOffset + 1 < upperBound else { continue }
-                for rightOffset in (leftOffset + 1)..<upperBound {
-                    let left = ordered[leftOffset]
-                    let right = ordered[rightOffset]
-                    guard eligible(candidates[left], candidates[right]) else { continue }
-                    proposals[left, default: [:]][right, default: 0] += 1
-                }
-            }
-        }
-        StrictSwiftLogger.debug("Code duplication fuzzy proposals: \(elapsed(since: startedAt))s")
-        for left in proposals.keys.sorted() {
-            let ranked = proposals[left, default: [:]].sorted {
-                $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
-            }.prefix(settings.maxCandidatesPerRegion)
-            for (right, _) in ranked {
-                let key = pairKey(left, right)
-                guard !claimedPairs.contains(key) else { continue }
-                let lhs = candidates[left]
-                let rhs = candidates[right]
-                let structure = jaccard(lhs.shingles, rhs.shingles)
-                let control = jaccard(lhs.controlFlowShingles, rhs.controlFlowShingles)
-                let calls = jaccard(lhs.callNames, rhs.callNames)
-                let syntax = jaccard(lhs.syntaxShingles, rhs.syntaxShingles)
-                let behavioral = 0.55 * structure + 0.25 * control + 0.20 * calls
-                guard structure >= settings.minimumStructuralSimilarity ||
-                        behavioral >= settings.minimumBehavioralSimilarity else { continue }
-                let classification: DuplicationClassification = structure >= settings.minimumStructuralSimilarity
-                    ? .structural
-                    : .behavioral
-                result.append(Match(
-                    indices: [left, right],
-                    classification: classification,
-                    syntax: syntax,
-                    structure: structure,
-                    controlFlow: control,
-                    calls: calls
-                ))
-                claimedPairs.insert(key)
-            }
-        }
-        StrictSwiftLogger.debug("Code duplication fuzzy verification: \(elapsed(since: startedAt))s")
-        return result
-    }
-
-    private func appendHashGroups(
-        candidates: [Candidate],
-        hash: (Candidate) -> UInt64,
-        classification: DuplicationClassification,
-        claimedPairs: inout Set<String>,
-        result: inout [Match]
-    ) {
-        let buckets = Dictionary(grouping: candidates.indices) { index in
-            "\(partition(candidates[index]))|\(hash(candidates[index]))"
-        }
-        for hashBucket in buckets.values where hashBucket.count > 1 {
-            let verifiedBuckets = Dictionary(grouping: hashBucket) { index in
-                classification == .exact
-                    ? candidates[index].exactTokens
-                    : candidates[index].renamedTokens
-            }
-            for indices in verifiedBuckets.values where indices.count > 1 {
-            let eligibleIndices = indices.sorted().filter { candidateIndex in
-                indices.contains { other in
-                    other != candidateIndex && eligible(candidates[candidateIndex], candidates[other])
-                }
-            }
-            guard eligibleIndices.count > 1 else { continue }
-            var selected: [Int] = []
-            for index in eligibleIndices {
-                let candidate = candidates[index]
-                let overlaps = selected.contains { existingIndex in
-                    let existing = candidates[existingIndex]
-                    return candidate.file.url == existing.file.url &&
-                        candidate.range.overlaps(with: existing.range)
-                }
-                if !overlaps { selected.append(index) }
-                if selected.count >= settings.maxCandidatesPerRegion + 1 { break }
-            }
-            guard selected.count > 1 else { continue }
-            var addsNewPair = false
-            for leftOffset in selected.indices {
-                for rightOffset in selected.indices where rightOffset > leftOffset {
-                    let left = selected[leftOffset]
-                    let right = selected[rightOffset]
-                    guard eligible(candidates[left], candidates[right]) else { continue }
-                    if claimedPairs.insert(pairKey(left, right)).inserted { addsNewPair = true }
-                }
-            }
-            guard addsNewPair else { continue }
-            result.append(Match(
-                indices: selected,
-                classification: classification,
-                syntax: classification == .exact ? 1 : sequenceSimilarity(
-                    candidates[selected[0]].exactTokens,
-                    candidates[selected[1]].exactTokens
-                ),
-                structure: 1,
-                controlFlow: 1,
-                calls: jaccard(candidates[selected[0]].callNames, candidates[selected[1]].callNames)
-            ))
-            }
-        }
-    }
-
-    private func coalescedMatches(_ matches: [Match], candidates: [Candidate]) -> [Match] {
-        var result = matches.filter { $0.classification == .exact || $0.classification == .renamed }
-        let fuzzy = matches.filter { $0.classification == .structural || $0.classification == .behavioral }
-        guard !fuzzy.isEmpty else { return result }
-
-        var parent = Array(candidates.indices)
-        func root(_ value: Int, parent: inout [Int]) -> Int {
-            var current = value
-            while parent[current] != current {
-                parent[current] = parent[parent[current]]
-                current = parent[current]
-            }
-            return current
-        }
-        func unite(_ lhs: Int, _ rhs: Int, parent: inout [Int]) {
-            let left = root(lhs, parent: &parent)
-            let right = root(rhs, parent: &parent)
-            if left != right { parent[right] = left }
-        }
-        for match in fuzzy where match.indices.count == 2 {
-            unite(match.indices[0], match.indices[1], parent: &parent)
-        }
-
-        var edgesByRoot: [Int: [Match]] = [:]
-        for match in fuzzy {
-            guard let first = match.indices.first else { continue }
-            edgesByRoot[root(first, parent: &parent), default: []].append(match)
-        }
-        for edges in edgesByRoot.values {
-            let allIndices = Set(edges.flatMap(\.indices))
-            var selected: [Int] = []
-            for index in allIndices.sorted(by: { candidateOrder(candidates[$0], candidates[$1]) }) {
-                let candidate = candidates[index]
-                let overlapsSelected = selected.contains { otherIndex in
-                    let other = candidates[otherIndex]
-                    return candidate.file.url == other.file.url &&
-                        candidate.range.overlaps(with: other.range)
-                }
-                if !overlapsSelected { selected.append(index) }
-                if selected.count >= settings.maxCandidatesPerRegion + 1 { break }
-            }
-            guard selected.count > 1 else { continue }
-            let classification: DuplicationClassification = edges.allSatisfy {
-                $0.classification == .structural
-            } ? .structural : .behavioral
-            result.append(Match(
-                indices: selected,
-                classification: classification,
-                syntax: edges.map(\.syntax).reduce(0, +) / Double(edges.count),
-                structure: edges.map(\.structure).reduce(0, +) / Double(edges.count),
-                controlFlow: edges.map(\.controlFlow).reduce(0, +) / Double(edges.count),
-                calls: edges.map(\.calls).reduce(0, +) / Double(edges.count)
-            ))
-        }
-        return result
-    }
-
-    private func makePacket(
-        for candidates: [Candidate],
-        match: Match,
-        context: AnalysisContext
-    ) async -> DuplicationDecisionPacket {
-        let semantic = await semanticEvidence(for: candidates, context: context)
-        let typeScore = semantic.score
-        let semanticCoverage = semantic.coverage
-        let base = 0.35 * match.structure + 0.25 * match.controlFlow +
-            0.20 * match.calls + 0.20 * match.syntax
-        let confidence = min(1, max(0, typeScore.map { base * 0.85 + $0 * 0.15 } ?? base * 0.92))
-        let band: DuplicationConfidenceBand = confidence >= 0.90 ? .high : (confidence >= 0.78 ? .medium : .low)
-        let groupId = Candidate.hex(Candidate.hash(
-            candidates.map(\.stableRegionIdentity).sorted().joined(separator: "|")
-        ))
-        let regions = candidates.map { candidate in
-            DuplicationRegion(
-                id: candidate.regionIdentity,
-                range: candidate.range,
-                enclosingSymbol: candidate.symbol,
-                module: candidate.module,
-                role: candidate.role,
-                tokenCount: candidate.tokenCount
-            )
-        }
-        let differences = describeDifferences(candidates)
-        var cautions: [String] = []
-        if Set(candidates.map(\.effects)).count > 1 {
-            cautions.append("Effect or concurrency markers differ between occurrences.")
-        }
-        if Set(candidates.map(\.module)).count > 1 {
-            cautions.append("Occurrences cross module boundaries; ownership must be chosen deliberately.")
-        }
-        if candidates.contains(where: { $0.literals.count > 2 }) && match.classification != .exact {
-            cautions.append("Literal differences may encode distinct business policy.")
-        }
-        var limitations: [String] = []
-        if semanticCoverage == 0 {
-            limitations.append("SourceKit/index identities were unavailable; confidence uses syntax and control-flow evidence only.")
-        } else if semanticCoverage < 1 {
-            limitations.append("Only part of the referenced API surface resolved semantically.")
-        }
-        if candidates.count > 2 && (match.classification == .structural || match.classification == .behavioral) {
-            limitations.append("The clone group is transitively clustered; review pairwise differences before extracting it.")
-        }
-        limitations.append("Similarity is a review signal, not proof of behavioral equivalence.")
-        let recommendation: DuplicationRecommendation
-        if !cautions.isEmpty && confidence < 0.86 {
-            recommendation = .likelyIntentional
-        } else if differences.contains(where: { $0.kind == "literal" || $0.kind == "call" }) {
-            recommendation = .reviewParameterization
-        } else {
-            recommendation = .reviewExtraction
-        }
-        return DuplicationDecisionPacket(
-            groupId: groupId,
-            classification: match.classification,
-            confidence: confidence,
-            confidenceBand: band,
-            evidence: DuplicationSimilarityEvidence(
-                syntax: match.syntax,
-                structure: match.structure,
-                controlFlow: match.controlFlow,
-                calls: match.calls,
-                types: typeScore,
-                semanticResolutionCoverage: semanticCoverage
-            ),
-            analysisLayersUsed: semanticCoverage > 0 ? [.syntax, .semantic] : [.syntax],
-            regions: regions,
-            differences: differences,
-            extractionSignals: [
-                "\(regions.count) occurrences share a repeated extraction candidate.",
-                "Control-flow similarity is \(percentage(match.controlFlow)).",
-                "Call-surface similarity is \(percentage(match.calls))."
-            ],
-            cautionSignals: cautions,
-            limitations: limitations,
-            recommendation: recommendation,
-            validationGuidance: [
-                "Run tests covering every enclosing symbol before and after extraction.",
-                "Preserve evaluation order, throwing behavior, and actor isolation.",
-                "Review differing calls and literals before selecting parameters."
-            ]
-        )
-    }
-
-    private func semanticEvidence(
-        for candidates: [Candidate],
-        context: AnalysisContext
-    ) async -> (score: Double?, coverage: Double) {
-        guard context.capabilities.contains(.semantic), let resolver = context.semanticResolver else {
-            return (nil, 0)
-        }
-        let references = Array(Set(candidates.flatMap(\.calls).map(\.location)))
-        guard !references.isEmpty else { return (nil, 0) }
-        let resolved = await resolver.resolveTypes(at: references)
-        let coverage = Double(resolved.count) / Double(references.count)
-        var identitiesByCandidate: [Set<String>] = []
-        for candidate in candidates {
-            identitiesByCandidate.append(Set(candidate.calls.compactMap { call in
-                guard let type = resolved[call.location] else { return nil }
-                return type.declarationUSR ?? type.fullyQualifiedName
-            }))
-        }
-        guard let first = identitiesByCandidate.first else { return (nil, coverage) }
-        let comparisons = identitiesByCandidate.dropFirst().map { jaccard(first, $0) }
-        return (comparisons.isEmpty ? nil : comparisons.reduce(0, +) / Double(comparisons.count), coverage)
     }
 
     private func makeViolation(_ packet: DuplicationDecisionPacket) -> Violation? {
@@ -703,44 +412,20 @@ final class DuplicationAnalyzer: @unchecked Sendable {
         return file.url.deletingLastPathComponent().lastPathComponent
     }
 
-    private func partition(_ candidate: Candidate) -> String {
-        let module = settings.compareAcrossModules ? "*" : candidate.module
-        return "\(module)|\(candidate.role.rawValue)"
-    }
-
-    private func eligible(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
-        guard partition(lhs) == partition(rhs) else { return false }
-        if lhs.file.url == rhs.file.url && lhs.range.overlaps(with: rhs.range) {
-            return false
-        }
-        let larger = max(lhs.tokenCount, rhs.tokenCount)
-        let smaller = min(lhs.tokenCount, rhs.tokenCount)
-        return larger == 0 || Double(smaller) / Double(larger) >= 0.70
-    }
-
-    private func describeDifferences(_ candidates: [Candidate]) -> [DuplicationDifference] {
-        guard let first = candidates.first else { return [] }
-        var result: [DuplicationDifference] = []
-        if candidates.dropFirst().contains(where: { $0.callNames != first.callNames }) {
-            result.append(DuplicationDifference(kind: "call", summary: "Referenced call names differ between occurrences."))
-        }
-        if candidates.dropFirst().contains(where: { $0.literals != first.literals }) {
-            result.append(DuplicationDifference(kind: "literal", summary: "Literal values or literal positions differ."))
-        }
-        if candidates.dropFirst().contains(where: { $0.effects != first.effects }) {
-            result.append(DuplicationDifference(kind: "effect", summary: "async/await, throwing, mutation, or isolation-related tokens differ."))
-        }
-        if candidates.dropFirst().contains(where: { $0.controlFlow != first.controlFlow }) {
-            result.append(DuplicationDifference(kind: "control-flow", summary: "Control-flow token sequences differ."))
-        }
-        return result
-    }
-
-    private func isSubgroup(_ candidate: DuplicationDecisionPacket, ofAny accepted: [DuplicationDecisionPacket]) -> Bool {
+    private func isRedundant(
+        _ candidate: DuplicationDecisionPacket,
+        withAny accepted: [DuplicationDecisionPacket]
+    ) -> Bool {
         accepted.contains { existing in
             guard candidate.regions.count == existing.regions.count else { return false }
             return candidate.regions.allSatisfy { region in
-                existing.regions.contains { other in other.range.contains(region.range) }
+                existing.regions.contains { other in
+                    region.enclosingSymbol == other.enclosingSymbol &&
+                        region.module == other.module &&
+                        region.role == other.role &&
+                        (other.range.contains(region.range) ||
+                            region.range.overlaps(with: other.range))
+                }
             }
         }
     }
@@ -755,42 +440,6 @@ final class DuplicationAnalyzer: @unchecked Sendable {
         return result
     }
 
-    private func sequenceSimilarity(_ lhs: [String], _ rhs: [String]) -> Double {
-        guard !lhs.isEmpty || !rhs.isEmpty else { return 1 }
-        let left = makeShingles(lhs)
-        let right = makeShingles(rhs)
-        return jaccard(left, right)
-    }
-
-    private func jaccard<T: Hashable>(_ lhs: Set<T>, _ rhs: Set<T>) -> Double {
-        if lhs.isEmpty && rhs.isEmpty { return 1 }
-        let smaller: Set<T>
-        let larger: Set<T>
-        if lhs.count <= rhs.count {
-            smaller = lhs
-            larger = rhs
-        } else {
-            smaller = rhs
-            larger = lhs
-        }
-
-        var intersectionCount = 0
-        for element in smaller where larger.contains(element) {
-            intersectionCount += 1
-        }
-        let unionCount = lhs.count + rhs.count - intersectionCount
-        return Double(intersectionCount) / Double(unionCount)
-    }
-
-    private func pairKey(_ lhs: Int, _ rhs: Int) -> String { "\(min(lhs, rhs))|\(max(lhs, rhs))" }
-
-    private func candidateOrder(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
-        if lhs.file.url.path != rhs.file.url.path { return lhs.file.url.path < rhs.file.url.path }
-        if lhs.range.startLine != rhs.range.startLine { return lhs.range.startLine < rhs.range.startLine }
-        if lhs.range.startColumn != rhs.range.startColumn { return lhs.range.startColumn < rhs.range.startColumn }
-        return lhs.range.endLine < rhs.range.endLine
-    }
-
     private func classificationRank(_ classification: DuplicationClassification) -> Int {
         switch classification {
         case .exact: return 0
@@ -799,8 +448,6 @@ final class DuplicationAnalyzer: @unchecked Sendable {
         case .behavioral: return 3
         }
     }
-
-    private func percentage(_ value: Double) -> String { String(format: "%.0f%%", value * 100) }
 
     private func elapsed(since date: Date) -> String {
         String(format: "%.3f", Date().timeIntervalSince(date))
@@ -864,37 +511,39 @@ private final class CodeRegionCollector: SyntaxVisitor {
     struct Region {
         let statements: [CodeBlockItemSyntax]
         let symbol: String
-        let container: String
         let declarationEffects: Set<String>
+        let declaredContracts: Set<String>
     }
 
-    let sourceFile: SourceFile
     let converter: SourceLocationConverter
     var regions: [Region] = []
 
-    init(sourceFile: SourceFile, converter: SourceLocationConverter) {
-        self.sourceFile = sourceFile
+    init(converter: SourceLocationConverter) {
         self.converter = converter
         super.init(viewMode: .sourceAccurate)
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        if let body = node.body {
+        if let body = node.body, !isSerializationWitness(node) {
             append(
                 body,
                 symbol: node.name.text,
-                declarationText: node.attributes.description + node.signature.description
+                declarationText: node.attributes.description + node.signature.description,
+                declaredContracts: enclosingDeclaredContracts(of: node)
             )
         }
         return .visitChildren
     }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        if let body = node.body {
+        if let body = node.body,
+           !isSerializationWitness(node),
+           !isAssignmentOnlyInitializer(body) {
             append(
                 body,
                 symbol: "init",
-                declarationText: node.attributes.description + node.signature.description
+                declarationText: node.attributes.description + node.signature.description,
+                declaredContracts: enclosingDeclaredContracts(of: node)
             )
         }
         return .visitChildren
@@ -902,7 +551,12 @@ private final class CodeRegionCollector: SyntaxVisitor {
 
     override func visit(_ node: AccessorDeclSyntax) -> SyntaxVisitorContinueKind {
         if let body = node.body {
-            append(body, symbol: node.accessorSpecifier.text, declarationText: node.description)
+            append(
+                body,
+                symbol: node.accessorSpecifier.text,
+                declarationText: node.description,
+                declaredContracts: enclosingDeclaredContracts(of: node)
+            )
         }
         return .visitChildren
     }
@@ -912,33 +566,111 @@ private final class CodeRegionCollector: SyntaxVisitor {
         append(
             node.statements,
             symbol: "closure@\(location.line)",
-            position: node.position,
-            declarationText: node.signature?.description ?? ""
+            declarationText: node.signature?.description ?? "",
+            declaredContracts: enclosingDeclaredContracts(of: node)
         )
         return .visitChildren
     }
 
-    private func append(_ body: CodeBlockSyntax, symbol: String, declarationText: String) {
+    private func append(
+        _ body: CodeBlockSyntax,
+        symbol: String,
+        declarationText: String,
+        declaredContracts: Set<String>
+    ) {
         append(
             body.statements,
             symbol: symbol,
-            position: body.position,
-            declarationText: declarationText
+            declarationText: declarationText,
+            declaredContracts: declaredContracts
         )
     }
 
     private func append(
         _ statements: CodeBlockItemListSyntax,
         symbol: String,
-        position: AbsolutePosition,
-        declarationText: String
+        declarationText: String,
+        declaredContracts: Set<String>
     ) {
-        let location = converter.location(for: position)
         regions.append(Region(
             statements: Array(statements),
             symbol: symbol,
-            container: "\(sourceFile.url.path):\(location.line):\(location.column)",
-            declarationEffects: Set(DuplicationAnalyzer.effectTokens.filter(declarationText.contains))
+            declarationEffects: Set(DuplicationAnalyzer.effectTokens.filter(declarationText.contains)),
+            declaredContracts: declaredContracts
         ))
+    }
+
+    private func enclosingDeclaredContracts(of node: some SyntaxProtocol) -> Set<String> {
+        var ancestor = node.parent
+        while let current = ancestor {
+            if let declaration = current.as(ClassDeclSyntax.self) {
+                return declaredContractNames(in: declaration.inheritanceClause)
+            }
+            if let declaration = current.as(StructDeclSyntax.self) {
+                return declaredContractNames(in: declaration.inheritanceClause)
+            }
+            if let declaration = current.as(EnumDeclSyntax.self) {
+                return declaredContractNames(in: declaration.inheritanceClause)
+            }
+            if let declaration = current.as(ActorDeclSyntax.self) {
+                return declaredContractNames(in: declaration.inheritanceClause)
+            }
+            if let declaration = current.as(ExtensionDeclSyntax.self) {
+                return declaredContractNames(in: declaration.inheritanceClause)
+            }
+            ancestor = current.parent
+        }
+        return []
+    }
+
+    private func declaredContractNames(in clause: InheritanceClauseSyntax?) -> Set<String> {
+        Set(clause?.inheritedTypes.map { $0.type.trimmedDescription } ?? [])
+    }
+
+    /// Codable witnesses and memberwise-style stored-property initialization
+    /// are deliberately repetitive. Extracting them usually obscures the data
+    /// contract instead of creating a useful shared implementation.
+    private func isSerializationWitness(_ node: FunctionDeclSyntax) -> Bool {
+        guard node.name.text == "encode",
+              node.signature.parameterClause.parameters.count == 1,
+              let parameter = node.signature.parameterClause.parameters.first else {
+            return false
+        }
+        return parameter.firstName.text == "to" &&
+            isType(parameter.type.trimmedDescription, named: "Encoder")
+    }
+
+    private func isSerializationWitness(_ node: InitializerDeclSyntax) -> Bool {
+        guard node.signature.parameterClause.parameters.count == 1,
+              let parameter = node.signature.parameterClause.parameters.first else {
+            return false
+        }
+        return parameter.firstName.text == "from" &&
+            isType(parameter.type.trimmedDescription, named: "Decoder")
+    }
+
+    private func isType(_ spelling: String, named expected: String) -> Bool {
+        let withoutExistential = spelling.hasPrefix("any ") ? String(spelling.dropFirst(4)) : spelling
+        return withoutExistential.split(separator: ".").last == Substring(expected)
+    }
+
+    private func isAssignmentOnlyInitializer(_ body: CodeBlockSyntax) -> Bool {
+        !body.statements.isEmpty && body.statements.allSatisfy { statement in
+            let tokens = Array(statement.tokens(viewMode: .sourceAccurate))
+            guard tokens.count == 5,
+                  tokens[0].text == "self",
+                  tokens[1].text == ".",
+                  tokens[3].text == "=",
+                  isIdentifier(tokens[2]),
+                  isIdentifier(tokens[4]) else {
+                return false
+            }
+            return true
+        }
+    }
+
+    private func isIdentifier(_ token: TokenSyntax) -> Bool {
+        if case .identifier = token.tokenKind { return true }
+        return false
     }
 }

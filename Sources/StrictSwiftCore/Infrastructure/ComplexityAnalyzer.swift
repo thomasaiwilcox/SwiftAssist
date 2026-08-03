@@ -202,12 +202,9 @@ private class ComplexitySyntaxAnalyzer: SyntaxAnyVisitor {
 
     private var functionMetrics: [String: ComplexityAnalyzer.ComplexityMetrics] = [:]
     private var typeMetrics: [String: ComplexityAnalyzer.ComplexityMetrics] = [:]
-    private var currentFunction: String?
-    private var currentType: String?
     private var currentFunctionCount: Int = 0
     private var currentPropertyCount: Int = 0
     private var currentTypeCount: Int = 0
-    private var functionLineNumbers: [String: (start: Int, end: Int)] = [:]
 
     init(options: ComplexityAnalyzer.AnalysisOptions, sourceFile: SourceFile) {
         self.options = options
@@ -230,74 +227,38 @@ private class ComplexitySyntaxAnalyzer: SyntaxAnyVisitor {
     // MARK: - Type Declarations
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        let typeName = node.name.text
-        currentType = typeName
-        currentTypeCount += 1
-
-        let startLine = getLineNumber(node.position)
-        let analyzer = TypeComplexityAnalyzer(
-            options: options,
-            startLine: startLine
-        )
-        analyzer.walk(node)
-
-        typeMetrics[typeName] = analyzer.metrics
-
-        // Continue analyzing children
+        recordType(named: node.name.text, syntax: Syntax(node), position: node.position)
         return .visitChildren
-    }
-
-    override func visitPost(_ node: ClassDeclSyntax) {
-        currentType = nil
     }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        let typeName = node.name.text
-        currentType = typeName
-        currentTypeCount += 1
-
-        let startLine = getLineNumber(node.position)
-        let analyzer = TypeComplexityAnalyzer(
-            options: options,
-            startLine: startLine
-        )
-        analyzer.walk(node)
-
-        typeMetrics[typeName] = analyzer.metrics
-
+        recordType(named: node.name.text, syntax: Syntax(node), position: node.position)
         return .visitChildren
-    }
-
-    override func visitPost(_ node: StructDeclSyntax) {
-        currentType = nil
     }
 
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        let typeName = node.name.text
-        currentType = typeName
-        currentTypeCount += 1
-
-        let startLine = getLineNumber(node.position)
-        let analyzer = TypeComplexityAnalyzer(
-            options: options,
-            startLine: startLine
-        )
-        analyzer.walk(node)
-
-        typeMetrics[typeName] = analyzer.metrics
-
+        recordType(named: node.name.text, syntax: Syntax(node), position: node.position)
         return .visitChildren
     }
 
-    override func visitPost(_ node: EnumDeclSyntax) {
-        currentType = nil
+    private func recordType(
+        named typeName: String,
+        syntax: Syntax,
+        position: AbsolutePosition
+    ) {
+        currentTypeCount += 1
+        let analyzer = TypeComplexityAnalyzer(
+            options: options,
+            startLine: getLineNumber(position)
+        )
+        analyzer.walk(syntax)
+        typeMetrics[typeName] = analyzer.metrics
     }
 
     // MARK: - Function Declarations
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         let functionName = node.name.text
-        currentFunction = functionName
         currentFunctionCount += 1
 
         let startLine = getLineNumber(node.position)
@@ -309,13 +270,8 @@ private class ComplexitySyntaxAnalyzer: SyntaxAnyVisitor {
         analyzer.walk(node)
 
         functionMetrics[functionName] = analyzer.metrics
-        functionLineNumbers[functionName] = (start: startLine, end: analyzer.endLine)
 
         return .visitChildren
-    }
-
-    override func visitPost(_ node: FunctionDeclSyntax) {
-        currentFunction = nil
     }
 
     // MARK: - Variable Declarations
@@ -427,25 +383,12 @@ private class FunctionComplexityAnalyzer: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: IfExprSyntax) -> SyntaxVisitorContinueKind {
-        cyclomaticComplexity += 1
+        enterNestedControlFlow()
+        return .visitChildren
+    }
 
-        // Cognitive complexity tracking
-        if options.cognitiveComplexityEnabled {
-            cognitiveComplexity += 1 + cognitiveNestingDepth
-            cognitiveNestingDepth += 1
-        }
-
-        nestingDepth = max(nestingDepth, nestingIncrementers + 1)
-        nestingIncrementers += 1
-
-        let result: SyntaxVisitorContinueKind = .visitChildren
-
-        nestingIncrementers -= 1
-        if options.cognitiveComplexityEnabled {
-            cognitiveNestingDepth -= 1
-        }
-
-        return result
+    override func visitPost(_ node: IfExprSyntax) {
+        exitNestedControlFlow()
     }
 
     override func visit(_ node: GuardStmtSyntax) -> SyntaxVisitorContinueKind {
@@ -459,50 +402,30 @@ private class FunctionComplexityAnalyzer: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
-        cyclomaticComplexity += 1
-
-        if options.cognitiveComplexityEnabled {
-            cognitiveComplexity += 1 + cognitiveNestingDepth
-            cognitiveNestingDepth += 1
-        }
-
-        nestingDepth = max(nestingDepth, nestingIncrementers + 1)
-        nestingIncrementers += 1
-
-        let result: SyntaxVisitorContinueKind = .visitChildren
-
-        nestingIncrementers -= 1
-        if options.cognitiveComplexityEnabled {
-            cognitiveNestingDepth -= 1
-        }
-
-        return result
-    }
-
-    override func visit(_ node: RepeatStmtSyntax) -> SyntaxVisitorContinueKind {
-        cyclomaticComplexity += 1
+        enterNestedControlFlow()
         return .visitChildren
     }
 
+    override func visitPost(_ node: WhileStmtSyntax) {
+        exitNestedControlFlow()
+    }
+
+    override func visit(_ node: RepeatStmtSyntax) -> SyntaxVisitorContinueKind {
+        enterNestedControlFlow()
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: RepeatStmtSyntax) {
+        exitNestedControlFlow()
+    }
+
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
-        cyclomaticComplexity += 1
+        enterNestedControlFlow()
+        return .visitChildren
+    }
 
-        if options.cognitiveComplexityEnabled {
-            cognitiveComplexity += 1 + cognitiveNestingDepth
-            cognitiveNestingDepth += 1
-        }
-
-        nestingDepth = max(nestingDepth, nestingIncrementers + 1)
-        nestingIncrementers += 1
-
-        let result: SyntaxVisitorContinueKind = .visitChildren
-
-        nestingIncrementers -= 1
-        if options.cognitiveComplexityEnabled {
-            cognitiveNestingDepth -= 1
-        }
-
-        return result
+    override func visitPost(_ node: ForStmtSyntax) {
+        exitNestedControlFlow()
     }
 
     override func visit(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
@@ -518,6 +441,23 @@ private class FunctionComplexityAnalyzer: SyntaxAnyVisitor {
     override func visit(_ node: SwitchCaseLabelSyntax) -> SyntaxVisitorContinueKind {
         cyclomaticComplexity += 1
         return .visitChildren
+    }
+
+    private func enterNestedControlFlow() {
+        cyclomaticComplexity += 1
+        if options.cognitiveComplexityEnabled {
+            cognitiveComplexity += 1 + cognitiveNestingDepth
+            cognitiveNestingDepth += 1
+        }
+        nestingIncrementers += 1
+        nestingDepth = max(nestingDepth, nestingIncrementers)
+    }
+
+    private func exitNestedControlFlow() {
+        nestingIncrementers -= 1
+        if options.cognitiveComplexityEnabled {
+            cognitiveNestingDepth -= 1
+        }
     }
 
     private func updateLineMetrics(with position: AbsolutePosition) {

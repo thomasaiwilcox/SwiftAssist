@@ -1,0 +1,78 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "blocked",
+  "blockers" : [
+    "Managed test doubles must be written beneath a test source root."
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 4,
+    "maximumGeneratedBytes" : 128000,
+    "maximumGeneratedLines" : 1500,
+    "maximumProtocolsIntroduced" : 1,
+    "maximumPublicAPIGrowth" : 30,
+    "maximumTypesIntroduced" : 4
+  },
+  "changeContract" : "managed-generation",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "blocked-plan",
+      "id" : "gap-88593793cddfd2c5de498eb4",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "record-opportunity",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Managed test doubles must be written beneath a test source root.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
+  "intentID" : "scenario-04-outside-tests",
+  "intentSHA256" : "0ec455a586619d4b9761e46595812c5a6d397e2b628209e24fcafd282bb54fa0",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 276,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "managed",
+  "recipe" : "derive-test-double@1",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "schema" : 2,
+  "sourceSnapshotSHA256" : "a1a46ef8883da816988c66c72c12cc500e758d283f5fee71b1ed4b8466108d5f",
+  "topologySHA256" : "1981315a7817fa44ffe48909a673347a3b932308c077827122a63acadac04d71",
+  "warnings" : [
+
+  ]
+}

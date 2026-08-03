@@ -72,6 +72,37 @@ final class ViewBodyComplexityRuleTests: XCTestCase {
         
         XCTAssertEqual(violations.count, 0, "Should allow simple bodies")
     }
+
+    func testCountsSourceParsedTernary() async throws {
+        let source = """
+        struct ContentView: View {
+            let flag: Bool
+            var body: some View {
+                Text(flag ? "On" : "Off")
+            }
+        }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/ViewBodyTernary.swift"),
+            source: source
+        )
+        var configuration = Configuration()
+        configuration.setRuleParameter(
+            "swiftui-view-body-complexity",
+            "maxComplexity",
+            value: 1
+        )
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: configuration
+        )
+
+        let violations = await ViewBodyComplexityRule().analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations[0].message.contains("complexity of 2"))
+    }
     
     /// Test that the rule only applies to View structs
     func testOnlyAppliesToViews() async throws {

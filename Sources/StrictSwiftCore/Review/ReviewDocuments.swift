@@ -1,6 +1,16 @@
 import Foundation
 import Yams
 
+func isValidReviewDate(_ value: String) -> Bool {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .iso8601)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd"
+    formatter.isLenient = false
+    return formatter.date(from: value).map { formatter.string(from: $0) == value } ?? false
+}
+
 public enum ReviewDocumentLoader {
     public static func discoverPolicy(in projectRoot: URL) throws -> ReviewPolicy? {
         for path in [
@@ -33,11 +43,16 @@ public enum ReviewDocumentLoader {
             ]
         )
         let policy = try YAMLDecoder().decode(ReviewPolicy.self, from: source)
+        try validate(policy)
+        return policy
+    }
+
+    static func validate(_ policy: ReviewPolicy) throws {
         guard policy.schemaVersion == ReviewPolicy.currentSchemaVersion,
               policy.format == "swiftassist-review-policy" else {
             throw ReviewError.unsupportedSchema("expected swiftassist-review-policy schema 1")
         }
-        try validate(policy.budgets)
+        try validateBudget(policy.budgets)
         let identifiers = policy.patterns.map(\.id) + policy.exceptions.map(\.id) + policy.testRunners.map(\.id)
         guard identifiers.allSatisfy(isValidIdentifier), Set(identifiers).count == identifiers.count else {
             throw ReviewError.invalidDocument("pattern, exception, and test-runner IDs must be lowercase identifiers and unique")
@@ -58,7 +73,7 @@ public enum ReviewDocumentLoader {
         }) else {
             throw ReviewError.invalidDocument("review exceptions require a named check and at least one symbol")
         }
-        guard policy.exceptions.allSatisfy({ $0.reviewAfter.map(isValidISODate) ?? true }) else {
+        guard policy.exceptions.allSatisfy({ $0.reviewAfter.map(isValidReviewDate) ?? true }) else {
             throw ReviewError.invalidDocument("reviewAfter must be a valid YYYY-MM-DD date")
         }
         guard policy.testRunners.allSatisfy({ $0.timeoutSeconds > 0 }) else {
@@ -82,7 +97,6 @@ public enum ReviewDocumentLoader {
         }) else {
             throw ReviewError.invalidDocument("swiftpm runners cannot declare argv fields and argv runners require executable")
         }
-        return policy
     }
 
     public static func loadSpecification(from url: URL) throws -> FeatureSpecification {
@@ -98,6 +112,11 @@ public enum ReviewDocumentLoader {
             ]
         )
         let specification = try YAMLDecoder().decode(FeatureSpecification.self, from: source)
+        try validate(specification)
+        return specification
+    }
+
+    static func validate(_ specification: FeatureSpecification) throws {
         guard specification.schemaVersion == FeatureSpecification.currentSchemaVersion,
               specification.format == "swiftassist-feature-specification" else {
             throw ReviewError.unsupportedSchema("expected swiftassist-feature-specification schema 1")
@@ -141,7 +160,6 @@ public enum ReviewDocumentLoader {
         guard specification.constraints.allSatisfy(isValidConstraint) else {
             throw ReviewError.invalidDocument("feature constraints must contain exactly the fields required by their kind")
         }
-        return specification
     }
 
     private static func isValidConstraint(_ value: FeatureConstraint) -> Bool {
@@ -163,17 +181,7 @@ public enum ReviewDocumentLoader {
         value.range(of: "^[a-z][a-z0-9-]*$", options: .regularExpression) != nil
     }
 
-    private static func isValidISODate(_ value: String) -> Bool {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .iso8601)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.isLenient = false
-        return formatter.date(from: value).map { formatter.string(from: $0) == value } ?? false
-    }
-
-    private static func validate(_ budget: ReviewBudget?) throws {
+    private static func validateBudget(_ budget: ReviewBudget?) throws {
         let values = [
             budget?.maximumNewFiles, budget?.maximumNewDeclarations,
             budget?.maximumNewProtocols, budget?.maximumPublicSymbols,

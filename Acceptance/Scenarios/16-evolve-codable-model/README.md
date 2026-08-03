@@ -3,12 +3,15 @@
 Status: implemented bounded v1. Backing recipe: `evolve-codable-model@1`.
 
 The bounded T1 form adds only a same-key optional property to a directly
-declared Codable/Decodable struct. It requires retained old payloads and an
-explicit unknown-enum policy. Non-optional, renamed-key, custom or
-version-dependent decoding remains decisions-required.
+declared synthesized-Codable struct. It requires retained old and new JSON
+payloads, an explicit nil missing-key default, synthesized omit-nil encoding,
+named compatibility tests, and a not-applicable unknown-enum policy. Explicit
+`CodingKeys`, custom Codable methods, non-optional fields, renamed keys, enum
+unknown-value policy, and version-dependent decoding remain decisions-required.
 
-The recipe-specific verifier binds the declaration and fixtures; post-change
-repository tests decode the retained old payload before atomic publication.
+The recipe-specific verifier binds the exact declaration, payload shapes, and
+test sources; post-change repository tests exercise old decode, nil encoding,
+new-payload encoding, and supported-value round trips before atomic publication.
 `add-stored-property@1` remains intentionally separate.
 
 Normative contract: [SA-SCENARIO-16](../../../swiftassist-executable-scenario-library-proposal-v0.1.md#sa-scenario-16--evolve-a-codable-model-compatibly).

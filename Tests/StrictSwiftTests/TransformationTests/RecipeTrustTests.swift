@@ -100,7 +100,7 @@ final class RecipeTrustTests: XCTestCase {
             ]
         )
         try policy.validate()
-        let approvedAt = Date()
+        let approvedAt = Date(timeIntervalSince1970: 1_786_000_000)
         let validUntil = approvedAt.addingTimeInterval(3_600)
         let payload = RecipeCandidateApprovalPayload(
             repositoryIdentity: policy.repositoryIdentity,
@@ -115,7 +115,10 @@ final class RecipeTrustTests: XCTestCase {
             identity: "reviewer",
             keyURL: reviewerKey.privateKey
         )
-        try RecipeCandidateApproval(payload: payload, signatures: [signature]).validate(policy: policy)
+        try RecipeCandidateApproval(payload: payload, signatures: [signature]).validate(
+            policy: policy,
+            now: approvedAt
+        )
 
         let altered = RecipeCandidateApprovalPayload(
             repositoryIdentity: policy.repositoryIdentity,
@@ -147,7 +150,7 @@ final class RecipeTrustTests: XCTestCase {
             ],
             requirements: .init(maximumCandidateApprovalLifetimeSeconds: 3_600)
         )
-        let now = Date()
+        let now = Date(timeIntervalSince1970: 1_786_000_000)
         let future = RecipeCandidateApprovalPayload(
             repositoryIdentity: policy.repositoryIdentity,
             trustPolicySHA256: policy.sha256,
@@ -281,14 +284,15 @@ final class RecipeTrustTests: XCTestCase {
         try writeJSON(manifest, to: manifestURL)
         try write("bound scenario bundle\n", to: package.appendingPathComponent("Scenarios/evidence.txt"))
 
-        let publishedAt = Date().addingTimeInterval(-5_000)
-        let admittedAt = Date().addingTimeInterval(-5_400)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let publishedAt = now.addingTimeInterval(-5_000)
+        let admittedAt = now.addingTimeInterval(-5_400)
         let approvalPayload = RecipeCandidateApprovalPayload(
             repositoryIdentity: policy.repositoryIdentity,
             trustPolicySHA256: policy.sha256,
             candidateAssessmentSHA256: manifest.candidateAssessmentSHA256,
-            approvedAt: Date().addingTimeInterval(-7_200),
-            validUntil: Date().addingTimeInterval(-3_600)
+            approvedAt: now.addingTimeInterval(-7_200),
+            validUntil: now.addingTimeInterval(-3_600)
         )
         let approvalSignature = try RecipeTrustSigner.sign(
             approvalPayload,
@@ -532,12 +536,14 @@ final class RecipeTrustTests: XCTestCase {
         let manifest = fixtureManifest()
         try writeJSON(manifest, to: package.appendingPathComponent("recipe.json"))
         try makeScenarioBundle(at: package.appendingPathComponent("Scenarios"), manifest: manifest)
+        // strictswift:ignore deterministic-code -- CLI subprocess intentionally validates against its real wall clock.
+        let approvalNow = Date()
         let approvalPayload = RecipeCandidateApprovalPayload(
             repositoryIdentity: policy.repositoryIdentity,
             trustPolicySHA256: policy.sha256,
             candidateAssessmentSHA256: manifest.candidateAssessmentSHA256,
-            approvedAt: Date(),
-            validUntil: Date().addingTimeInterval(3_600)
+            approvedAt: approvalNow,
+            validUntil: approvalNow.addingTimeInterval(3_600)
         )
         let approval = RecipeCandidateApproval(
             payload: approvalPayload,
@@ -604,12 +610,14 @@ final class RecipeTrustTests: XCTestCase {
         )
         try writeJSON(policy, to: root.appendingPathComponent(".swiftassist/recipe-trust-policy.json"))
         let assessmentHash = String(repeating: "a", count: 64)
+        // strictswift:ignore deterministic-code -- CLI subprocess intentionally validates against its real wall clock.
+        let approvalNow = Date()
         let approvalPayload = RecipeCandidateApprovalPayload(
             repositoryIdentity: policy.repositoryIdentity,
             trustPolicySHA256: policy.sha256,
             candidateAssessmentSHA256: assessmentHash,
-            approvedAt: Date(),
-            validUntil: Date().addingTimeInterval(3_600)
+            approvedAt: approvalNow,
+            validUntil: approvalNow.addingTimeInterval(3_600)
         )
         let approval = RecipeCandidateApproval(
             payload: approvalPayload,

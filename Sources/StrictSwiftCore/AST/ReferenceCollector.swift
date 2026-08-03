@@ -9,6 +9,21 @@ private struct ScopeEntry {
     var localTypes: [String: String] = [:]
 }
 
+/// Collects declarations before reference traversal so capitalization is never
+/// used to misclassify a same-file function as a type initializer.
+private final class DeclaredFunctionNameCollector: SyntaxVisitor {
+    var names: Set<String> = []
+
+    init() {
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        names.insert(node.name.text)
+        return .visitChildren
+    }
+}
+
 /// Walks the syntax tree and collects symbol references (usages)
 /// Used for dead code detection to identify which symbols are actually used
 public final class ReferenceCollector: SyntaxAnyVisitor {
@@ -16,6 +31,10 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
     private let fileURL: URL
     private let converter: SourceLocationConverter
     private let moduleName: String
+    private let declaredFunctionNames: Set<String>
+    /// Compiler predicates such as `canImport(UIKit)` describe build
+    /// configuration; their tokens are not Swift symbol uses.
+    private var compilationConditionRanges: [Swift.Range<Int>] = []
     
     /// Stack tracking the current scope hierarchy for context
     private var scopeStack: [ScopeEntry] = []
@@ -36,8 +55,11 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
         moduleName: String = "Unknown",
         converter: SourceLocationConverter? = nil
     ) {
+        let functionNames = DeclaredFunctionNameCollector()
+        functionNames.walk(tree)
         self.fileURL = fileURL
         self.moduleName = moduleName
+        self.declaredFunctionNames = functionNames.names
         self.converter = converter ?? SourceLocationConverter(fileName: fileURL.path, tree: tree)
         super.init(viewMode: .sourceAccurate)
     }
@@ -98,6 +120,11 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
         position: AbsolutePosition,
         inferredBaseType: String? = nil
     ) {
+        let offset = position.utf8Offset
+        guard !compilationConditionRanges.contains(where: { $0.contains(offset) }) else {
+            return
+        }
+
         // A property-wrapper projection such as `$draft` is a use of the
         // declared property `draft`. SwiftSyntax preserves the leading `$` in
         // DeclReferenceExprSyntax, while SymbolCollector records the source
@@ -151,7 +178,18 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
     }
     
     // MARK: - Scope Tracking Visitors
-    
+
+    public override func visit(_ node: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
+        if let condition = node.condition {
+            let lowerBound = condition.positionAfterSkippingLeadingTrivia.utf8Offset
+            let upperBound = condition.endPositionBeforeTrailingTrivia.utf8Offset
+            if lowerBound < upperBound {
+                compilationConditionRanges.append(lowerBound..<upperBound)
+            }
+        }
+        return .visitChildren
+    }
+
     public override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         pushScope(name: node.name.text, kind: .class)
         return .visitChildren
@@ -250,7 +288,9 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
            let calledExpr = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) {
             let name = calledExpr.baseName.text
             // If it starts with uppercase, it's likely a type initializer
-            if let firstChar = name.first, firstChar.isUppercase {
+            if let firstChar = name.first,
+               firstChar.isUppercase,
+               !declaredFunctionNames.contains(name) {
                 return name
             }
         }
@@ -289,23 +329,7 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
         
         // Handle different call patterns
         if let declRef = calledExpr.as(DeclReferenceExprSyntax.self) {
-            // Simple call: foo() or Type()
-            let name = declRef.baseName.text
-            
-            // Check if it looks like a type (uppercase first letter) - likely initializer
-            let kind: ReferenceKind
-            if let firstChar = name.first, firstChar.isUppercase {
-                kind = .initializer
-            } else {
-                kind = .functionCall
-            }
-            
-            recordReference(
-                name: name,
-                fullExpression: name,
-                kind: kind,
-                position: declRef.position
-            )
+            recordSimpleCall(declRef)
         } else if let memberAccess = calledExpr.as(MemberAccessExprSyntax.self) {
             // Method call: obj.method() or Type.staticMethod()
             let memberName = memberAccess.declName.baseName.text
@@ -383,6 +407,18 @@ public final class ReferenceCollector: SyntaxAnyVisitor {
         }
         
         return .visitChildren
+    }
+
+    private func recordSimpleCall(_ reference: DeclReferenceExprSyntax) {
+        let name = reference.baseName.text
+        let looksLikeInitializer = name.first?.isUppercase == true
+            && !declaredFunctionNames.contains(name)
+        recordReference(
+            name: name,
+            fullExpression: name,
+            kind: looksLikeInitializer ? .initializer : .functionCall,
+            position: reference.position
+        )
     }
     
     public override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {

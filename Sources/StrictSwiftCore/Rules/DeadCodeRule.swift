@@ -198,11 +198,6 @@ public final class DeadCodeRule: Rule, Sendable {
         // Add suggested fix based on symbol kind
         builder = builder.suggestFix(suggestedFixFor(symbol, confidence: confidence))
         
-        // Add structured fix for removal
-        if let structuredFix = createStructuredFix(for: symbol, confidence: confidence) {
-            builder = builder.addStructuredFix(structuredFix)
-        }
-        
         return builder.build()
     }
     
@@ -216,23 +211,13 @@ public final class DeadCodeRule: Rule, Sendable {
     
     private func describeSymbolKind(_ kind: SymbolKind) -> String {
         switch kind {
-        case .class: return "Class"
-        case .struct: return "Struct"
-        case .enum: return "Enum"
-        case .protocol: return "Protocol"
-        case .actor: return "Actor"
-        case .function: return "Function"
         case .variable: return "Property"
-        case .initializer: return "Initializer"
         case .typeAlias: return "Type alias"
         case .case: return "Enum case"
-        case .subscript: return "Subscript"
-        case .operator: return "Operator"
         case .precedenceGroup: return "Precedence group"
-        case .macro: return "Macro"
-        case .extension: return "Extension"
-        case .deinitializer: return "Deinitializer"
         case .associatedType: return "Associated type"
+        default:
+            return kind.rawValue.prefix(1).uppercased() + String(kind.rawValue.dropFirst())
         }
     }
     
@@ -268,37 +253,4 @@ public final class DeadCodeRule: Rule, Sendable {
         }
     }
     
-    // MARK: - Structured Fixes
-    
-    private func createStructuredFix(for symbol: Symbol, confidence: DeadCodeConfidence) -> StructuredFix? {
-        // Only provide structured fixes for high/medium confidence
-        guard confidence >= .medium else { return nil }
-        
-        let symbolKindDescription = describeSymbolKind(symbol.kind).lowercased()
-        let title = "Remove unused \(symbolKindDescription) '\(symbol.name)'"
-        
-        // Create a text edit to mark the location
-        // Note: Full removal requires knowing the extent of the declaration.
-        // For now, we create a marker edit. A more sophisticated
-        // approach would parse to find the full declaration extent.
-        let range = SourceRange(
-            startLine: symbol.location.line,
-            startColumn: symbol.location.column,
-            endLine: symbol.location.line,
-            endColumn: symbol.location.column,
-            file: symbol.location.file.path
-        )
-        
-        let edit = TextEdit(range: range, newText: "")
-        
-        return StructuredFix(
-            title: title,
-            kind: .removeCode,
-            edits: [edit],
-            isPreferred: confidence == .high,
-            safety: .reviewRequired,
-            description: "Remove the unused \(symbolKindDescription) declaration",
-            ruleId: id
-        )
-    }
 }

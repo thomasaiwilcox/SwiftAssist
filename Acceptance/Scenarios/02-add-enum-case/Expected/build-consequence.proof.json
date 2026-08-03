@@ -48,6 +48,10 @@
       "status" : "passed"
     },
     {
+      "name" : "exact-enum-case-declaration",
+      "status" : "passed"
+    },
+    {
       "name" : "idempotence",
       "status" : "passed"
     },

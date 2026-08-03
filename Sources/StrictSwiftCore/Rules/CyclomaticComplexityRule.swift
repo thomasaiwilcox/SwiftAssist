@@ -7,6 +7,8 @@ import SwiftSyntax
 /// non-default switch label, `catch`, ternary expression, and `&&`/`||`
 /// operator in the callable body. Nested declared callables are measured
 /// separately; closure bodies are excluded from their enclosing callable.
+/// Compiler-exhaustive functions containing only a switch mapping can be
+/// ignored without weakening the switch into a lookup table.
 public final class CyclomaticComplexityRule: Rule {
     public var id: String { "cyclomatic-complexity" }
     public var name: String { "Cyclomatic Complexity" }
@@ -35,7 +37,11 @@ public final class CyclomaticComplexityRule: Rule {
             severity: configuration.severity,
             checkAccessors: configuration.parameter("checkAccessors", defaultValue: false),
             checkInitializers: configuration.parameter("checkInitializers", defaultValue: true),
-            excludeTestFunctions: configuration.parameter("excludeTestFunctions", defaultValue: true)
+            excludeTestFunctions: configuration.parameter("excludeTestFunctions", defaultValue: true),
+            ignoreSingleSwitchMappings: configuration.parameter(
+                "ignoreSingleSwitchMappings",
+                defaultValue: true
+            )
         )
         collector.walk(sourceFile.tree)
         return collector.violations
@@ -53,6 +59,7 @@ private final class CyclomaticCallableCollector: SyntaxVisitor {
     private let checkAccessors: Bool
     private let checkInitializers: Bool
     private let excludeTestFunctions: Bool
+    private let ignoreSingleSwitchMappings: Bool
     private(set) var violations: [Violation] = []
 
     init(
@@ -61,7 +68,8 @@ private final class CyclomaticCallableCollector: SyntaxVisitor {
         severity: DiagnosticSeverity,
         checkAccessors: Bool,
         checkInitializers: Bool,
-        excludeTestFunctions: Bool
+        excludeTestFunctions: Bool,
+        ignoreSingleSwitchMappings: Bool
     ) {
         self.sourceFile = sourceFile
         self.maximum = maximum
@@ -69,26 +77,47 @@ private final class CyclomaticCallableCollector: SyntaxVisitor {
         self.checkAccessors = checkAccessors
         self.checkInitializers = checkInitializers
         self.excludeTestFunctions = excludeTestFunctions
+        self.ignoreSingleSwitchMappings = ignoreSingleSwitchMappings
         super.init(viewMode: .sourceAccurate)
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         if let body = node.body, !shouldSkip(name: node.name.text) {
-            record(body: body, name: node.name.text, construct: "func \(node.name.text)", at: node)
+            let returnType = node.signature.returnClause?.type.trimmedDescription
+            let returnsValue = returnType != nil && returnType != "Void" && returnType != "()"
+            record(
+                body: body,
+                name: node.name.text,
+                construct: "func \(node.name.text)",
+                allowsSingleSwitchMapping: returnsValue,
+                at: node
+            )
         }
         return .visitChildren
     }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         if checkInitializers, let body = node.body {
-            record(body: body, name: "init", construct: "init", at: node)
+            record(
+                body: body,
+                name: "init",
+                construct: "init",
+                allowsSingleSwitchMapping: false,
+                at: node
+            )
         }
         return .visitChildren
     }
 
     override func visit(_ node: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         if checkInitializers, let body = node.body {
-            record(body: body, name: "deinit", construct: "deinit", at: node)
+            record(
+                body: body,
+                name: "deinit",
+                construct: "deinit",
+                allowsSingleSwitchMapping: false,
+                at: node
+            )
         }
         return .visitChildren
     }
@@ -96,7 +125,13 @@ private final class CyclomaticCallableCollector: SyntaxVisitor {
     override func visit(_ node: AccessorDeclSyntax) -> SyntaxVisitorContinueKind {
         if checkAccessors, let body = node.body {
             let name = "\(node.accessorSpecifier.text) accessor"
-            record(body: body, name: name, construct: name, at: node)
+            record(
+                body: body,
+                name: name,
+                construct: name,
+                allowsSingleSwitchMapping: false,
+                at: node
+            )
         }
         return .visitChildren
     }
@@ -111,8 +146,14 @@ private final class CyclomaticCallableCollector: SyntaxVisitor {
         body: CodeBlockSyntax,
         name: String,
         construct: String,
+        allowsSingleSwitchMapping: Bool,
         at declaration: some SyntaxProtocol
     ) {
+        if ignoreSingleSwitchMappings,
+           allowsSingleSwitchMapping,
+           SingleSwitchMappingRecognizer.matches(body) {
+            return
+        }
         let analyzer = CallableCyclomaticAnalyzer()
         analyzer.walk(body)
         guard analyzer.complexity > maximum else { return }
@@ -127,15 +168,84 @@ private final class CyclomaticCallableCollector: SyntaxVisitor {
             .suggestFix("Reduce the number of independent control-flow paths")
             .severity(severity)
             .matchedConstruct(construct)
+            .stableIdentityKey(
+                CallableFindingIdentity.key(
+                    for: declaration,
+                    body: body,
+                    sourceFile: sourceFile
+                )
+            )
             .addSupportingContext(key: "complexity", value: String(analyzer.complexity))
+            .addSupportingContext(key: "decisionBreakdown", value: analyzer.decisionBreakdown)
             .addSupportingContext(key: "maximum", value: String(maximum))
             .build()
         )
     }
 }
 
+/// Recognizes the narrow declarative shape where cyclomatic complexity is a
+/// poor maintenance signal: a callable whose entire body is one switch and
+/// every case produces exactly one value. Keeping the switch preserves the
+/// compiler's exhaustiveness checking.
+private enum SingleSwitchMappingRecognizer {
+    static func matches(_ body: CodeBlockSyntax) -> Bool {
+        guard body.statements.count == 1,
+              let statement = body.statements.first,
+              let switchExpression = switchExpression(in: statement.item),
+              !switchExpression.cases.isEmpty else {
+            return false
+        }
+
+        return switchExpression.cases.allSatisfy { element in
+            guard let switchCase = element.as(SwitchCaseSyntax.self),
+                  switchCase.statements.count == 1,
+                  let result = switchCase.statements.first else {
+                return false
+            }
+            return result.item.is(ReturnStmtSyntax.self) ||
+                result.item.is(ExpressionStmtSyntax.self) ||
+                result.item.as(ExprSyntax.self) != nil
+        }
+    }
+
+    private static func switchExpression(
+        in item: CodeBlockItemSyntax.Item
+    ) -> SwitchExprSyntax? {
+        if let direct = item.as(SwitchExprSyntax.self) {
+            return direct
+        }
+        return item.as(ExpressionStmtSyntax.self)?.expression.as(SwitchExprSyntax.self)
+    }
+}
+
 private final class CallableCyclomaticAnalyzer: SyntaxVisitor {
-    private(set) var complexity = 1
+    private var ifCount = 0
+    private var guardCount = 0
+    private var loopCount = 0
+    private var switchCaseCount = 0
+    private var catchCount = 0
+    private var ternaryCount = 0
+    private var booleanOperatorCount = 0
+
+    var complexity: Int {
+        1 + ifCount + guardCount + loopCount + switchCaseCount + catchCount +
+            ternaryCount + booleanOperatorCount
+    }
+
+    var decisionBreakdown: String {
+        [
+            ("if", ifCount),
+            ("guard", guardCount),
+            ("loop", loopCount),
+            ("switch-case", switchCaseCount),
+            ("catch", catchCount),
+            ("ternary", ternaryCount),
+            ("boolean", booleanOperatorCount),
+        ]
+        .filter { $0.1 > 0 }
+        .map { "\($0.0)=\($0.1)" }
+        .joined(separator: ",")
+    }
 
     init() {
         super.init(viewMode: .sourceAccurate)
@@ -148,48 +258,56 @@ private final class CallableCyclomaticAnalyzer: SyntaxVisitor {
     override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
 
     override func visit(_ node: IfExprSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        ifCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: GuardStmtSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        guardCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        loopCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: RepeatStmtSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        loopCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        loopCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: SwitchCaseLabelSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        switchCaseCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: CatchClauseSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        catchCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: TernaryExprSyntax) -> SyntaxVisitorContinueKind {
-        complexity += 1
+        ternaryCount += 1
+        return .visitChildren
+    }
+
+    // SwiftParser emits the unresolved form until operator folding/type
+    // checking. Analysis runs on that syntax tree, so this is the form seen
+    // for ordinary source ternaries.
+    override func visit(_ node: UnresolvedTernaryExprSyntax) -> SyntaxVisitorContinueKind {
+        ternaryCount += 1
         return .visitChildren
     }
 
     override func visit(_ node: BinaryOperatorExprSyntax) -> SyntaxVisitorContinueKind {
         if node.operator.text == "&&" || node.operator.text == "||" {
-            complexity += 1
+            booleanOperatorCount += 1
         }
         return .visitChildren
     }

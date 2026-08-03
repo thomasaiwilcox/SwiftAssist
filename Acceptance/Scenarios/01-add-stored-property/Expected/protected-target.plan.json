@@ -68,7 +68,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-stored-property@1",
-  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
   "schema" : 2,
   "sourceSnapshotSHA256" : "13349c9ec94e00abcec86fed678dbab163d9dce230fee5c81f33a57e9875acda",
   "topologySHA256" : "70539dc4c14e870d4ad2a39f56c8a33f2195400ab7889b319a4998b8574244c5",

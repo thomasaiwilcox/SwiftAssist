@@ -28,6 +28,7 @@ public struct IndexedReference: Codable, Hashable, Sendable {
     public let name: String
     public let expression: String
     public let kind: ReferenceKind
+    public let inferredBaseType: String?
     public let path: String
     public let line: Int
     public let column: Int
@@ -114,6 +115,7 @@ public struct SourceDocumentIndex: Sendable {
                     name: reference.referencedName,
                     expression: reference.fullExpression,
                     kind: reference.kind,
+                    inferredBaseType: reference.inferredBaseType,
                     path: relativePath,
                     line: reference.location.line,
                     column: reference.location.column,
@@ -145,18 +147,50 @@ public struct SourceDocumentIndex: Sendable {
     }
 
     public func declarations(matching query: String) -> [IndexedDeclaration] {
-        declarations.filter {
+        let exact = declarations.filter {
             $0.id == query || $0.qualifiedName == query || $0.name == query
+        }
+        if !exact.isEmpty { return exact }
+        guard let selector = Self.callableSelector(in: query) else { return [] }
+        return declarations.filter {
+            $0.qualifiedName == selector.base && $0.argumentLabels == selector.argumentLabels
         }
     }
 
     public func references(to query: String) -> [IndexedReference] {
-        let leaf = query.split(separator: ".").last.map(String.init) ?? query
-        return references.filter { $0.name == leaf || $0.expression == query }
+        let baseQuery = Self.callableSelector(in: query)?.base ?? query
+        let leaf = baseQuery.split(separator: ".").last.map(String.init) ?? baseQuery
+        guard baseQuery.contains("."), let separator = baseQuery.lastIndex(of: ".") else {
+            return references.filter { $0.name == leaf || $0.expression == baseQuery }
+        }
+        let owner = String(baseQuery[..<separator])
+        let declarationKinds = Set(declarations(matching: query).map(\.kind))
+        if leaf == "init", declarationKinds.contains(.initializer) {
+            let ownerLeaf = owner.split(separator: ".").last.map(String.init) ?? owner
+            return references.filter {
+                $0.kind == .initializer &&
+                    ($0.name == ownerLeaf || $0.expression == owner || $0.expression == ownerLeaf)
+            }
+        }
+        return references.filter { reference in
+            reference.name == leaf &&
+                (declarationKinds.isEmpty || declarationKinds.contains {
+                    Self.reference(reference.kind, matches: $0)
+                }) &&
+                self.reference(reference, matchesOwner: owner, member: leaf)
+        }
     }
 
     public func constructionSites(of typeName: String) -> [IndexedReference] {
-        references(to: typeName).filter { $0.kind == .initializer || $0.kind == .functionCall }
+        let declarations = declarations(matching: typeName)
+        if declarations.contains(where: { $0.kind == .initializer }) {
+            return references(to: typeName).filter { $0.kind == .initializer }
+        }
+        if !declarations.isEmpty,
+           !declarations.contains(where: { Self.constructibleKinds.contains($0.kind) }) {
+            return []
+        }
+        return references(to: typeName).filter { $0.kind == .initializer }
     }
 
     public func conformers(of protocolName: String) -> [IndexedConformance] {
@@ -164,12 +198,104 @@ public struct SourceDocumentIndex: Sendable {
     }
 
     public func tests(relatedTo query: String) -> [IndexedDeclaration] {
-        let referencedPaths = Set(references(to: query).map(\.path))
-        return declarations.filter {
-            $0.sourceRole == .test && (referencedPaths.contains($0.path) ||
-                $0.name.localizedCaseInsensitiveContains(query))
+        let references = references(to: query)
+        let testDeclarations = declarations.filter { $0.sourceRole == .test }
+        var relatedIDs: Set<String> = []
+        for reference in references {
+            let candidates = testDeclarations.filter {
+                $0.path == reference.path &&
+                    (reference.scope == $0.qualifiedName ||
+                        reference.scope.hasPrefix("\($0.qualifiedName)."))
+            }
+            if let nearest = candidates.max(by: {
+                $0.qualifiedName.split(separator: ".").count <
+                    $1.qualifiedName.split(separator: ".").count
+            }) {
+                relatedIDs.insert(nearest.id)
+            }
+        }
+        let directlyRelated = testDeclarations.filter { relatedIDs.contains($0.id) }
+        if !directlyRelated.isEmpty { return directlyRelated }
+        let baseQuery = Self.callableSelector(in: query)?.base ?? query
+        return testDeclarations.filter {
+            if baseQuery.contains(".") {
+                return Self.isExplicitlyNamedTest($0, for: baseQuery)
+            }
+            return $0.name.localizedCaseInsensitiveContains(baseQuery)
         }
     }
+
+    private static func callableSelector(
+        in query: String
+    ) -> (base: String, argumentLabels: [String])? {
+        guard query.hasSuffix(")"),
+              let open = query.lastIndex(of: "(") else {
+            return nil
+        }
+        let base = String(query[..<open])
+        guard !base.isEmpty else { return nil }
+        let labelsText = query[query.index(after: open)..<query.index(before: query.endIndex)]
+        if labelsText.isEmpty { return (base, []) }
+        guard labelsText.last == ":" else { return nil }
+        let labels = labelsText.split(separator: ":", omittingEmptySubsequences: true).map(String.init)
+        return labels.isEmpty ? nil : (base, labels)
+    }
+
+    private static func isExplicitlyNamedTest(
+        _ declaration: IndexedDeclaration,
+        for query: String
+    ) -> Bool {
+        guard declaration.kind == .function else { return false }
+        let isTestDeclaration = declaration.name.lowercased().hasPrefix("test") ||
+            declaration.attributes.contains { attribute in
+                attribute.split(separator: ".").last == "Test"
+            }
+        guard isTestDeclaration else { return false }
+        let queryParts = query.split(separator: ".").map(String.init)
+        let declarationParts = declaration.qualifiedName.split(separator: ".").map(String.init)
+        guard queryParts.count >= 2,
+              declarationParts.count >= 2 else { return false }
+        let owner = queryParts[queryParts.count - 2]
+        let testContainer = declarationParts[declarationParts.count - 2]
+        let testWords = Set(identifierWords(declaration.name).filter { $0 != "test" })
+        let containerNamesOwner =
+            testContainer.caseInsensitiveCompare(owner + "Tests") == .orderedSame ||
+            testContainer.caseInsensitiveCompare(owner + "Test") == .orderedSame
+        let testNameNamesOwner = Set(identifierWords(owner)).isSubset(of: testWords)
+        guard containerNamesOwner || testNameNamesOwner else {
+            return false
+        }
+        let memberWords = identifierWords(queryParts[queryParts.count - 1]).filter {
+            !indirectTestVerbWords.contains($0)
+        }
+        guard !memberWords.isEmpty else { return false }
+        if memberWords.count == 1 {
+            return declaration.name.lowercased().hasPrefix("test" + memberWords[0])
+        }
+        return Set(memberWords).isSubset(of: testWords)
+    }
+
+    private static func identifierWords(_ value: String) -> [String] {
+        var words: [String] = []
+        var current = ""
+        for character in value {
+            if character == "_" || character == "-" {
+                if !current.isEmpty { words.append(current.lowercased()) }
+                current = ""
+            } else if character.isUppercase, !current.isEmpty {
+                words.append(current.lowercased())
+                current = String(character)
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.isEmpty { words.append(current.lowercased()) }
+        return words
+    }
+
+    private static let indirectTestVerbWords: Set<String> = [
+        "execute", "handle", "invoke", "perform", "run",
+    ]
 
     private static func declarationOrder(_ lhs: IndexedDeclaration, _ rhs: IndexedDeclaration) -> Bool {
         (lhs.qualifiedName, lhs.path, lhs.line, lhs.column, lhs.id) <
@@ -179,6 +305,58 @@ public struct SourceDocumentIndex: Sendable {
     private static func referenceOrder(_ lhs: IndexedReference, _ rhs: IndexedReference) -> Bool {
         (lhs.name, lhs.path, lhs.line, lhs.column, lhs.expression) <
             (rhs.name, rhs.path, rhs.line, rhs.column, rhs.expression)
+    }
+
+    private func reference(
+        _ reference: IndexedReference,
+        matchesOwner owner: String,
+        member: String
+    ) -> Bool {
+        let ownerLeaf = owner.split(separator: ".").last.map(String.init) ?? owner
+        if let base = reference.inferredBaseType,
+           base == owner || base == ownerLeaf || owner.hasSuffix(".\(base)") {
+            return true
+        }
+        let expression = reference.expression.filter { !$0.isWhitespace }
+        let ownerMatches = expression == "\(owner).\(member)" ||
+            (expression.hasPrefix("\(owner)(") && expression.hasSuffix(").\(member)"))
+        let ownerLeafMatches = expression == "\(ownerLeaf).\(member)" ||
+            (expression.hasPrefix("\(ownerLeaf)(") && expression.hasSuffix(").\(member)"))
+        if ownerMatches || ownerLeafMatches { return true }
+        return reference.expression == member &&
+            (reference.scope == owner || reference.scope.hasPrefix("\(owner).") ||
+                reference.scope == ownerLeaf || reference.scope.hasPrefix("\(ownerLeaf)."))
+    }
+
+    private static let constructibleKinds: Set<SymbolKind> = [
+        .class, .struct, .enum, .actor, .typeAlias,
+    ]
+
+    private static func reference(_ referenceKind: ReferenceKind, matches symbolKind: SymbolKind) -> Bool {
+        switch symbolKind {
+        case .class, .struct, .enum, .protocol, .actor, .extension,
+                .typeAlias, .associatedType:
+            switch referenceKind {
+            case .typeReference, .initializer, .inheritance,
+                    .conformance, .extensionTarget, .genericArgument:
+                return true
+            default:
+                return false
+            }
+        case .function, .operator, .macro:
+            return referenceKind == .functionCall
+        case .variable:
+            return referenceKind == .propertyAccess || referenceKind == .identifier ||
+                referenceKind == .enumCase
+        case .case:
+            return referenceKind == .enumCase || referenceKind == .propertyAccess
+        case .initializer:
+            return referenceKind == .initializer
+        case .subscript:
+            return referenceKind == .propertyAccess || referenceKind == .functionCall
+        case .deinitializer, .precedenceGroup:
+            return false
+        }
     }
 }
 

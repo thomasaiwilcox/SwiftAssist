@@ -90,6 +90,53 @@ final class ActorIsolationRuleTests: XCTestCase {
         }
     }
 
+    func testMainActorIsolationDoesNotLeakToFollowingDeclarations() async throws {
+        let source = """
+        @MainActor
+        func updateUI() {}
+
+        func performBackgroundWork() {
+            Task.detached {
+                print("background")
+            }
+        }
+        """
+
+        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+        let rule = ActorIsolationRule()
+
+        let violations = await rule.analyze(sourceFile, in: context)
+
+        XCTAssertTrue(
+            violations.isEmpty,
+            "A declaration following @MainActor must not inherit its isolation: \(violations)"
+        )
+    }
+
+    func testUncheckedSendableRequiresExplicitSafetyJustification() async throws {
+        let source = """
+        final class MissingRationale:
+            // This type is used across tasks.
+            @unchecked Sendable {}
+
+        // SAFETY: Instances are immutable after initialization.
+        final class DocumentedConformance: @unchecked Sendable {}
+        """
+
+        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+        let rule = ActorIsolationRule()
+
+        let violations = await rule.analyze(sourceFile, in: context)
+        let undocumentedConformances = violations.filter {
+            $0.message.contains("@unchecked Sendable conformance")
+        }
+
+        XCTAssertEqual(undocumentedConformances.count, 1)
+        XCTAssertEqual(undocumentedConformances.first?.location.line, 3)
+    }
+
     func testActorIsolationRuleDetectsNonisolatedBypass() async throws {
         // Create test source with nonisolated function that accesses self
         // The rule detects nonisolated functions that have 'self.' in their body
@@ -221,8 +268,7 @@ final class ActorIsolationRuleTests: XCTestCase {
         // Run analysis
         let violations = await rule.analyze(sourceFile, in: context)
 
-        // Pattern matching might detect some patterns, but this is acceptable
-        XCTAssertTrue(violations.count >= 0)
+        XCTAssertTrue(violations.isEmpty, "Safe actor code should not produce violations: \(violations)")
     }
 
     func testActorIsolationRuleLocationAccuracy() async throws {

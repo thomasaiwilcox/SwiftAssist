@@ -14,8 +14,14 @@ private struct TransformationJournal: Codable {
     let projectRoot: String
     let projectRootSHA256: String
     let createdAt: Date
-    var status: String
+    var status: TransformationJournalStatus
     let entries: [TransformationJournalEntry]
+}
+
+private enum TransformationJournalStatus: String, Codable {
+    case prepared
+    case publishing
+    case complete
 }
 
 struct CampaignOperation: Sendable {
@@ -44,37 +50,13 @@ enum CampaignTransaction {
         }
         let backupDirectory = journalDirectory.appendingPathComponent("backups", isDirectory: true)
         try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
-        var entries: [TransformationJournalEntry] = []
+        let entries: [TransformationJournalEntry]
         do {
-            for (index, operation) in operations.enumerated() {
-                let url = try containedURL(operation.path, root: root, allowMissing: operation.kind == .create)
-                let existed = FileManager.default.fileExists(atPath: url.path)
-                let original = existed ? try Data(contentsOf: url) : nil
-                if let expected = operation.expectedSHA256 {
-                    guard let original, SHA256Digest.hexDigest(original) == expected else {
-                        throw TransformationError.staleWorkspace
-                    }
-                } else if existed {
-                    throw TransformationError.staleWorkspace
-                }
-                let backup = existed ? "\(index).source" : nil
-                if let original, let backup {
-                    try original.write(to: backupDirectory.appendingPathComponent(backup), options: .atomic)
-                }
-                let attributes = existed
-                    ? try? FileManager.default.attributesOfItem(atPath: url.path)
-                    : nil
-                entries.append(
-                    TransformationJournalEntry(
-                        operationID: operation.id,
-                        path: operation.path,
-                        existed: existed,
-                        originalSHA256: original.map(SHA256Digest.hexDigest),
-                        backupFile: backup,
-                        permissions: attributes?[.posixPermissions] as? Int
-                    )
-                )
-            }
+            entries = try prepareEntries(
+                operations: operations,
+                root: root,
+                backupDirectory: backupDirectory
+            )
         } catch {
             try? FileManager.default.removeItem(at: journalDirectory)
             throw error
@@ -84,42 +66,15 @@ enum CampaignTransaction {
             projectRoot: root.path,
             projectRootSHA256: SHA256Digest.hexDigest(root.path),
             createdAt: Date(),
-            status: "prepared",
+            status: .prepared,
             entries: entries
         )
         do {
             try write(journal, directory: journalDirectory)
-            journal.status = "publishing"
+            journal.status = .publishing
             try write(journal, directory: journalDirectory)
-            for operation in operations {
-                let url = try containedURL(operation.path, root: root, allowMissing: operation.kind == .create)
-                switch operation.kind {
-                case .create, .replace:
-                    guard let data = operation.output,
-                          let expected = operation.outputSHA256,
-                          SHA256Digest.hexDigest(data) == expected else {
-                        throw TransformationError.invalidPlan(
-                            "operation '\(operation.id)' has invalid output content"
-                        )
-                    }
-                    try FileManager.default.createDirectory(
-                        at: url.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    try data.write(to: url, options: .atomic)
-                    if let permissions = entries.first(where: { $0.operationID == operation.id })?.permissions {
-                        try FileManager.default.setAttributes(
-                            [.posixPermissions: permissions],
-                            ofItemAtPath: url.path
-                        )
-                    }
-                case .delete:
-                    if FileManager.default.fileExists(atPath: url.path) {
-                        try FileManager.default.removeItem(at: url)
-                    }
-                }
-            }
-            journal.status = "complete"
+            try publish(operations: operations, entries: entries, root: root)
+            journal.status = .complete
             try write(journal, directory: journalDirectory)
             try FileManager.default.removeItem(at: journalDirectory)
             return operations.map(\.id)
@@ -151,8 +106,111 @@ enum CampaignTransaction {
               journal.projectRootSHA256 == SHA256Digest.hexDigest(root.path) else {
             throw TransformationError.transactionFailed("journal does not belong to this project")
         }
-        try restore(journal: journal, directory: directory)
+        switch journal.status {
+        case .prepared, .complete:
+            try FileManager.default.removeItem(at: directory)
+        case .publishing:
+            try restore(journal: journal, directory: directory)
+        }
         return true
+    }
+
+    private static func prepareEntries(
+        operations: [CampaignOperation],
+        root: URL,
+        backupDirectory: URL
+    ) throws -> [TransformationJournalEntry] {
+        var entries: [TransformationJournalEntry] = []
+        entries.reserveCapacity(operations.count)
+        for (index, operation) in operations.enumerated() {
+            let url = try containedURL(
+                operation.path,
+                root: root,
+                allowMissing: operation.kind == .create
+            )
+            let existed = FileManager.default.fileExists(atPath: url.path)
+            let original = existed ? try Data(contentsOf: url) : nil
+            try validateOriginal(original, expectedSHA256: operation.expectedSHA256)
+            let backup = existed ? "\(index).source" : nil
+            if let original, let backup {
+                try original.write(
+                    to: backupDirectory.appendingPathComponent(backup),
+                    options: .atomic
+                )
+            }
+            let attributes = existed
+                ? try? FileManager.default.attributesOfItem(atPath: url.path)
+                : nil
+            entries.append(
+                TransformationJournalEntry(
+                    operationID: operation.id,
+                    path: operation.path,
+                    existed: existed,
+                    originalSHA256: original.map(SHA256Digest.hexDigest),
+                    backupFile: backup,
+                    permissions: attributes?[.posixPermissions] as? Int
+                )
+            )
+        }
+        return entries
+    }
+
+    private static func validateOriginal(
+        _ original: Data?,
+        expectedSHA256: String?
+    ) throws {
+        if let expectedSHA256 {
+            guard let original,
+                  SHA256Digest.hexDigest(original) == expectedSHA256 else {
+                throw TransformationError.staleWorkspace
+            }
+        } else if original != nil {
+            throw TransformationError.staleWorkspace
+        }
+    }
+
+    private static func publish(
+        operations: [CampaignOperation],
+        entries: [TransformationJournalEntry],
+        root: URL
+    ) throws {
+        for (operation, entry) in zip(operations, entries) {
+            let url = try containedURL(
+                operation.path,
+                root: root,
+                allowMissing: operation.kind == .create
+            )
+            switch operation.kind {
+            case .create, .replace:
+                let data = try validatedOutput(for: operation)
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try data.write(to: url, options: .atomic)
+                if let permissions = entry.permissions {
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: permissions],
+                        ofItemAtPath: url.path
+                    )
+                }
+            case .delete:
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            }
+        }
+    }
+
+    private static func validatedOutput(for operation: CampaignOperation) throws -> Data {
+        guard let data = operation.output,
+              let expected = operation.outputSHA256,
+              SHA256Digest.hexDigest(data) == expected else {
+            throw TransformationError.invalidPlan(
+                "operation '\(operation.id)' has invalid output content"
+            )
+        }
+        return data
     }
 
     private static func restore(journal: TransformationJournal, directory: URL) throws {

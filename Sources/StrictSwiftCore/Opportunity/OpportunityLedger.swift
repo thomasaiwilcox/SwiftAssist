@@ -417,11 +417,46 @@ public struct OpportunityLedger: Sendable {
         eventsByHash: [String: OpportunityStoredEvent]
     ) throws {
         let payload = event.payload
-        let referencedObservations = event.payload.observationSHA256 +
-            event.payload.assignments.map(\.observationSHA256)
+        let referencedObservations = payload.observationSHA256 +
+            payload.assignments.map(\.observationSHA256)
+        try validateObservationReferences(
+            referencedObservations,
+            payload: payload,
+            observationsByHash: observationsByHash
+        )
+        try validateAssessmentReference(payload, assessmentsByHash: assessmentsByHash)
+        try validateTopicReference(
+            payload,
+            observationsByHash: observationsByHash,
+            eventsByHash: eventsByHash
+        )
+        try validateSupersessionReference(payload, eventsByHash: eventsByHash)
+        try validateAttachmentReference(payload.attachment)
+    }
+
+    private func validateObservationReferences(
+        _ referencedObservations: [String],
+        payload: OpportunityEventPayload,
+        observationsByHash: [String: OpportunityStoredObservation]
+    ) throws {
         guard referencedObservations.allSatisfy({ observationsByHash[$0] != nil }) else {
             throw OpportunityDocumentError.artifactMismatch("event references an absent observation")
         }
+        guard [.observationRecorded, .evidenceAttached, .implementationMarkedExemplary]
+            .contains(payload.kind) else { return }
+        guard referencedObservations.allSatisfy({
+            observationsByHash[$0]?.value.topic == payload.topic
+        }) else {
+            throw OpportunityDocumentError.artifactMismatch(
+                "event observation belongs to a different topic"
+            )
+        }
+    }
+
+    private func validateAssessmentReference(
+        _ payload: OpportunityEventPayload,
+        assessmentsByHash: [String: OpportunityStoredAssessment]
+    ) throws {
         if let assessment = payload.assessmentSHA256 {
             guard let stored = assessmentsByHash[assessment] else {
                 throw OpportunityDocumentError.artifactMismatch("event references an absent assessment")
@@ -432,16 +467,13 @@ public struct OpportunityLedger: Sendable {
                 )
             }
         }
-        if [.observationRecorded, .evidenceAttached, .implementationMarkedExemplary]
-            .contains(payload.kind) {
-            guard referencedObservations.allSatisfy({
-                observationsByHash[$0]?.value.topic == payload.topic
-            }) else {
-                throw OpportunityDocumentError.artifactMismatch(
-                    "event observation belongs to a different topic"
-                )
-            }
-        }
+    }
+
+    private func validateTopicReference(
+        _ payload: OpportunityEventPayload,
+        observationsByHash: [String: OpportunityStoredObservation],
+        eventsByHash: [String: OpportunityStoredEvent]
+    ) throws {
         let knownTopics = Set(observationsByHash.values.map { $0.value.topic })
             .union(eventsByHash.values.compactMap { $0.value.payload.targetTopic })
             .union(eventsByHash.values.flatMap { $0.value.payload.assignments.map(\.topic) })
@@ -462,6 +494,12 @@ public struct OpportunityLedger: Sendable {
                 throw OpportunityDocumentError.artifactMismatch("event topic is absent")
             }
         }
+    }
+
+    private func validateSupersessionReference(
+        _ payload: OpportunityEventPayload,
+        eventsByHash: [String: OpportunityStoredEvent]
+    ) throws {
         if let superseded = payload.supersedesEventSHA256 {
             guard let prior = eventsByHash[superseded] else {
                 throw OpportunityDocumentError.artifactMismatch("event supersedes an absent event")
@@ -473,19 +511,20 @@ public struct OpportunityLedger: Sendable {
                 )
             }
         }
-        if let attachment = event.payload.attachment,
-           let path = attachment.repositoryRelativePath {
-            try TransformationPathValidator.validate(path)
-            let url = projectRoot.appendingPathComponent(path).standardizedFileURL
-            guard url.path.hasPrefix(projectRoot.path + "/") else {
-                throw OpportunityDocumentError.unsafePath(path)
-            }
-            if FileManager.default.fileExists(atPath: url.path) {
-                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                guard values.isRegularFile == true, values.isSymbolicLink != true,
-                      SHA256Digest.hexDigest(try Data(contentsOf: url)) == attachment.contentSHA256 else {
-                    throw OpportunityDocumentError.artifactMismatch("attached evidence bytes changed")
-                }
+    }
+
+    private func validateAttachmentReference(
+        _ attachment: OpportunityArtifactReference?
+    ) throws {
+        guard let attachment, let path = attachment.repositoryRelativePath else { return }
+        try TransformationPathValidator.validate(path)
+        let url = projectRoot.appendingPathComponent(path).standardizedFileURL
+        try OpportunityPathSecurity.requireConfinement(of: url, projectRoot: projectRoot)
+        if FileManager.default.fileExists(atPath: url.path) {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  SHA256Digest.hexDigest(try Data(contentsOf: url)) == attachment.contentSHA256 else {
+                throw OpportunityDocumentError.artifactMismatch("attached evidence bytes changed")
             }
         }
     }

@@ -1,0 +1,9 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-04-outside-tests
+recipe: derive-test-double@1
+target: { symbol: Loader }
+testDouble: { name: LoaderDouble }
+imports: [Domain]
+output: Sources/Domain/LoaderDouble.swift
+ownership: managed

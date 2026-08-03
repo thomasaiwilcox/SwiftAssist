@@ -72,6 +72,7 @@ Variants:
 
 - `already-present`: Treat an existing case as an idempotent no-op (`plan-status:automatic`)
 - `build-consequence`: Prevent publication when an exhaustive switch no longer builds (`proof-status:failed`)
+- `explicit-block`: Honor an explicit refusal of unproven switch completeness (`plan-status:blocked`)
 - `missing-switch-policy`: Request a decision for unproven switch completeness (`plan-status:decisions-required`)
 - `review-success`: Apply the bounded declaration addition (`proof-status:passed`)
 
@@ -125,8 +126,10 @@ Generates an actor-isolated managed test double for supported async non-generic 
 Variants:
 
 - `drift-regeneration`: Regenerate manually drifted managed output (`plan-status:review`)
+- `outside-test-root`: Refuse managed output outside a test source root (`plan-status:blocked`)
 - `overload-collision`: Reject handler-name collisions (`plan-status:blocked`)
 - `supported-protocol`: Generate and consume the actor test double (`proof-status:passed`)
+- `unowned-output`: Refuse an existing output without exact provenance (`plan-status:blocked`)
 - `unsupported-requirement`: Block unsupported protocol shapes (`plan-status:blocked`)
 
 Proves:

@@ -170,6 +170,91 @@ final class TestChallengeEngineTests: XCTestCase {
         )))
     }
 
+    func testChallengeRejectsNonPositiveProgrammaticTimeout() async throws {
+        let fixture = try ChallengeFixture(
+            beforeSource: "public let enabled = true\n",
+            candidateSource: "public let enabled = false\n",
+            script: "#!/bin/sh\nexit 0\n"
+        )
+        defer { fixture.cleanup() }
+        let policy = fixture.policy(timeout: 10)
+        let review = try await fixture.review(policy: policy, specification: nil)
+
+        XCTAssertThrowsError(try TestChallengeEngine().challenge(TestChallengeRequest(
+            projectRoot: fixture.candidate,
+            review: review,
+            maximumMutations: 1,
+            operatorIDs: ["boolean-literal"],
+            timeoutSeconds: 0,
+            testMode: .full,
+            policy: policy
+        )))
+    }
+
+    func testChallengeValidatesProgrammaticReviewContract() async throws {
+        let fixture = try ChallengeFixture(
+            beforeSource: "public let enabled = true\n",
+            candidateSource: "public let enabled = false\n",
+            script: "#!/bin/sh\nexit 0\n"
+        )
+        defer { fixture.cleanup() }
+        let policy = fixture.policy(timeout: 10)
+        let review = try await fixture.review(policy: policy, specification: nil)
+        let malformed = try modifyingReview(review) { object in
+            object["passed"] = !(object["passed"] as? Bool ?? false)
+        }
+
+        XCTAssertThrowsError(try TestChallengeEngine().challenge(TestChallengeRequest(
+            projectRoot: fixture.candidate,
+            review: malformed,
+            maximumMutations: 1,
+            operatorIDs: ["boolean-literal"],
+            timeoutSeconds: 10,
+            testMode: .full,
+            policy: policy
+        )))
+    }
+
+    func testChallengeRejectsEscapingChangedFilePath() async throws {
+        let fixture = try ChallengeFixture(
+            beforeSource: "public let enabled = true\n",
+            candidateSource: "public let enabled = false\n",
+            script: "#!/bin/sh\nexit 0\n"
+        )
+        defer { fixture.cleanup() }
+        let outside = fixture.root.appendingPathComponent("outside.swift")
+        let outsideData = Data("public let outside = false\n".utf8)
+        try outsideData.write(to: outside)
+        let policy = fixture.policy(timeout: 10)
+        let review = try await fixture.review(policy: policy, specification: nil)
+        let escaping = try modifyingReview(review) { object in
+            var files = object["files"] as? [[String: Any]] ?? []
+            guard let index = files.firstIndex(where: {
+                ($0["path"] as? String)?.hasSuffix("Tiny.swift") == true
+            }) else {
+                return
+            }
+            files[index]["path"] = "../outside.swift"
+            files[index]["afterSHA256"] = SHA256Digest.hexDigest(outsideData)
+            object["files"] = files
+        }
+
+        XCTAssertThrowsError(try TestChallengeEngine().challenge(TestChallengeRequest(
+            projectRoot: fixture.candidate,
+            review: escaping,
+            maximumMutations: 1,
+            operatorIDs: ["boolean-literal"],
+            timeoutSeconds: 10,
+            testMode: .full,
+            policy: policy
+        ))) { error in
+            guard case ReviewError.invalidRequest(let detail) = error else {
+                return XCTFail("Expected a confined-path request error, got \(error)")
+            }
+            XCTAssertTrue(detail.contains("path"), detail)
+        }
+    }
+
     func testCustomRunnerCannotWriteActiveCandidate() async throws {
         let fixture = try ChallengeFixture(
             beforeSource: "public let enabled = true\n",
@@ -244,6 +329,20 @@ final class TestChallengeEngineTests: XCTestCase {
             operatorIDs: ["boolean-literal"], testMode: .full, policy: policy
         )))
     }
+}
+
+private func modifyingReview(
+    _ review: ChangeReviewReport,
+    mutate: (inout [String: Any]) -> Void
+) throws -> ChangeReviewReport {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    var object = try XCTUnwrap(
+        JSONSerialization.jsonObject(with: encoder.encode(review)) as? [String: Any]
+    )
+    mutate(&object)
+    let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    return try JSONDecoder().decode(ChangeReviewReport.self, from: data)
 }
 
 private func verificationWorkspaceContainers() -> Set<String> {

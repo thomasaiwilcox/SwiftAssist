@@ -10,8 +10,8 @@ final class IncrementalAnalysisTests: XCTestCase {
         let fingerprint1 = FileFingerprint(path: "/test.swift", content: content)
         let fingerprint2 = FileFingerprint(path: "/test.swift", content: content)
         
-        XCTAssertEqual(fingerprint1.contentHash, fingerprint2.contentHash)
-        XCTAssertEqual(fingerprint1.path, fingerprint2.path)
+        XCTAssertEqual(fingerprint1, fingerprint2)
+        XCTAssertEqual(fingerprint1.modificationDate, .distantPast)
     }
     
     func testFileFingerprintHashDifference() {
@@ -32,7 +32,7 @@ final class IncrementalAnalysisTests: XCTestCase {
     }
     
     func testFileFingerprintEquality() {
-        let date = Date()
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
         let fp1 = FileFingerprint(path: "/test.swift", contentHash: 12345, modificationDate: date, size: 100)
         let fp2 = FileFingerprint(path: "/test.swift", contentHash: 12345, modificationDate: date, size: 100)
         let fp3 = FileFingerprint(path: "/other.swift", contentHash: 12345, modificationDate: date, size: 100)
@@ -157,6 +157,33 @@ final class IncrementalAnalysisTests: XCTestCase {
         XCTAssertEqual(fingerprint.size, Int64(source.utf8.count))
         XCTAssertEqual(fingerprint.contentHash, FileFingerprint.fnv1aHash(source))
     }
+
+    func testDiskSourceFileFingerprintMatchesFilesystemFingerprint() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let url = directory.appendingPathComponent("Unicode.swift")
+        let source = "let café = 1\n"
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes(
+            [.modificationDate: modificationDate],
+            ofItemAtPath: url.path
+        )
+
+        let sourceFile = try SourceFile(url: url)
+
+        XCTAssertEqual(sourceFile.source(), source)
+        XCTAssertEqual(sourceFile.fingerprint, try FileFingerprint(url: url))
+        XCTAssertEqual(sourceFile.fileSize, Int64(source.utf8.count))
+        XCTAssertEqual(
+            sourceFile.modificationDate.timeIntervalSince1970,
+            modificationDate.timeIntervalSince1970,
+            accuracy: 0.001
+        )
+    }
     
     func testSourceFileContentHashConsistency() {
         let url = URL(fileURLWithPath: "/tmp/test.swift")
@@ -166,7 +193,8 @@ final class IncrementalAnalysisTests: XCTestCase {
         let sourceFile2 = SourceFile(url: url, source: source)
         
         XCTAssertEqual(sourceFile1.contentHash, sourceFile2.contentHash)
-        XCTAssertEqual(sourceFile1.fingerprint.contentHash, sourceFile2.fingerprint.contentHash)
+        XCTAssertEqual(sourceFile1.fingerprint, sourceFile2.fingerprint)
+        XCTAssertEqual(sourceFile1.modificationDate, .distantPast)
     }
     
     // MARK: - IncrementalAnalysisResult Tests

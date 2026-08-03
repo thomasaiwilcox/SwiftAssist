@@ -3,6 +3,75 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class ChangeReviewEngineTests: XCTestCase {
+    func testReviewDateValidationRequiresCanonicalCalendarDate() {
+        XCTAssertTrue(isValidReviewDate("2024-02-29"))
+        XCTAssertFalse(isValidReviewDate("2023-02-29"))
+        XCTAssertFalse(isValidReviewDate("2026-8-03"))
+        XCTAssertFalse(isValidReviewDate("2026-08-03T00:00:00Z"))
+    }
+
+    func testReviewRejectsInvalidProgrammaticPolicyAndSpecification() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        for root in [fixture.before, fixture.candidate] {
+            try fixture.write("Sources/App/Value.swift", in: root, source: "struct Value {}\n")
+        }
+        let invalidPolicy = ReviewPolicy(schemaVersion: 99)
+        do {
+            _ = try await ChangeReviewEngine().review(ChangeReviewRequest(
+                projectRoot: fixture.candidate,
+                baseRevision: nil,
+                beforeDirectory: fixture.before,
+                policy: invalidPolicy
+            ))
+            XCTFail("Expected the malformed programmatic policy to be rejected")
+        } catch ReviewError.unsupportedSchema {
+            // Expected.
+        }
+
+        let invalidSpecification = FeatureSpecification(
+            schemaVersion: 99,
+            format: "swiftassist-feature-specification",
+            feature: "value",
+            summary: nil,
+            scope: nil,
+            requirements: [],
+            constraints: [],
+            requiredEvidence: nil
+        )
+        do {
+            _ = try await ChangeReviewEngine().review(ChangeReviewRequest(
+                projectRoot: fixture.candidate,
+                baseRevision: nil,
+                beforeDirectory: fixture.before,
+                specification: invalidSpecification
+            ))
+            XCTFail("Expected the malformed programmatic specification to be rejected")
+        } catch ReviewError.unsupportedSchema {
+            // Expected.
+        }
+    }
+
+    func testHealthReportReusesCanonicalSuppressionCount() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let source = "// strictswift:ignore-file force-unwrap\nstruct Value {}\n"
+        for root in [fixture.before, fixture.candidate] {
+            try fixture.write("Sources/App/Value.swift", in: root, source: source)
+        }
+
+        let report = try await ChangeReviewEngine().review(ChangeReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.before
+        ))
+
+        XCTAssertEqual(
+            report.health.metrics.first { $0.id == "suppressions" }?.value,
+            1
+        )
+    }
+
     func testCanonicalReviewBytesAreIdenticalForIdenticalInputs() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -485,6 +554,50 @@ final class ChangeReviewEngineTests: XCTestCase {
         XCTAssertEqual(
             report.policyResults.first { $0.id == "maximum-syntax-public-api-growth" }?.passed,
             false
+        )
+    }
+
+    func testFeatureConstraintUsesNetSyntaxPublicAPIGrowthForAccessChanges() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        try fixture.write(
+            "Sources/App/Value.swift", in: fixture.before, source: "struct Value {}\n"
+        )
+        try fixture.write(
+            "Sources/App/Value.swift", in: fixture.candidate, source: "public struct Value {}\n"
+        )
+        let specification = FeatureSpecification(
+            schemaVersion: FeatureSpecification.currentSchemaVersion,
+            format: "swiftassist-feature-specification",
+            feature: "public-value",
+            summary: nil,
+            scope: nil,
+            requirements: [],
+            constraints: [FeatureConstraint(
+                id: "public-growth",
+                kind: .maximumPublicSymbols,
+                paths: nil,
+                modules: ["App"],
+                value: nil,
+                maximum: 0,
+                evidence: nil
+            )],
+            requiredEvidence: nil
+        )
+
+        let report = try await ChangeReviewEngine().review(ChangeReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.before,
+            specification: specification
+        ))
+
+        XCTAssertEqual(report.metrics.syntaxPublicAPIGrowth, 1)
+        let constraint = try XCTUnwrap(report.requirements.first { $0.id == "public-growth" })
+        XCTAssertEqual(constraint.outcome, .violated)
+        XCTAssertEqual(
+            constraint.evidence,
+            ["Observed 1 syntax-public API growth in the selected modules; maximum 0."]
         )
     }
 

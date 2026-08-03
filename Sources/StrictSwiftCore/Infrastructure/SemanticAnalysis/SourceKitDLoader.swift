@@ -97,6 +97,11 @@ typealias sourcekitd_send_request_func = @convention(c) (
     @escaping sourcekitd_response_receiver_t
 ) -> Void
 
+/// Install the single process-wide SourceKit notification receiver.
+typealias sourcekitd_set_notification_handler_func = @convention(c) (
+    sourcekitd_response_receiver_t?
+) -> Void
+
 /// Cancel async request
 typealias sourcekitd_cancel_request_func = @convention(c) (sourcekitd_request_handle_t) -> Void
 typealias sourcekitd_request_handle_dispose_func = @convention(c) (sourcekitd_request_handle_t) -> Void
@@ -192,6 +197,7 @@ public final class SourceKitDAPI: @unchecked Sendable {
     // Request sending
     let send_request_sync: sourcekitd_send_request_sync_func
     let send_request: sourcekitd_send_request_func
+    let set_notification_handler: sourcekitd_set_notification_handler_func
     let cancel_request: sourcekitd_cancel_request_func
     let request_handle_dispose: sourcekitd_request_handle_dispose_func
     
@@ -232,6 +238,7 @@ public final class SourceKitDAPI: @unchecked Sendable {
         request_release: @escaping sourcekitd_request_release_func,
         send_request_sync: @escaping sourcekitd_send_request_sync_func,
         send_request: @escaping sourcekitd_send_request_func,
+        set_notification_handler: @escaping sourcekitd_set_notification_handler_func,
         cancel_request: @escaping sourcekitd_cancel_request_func,
         request_handle_dispose: @escaping sourcekitd_request_handle_dispose_func,
         response_is_error: @escaping sourcekitd_response_is_error_func,
@@ -267,6 +274,7 @@ public final class SourceKitDAPI: @unchecked Sendable {
         self.request_release = request_release
         self.send_request_sync = send_request_sync
         self.send_request = send_request
+        self.set_notification_handler = set_notification_handler
         self.cancel_request = cancel_request
         self.request_handle_dispose = request_handle_dispose
         self.response_is_error = response_is_error
@@ -337,6 +345,12 @@ public actor SourceKitDLoader {
         
         // Initialize SourceKit
         loadedAPI.initialize()
+        let disposeNotification = loadedAPI.response_dispose
+        loadedAPI.set_notification_handler { response in
+            if let response {
+                disposeNotification(response)
+            }
+        }
         
         self.libraryHandle = handle
         self.loadedPath = path
@@ -375,6 +389,7 @@ public actor SourceKitDLoader {
     /// Shutdown SourceKit (call before process exit if needed)
     public func shutdown() {
         guard isInitialized, let api = api else { return }
+        api.set_notification_handler(nil)
         api.shutdown()
         isInitialized = false
         
@@ -479,6 +494,7 @@ public actor SourceKitDLoader {
             request_release: loadSymbol("sourcekitd_request_release"),
             send_request_sync: loadSymbol("sourcekitd_send_request_sync"),
             send_request: loadSymbol("sourcekitd_send_request"),
+            set_notification_handler: loadSymbol("sourcekitd_set_notification_handler"),
             cancel_request: loadSymbol("sourcekitd_cancel_request"),
             request_handle_dispose: loadSymbol("sourcekitd_request_handle_dispose"),
             response_is_error: loadSymbol("sourcekitd_response_is_error"),

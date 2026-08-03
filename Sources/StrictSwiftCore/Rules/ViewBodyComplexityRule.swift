@@ -164,6 +164,11 @@ private class ComplexityCountingVisitor: SyntaxAnyVisitor {
         decisionPointCount += 1
         return .visitChildren
     }
+
+    override func visit(_ node: UnresolvedTernaryExprSyntax) -> SyntaxVisitorContinueKind {
+        decisionPointCount += 1
+        return .visitChildren
+    }
     
     override func visit(_ node: TryExprSyntax) -> SyntaxVisitorContinueKind {
         if node.questionOrExclamationMark != nil {

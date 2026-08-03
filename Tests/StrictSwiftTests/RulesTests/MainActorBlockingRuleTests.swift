@@ -156,4 +156,141 @@ final class MainActorBlockingRuleTests: XCTestCase {
         XCTAssertNotNil(context)
         XCTAssertTrue(context?.contains("URLSession") ?? false)
     }
+
+    func testMainAttributeDoesNotImplyMainActorIsolation() async throws {
+        let source = """
+        @main
+        struct Application {
+            static func main() {
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testShadowedSleepDoesNotImplyThreadSleep() async throws {
+        let source = """
+        @MainActor
+        func updateUI() {
+            func sleep(_ value: Int) {}
+            sleep(1)
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testRestoresEnclosingFunctionNameAfterNestedFunction() async throws {
+        let source = """
+        @MainActor
+        func outer() {
+            func inner() {}
+            Thread.sleep(forTimeInterval: 1.0)
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations[0].message.contains("context 'outer'"))
+    }
+
+    func testDetectsBlockingCallInMainActorEnum() async throws {
+        let source = """
+        @MainActor
+        enum UIWork {
+            static func run() {
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testDetectsBlockingCallInMainActorExtension() async throws {
+        let source = """
+        struct ViewController {}
+
+        @MainActor
+        extension ViewController {
+            func updateUI() {
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testNonisolatedMemberOverridesMainActorTypeIsolation() async throws {
+        let source = """
+        @MainActor
+        struct ViewController {
+            nonisolated func loadInBackground() {
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testNestedTypeDoesNotInheritMainActorIsolation() async throws {
+        let source = """
+        @MainActor
+        struct ViewController {
+            struct BackgroundWorker {
+                func load() {
+                    Thread.sleep(forTimeInterval: 1.0)
+                }
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testDetachedTaskDoesNotInheritMainActorIsolation() async throws {
+        let source = """
+        @MainActor
+        func startWork() {
+            Task.detached {
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testDetectsBlockingCallInMainActorRunClosure() async throws {
+        let source = """
+        func updateUI() async {
+            await MainActor.run {
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 1)
+    }
 }

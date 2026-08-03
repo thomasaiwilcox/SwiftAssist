@@ -1,4 +1,6 @@
 import Foundation
+import SwiftParser
+import SwiftSyntax
 
 /// Represents a suppression directive parsed from source comments
 public struct Suppression: Sendable {
@@ -40,79 +42,154 @@ public struct Suppression: Sendable {
 /// - `// strictswift:ignore-end` - End region
 /// - `// strictswift:ignore-file <rule-id>` - Entire file
 ///
-/// Also supports inline: `let x = foo // strictswift:ignore force-unwrap`
+/// Only `ignore` may be inline: `let x = foo // strictswift:ignore force-unwrap`.
+/// File and region directives must occupy a standalone line comment.
 public struct SuppressionParser: Sendable {
     
     /// Parse all suppressions from source code
     public static func parse(source: String) -> [Suppression] {
+        let tree = Parser.parse(source: source)
+        let converter = SourceLocationConverter(fileName: "<suppression-source>", tree: tree)
+        return parse(tree: tree, source: source, converter: converter)
+    }
+
+    /// Reuses the canonical syntax tree when called from `SourceFile` so text in
+    /// literals and block comments can never masquerade as a line directive.
+    static func parse(
+        tree: SourceFileSyntax,
+        source: String,
+        converter: SourceLocationConverter
+    ) -> [Suppression] {
+        let sourceBytes = Array(source.utf8)
         var suppressions: [Suppression] = []
-        let lines = source.components(separatedBy: .newlines)
-        
-        for (index, line) in lines.enumerated() {
-            let lineNumber = index + 1  // 1-indexed
-            
-            // Check for suppression comments
-            if let suppression = parseLine(line, lineNumber: lineNumber) {
-                suppressions.append(suppression)
-            }
+
+        for token in tree.tokens(viewMode: .sourceAccurate) {
+            collect(
+                token.leadingTrivia,
+                startingAt: token.position,
+                sourceBytes: sourceBytes,
+                converter: converter,
+                into: &suppressions
+            )
+            collect(
+                token.trailingTrivia,
+                startingAt: token.endPositionBeforeTrailingTrivia,
+                sourceBytes: sourceBytes,
+                converter: converter,
+                into: &suppressions
+            )
         }
-        
+
         return suppressions
     }
-    
-    /// Parse a single line for suppression directives
-    private static func parseLine(_ line: String, lineNumber: Int) -> Suppression? {
-        // Find the comment portion
-        guard let commentStart = line.range(of: "//") else {
-            return nil
+
+    private static func collect(
+        _ trivia: Trivia,
+        startingAt start: AbsolutePosition,
+        sourceBytes: [UInt8],
+        converter: SourceLocationConverter,
+        into suppressions: inout [Suppression]
+    ) {
+        var pieceStart = start
+        for piece in trivia {
+            if case .lineComment(let text) = piece,
+               let suppression = parseLineComment(
+                   text,
+                   at: pieceStart,
+                   sourceBytes: sourceBytes,
+                   converter: converter
+               ) {
+                suppressions.append(suppression)
+            }
+            pieceStart = pieceStart.advanced(by: piece.sourceLength.utf8Length)
         }
-        
-        let comment = String(line[commentStart.upperBound...]).trimmingCharacters(in: .whitespaces)
-        
-        // Check for strictswift directive
-        guard comment.hasPrefix("strictswift:") else {
-            return nil
-        }
-        
-        let directive = String(comment.dropFirst("strictswift:".count))
-        
-        // Determine if this is an inline comment (code before //)
-        let beforeComment = String(line[..<commentStart.lowerBound]).trimmingCharacters(in: .whitespaces)
-        let isInline = !beforeComment.isEmpty
-        
-        // Parse the directive type
-        if directive.hasPrefix("ignore-start") {
-            let rest = String(directive.dropFirst("ignore-start".count)).trimmingCharacters(in: .whitespaces)
-            let (ruleIds, reason) = parseRuleIdsAndReason(rest)
+    }
+
+    private static func parseLineComment(
+        _ text: String,
+        at position: AbsolutePosition,
+        sourceBytes: [UInt8],
+        converter: SourceLocationConverter
+    ) -> Suppression? {
+        guard text.hasPrefix("//") else { return nil }
+        let comment = text.dropFirst(2).trimmingCharacters(in: .whitespaces)
+        guard comment.hasPrefix("strictswift:") else { return nil }
+
+        let directive = comment.dropFirst("strictswift:".count)
+        let lineNumber = converter.location(for: position).line
+        let isInline = hasCodeBeforeComment(
+            in: sourceBytes,
+            commentOffset: position.utf8Offset
+        )
+
+        if let rest = content(after: "ignore-start", in: directive) {
+            guard !isInline,
+                  let (ruleIds, reason) = parseRuleIdsAndReason(rest) else {
+                return nil
+            }
             return Suppression(kind: .regionStart, ruleIds: ruleIds, line: lineNumber, reason: reason)
         }
-        
-        if directive.hasPrefix("ignore-end") {
+
+        if let rest = content(after: "ignore-end", in: directive) {
+            guard !isInline, rest.isEmpty else { return nil }
             return Suppression(kind: .regionEnd, ruleIds: [], line: lineNumber, reason: nil)
         }
-        
-        if directive.hasPrefix("ignore-file") {
-            let rest = String(directive.dropFirst("ignore-file".count)).trimmingCharacters(in: .whitespaces)
-            let (ruleIds, reason) = parseRuleIdsAndReason(rest)
+
+        if let rest = content(after: "ignore-file", in: directive) {
+            guard !isInline,
+                  let (ruleIds, reason) = parseRuleIdsAndReason(rest) else {
+                return nil
+            }
             return Suppression(kind: .file, ruleIds: ruleIds, line: lineNumber, reason: reason)
         }
-        
-        if directive.hasPrefix("ignore") {
-            let rest = String(directive.dropFirst("ignore".count)).trimmingCharacters(in: .whitespaces)
-            let (ruleIds, reason) = parseRuleIdsAndReason(rest)
+
+        if let rest = content(after: "ignore", in: directive) {
+            guard let (ruleIds, reason) = parseRuleIdsAndReason(rest) else {
+                return nil
+            }
             let kind: Suppression.Kind = isInline ? .sameLine : .nextLine
             return Suppression(kind: kind, ruleIds: ruleIds, line: lineNumber, reason: reason)
         }
-        
+
         return nil
     }
-    
+
+    private static func content(
+        after keyword: String,
+        in directive: Substring
+    ) -> String? {
+        guard directive.hasPrefix(keyword) else { return nil }
+        let boundary = directive.index(directive.startIndex, offsetBy: keyword.count)
+        guard boundary == directive.endIndex || directive[boundary].isWhitespace else {
+            return nil
+        }
+        return directive[boundary...].trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func hasCodeBeforeComment(
+        in sourceBytes: [UInt8],
+        commentOffset: Int
+    ) -> Bool {
+        let end = min(max(commentOffset, 0), sourceBytes.count)
+        var start = end
+        while start > 0 {
+            let byte = sourceBytes[start - 1]
+            if byte == 0x0A || byte == 0x0D { break }
+            start -= 1
+        }
+        let prefix = String(decoding: sourceBytes[start..<end], as: UTF8.self)
+        return !prefix.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     /// Parse rule IDs and optional reason from directive content
     /// Format: "rule1, rule2 -- optional reason"
-    private static func parseRuleIdsAndReason(_ content: String) -> (Set<String>, String?) {
-        let parts = content.components(separatedBy: "--")
-        let rulesPart = parts[0].trimmingCharacters(in: .whitespaces)
-        let reason = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : nil
+    private static func parseRuleIdsAndReason(_ content: String) -> (Set<String>, String?)? {
+        let separator = content.range(of: "--")
+        let rulesPart = String(content[..<(separator?.lowerBound ?? content.endIndex)])
+            .trimmingCharacters(in: .whitespaces)
+        let reason = separator.map {
+            content[$0.upperBound...].trimmingCharacters(in: .whitespaces)
+        }
         
         if rulesPart.isEmpty {
             return (["all"], reason)
@@ -122,7 +199,8 @@ public struct SuppressionParser: Sendable {
             .components(separatedBy: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        
+
+        guard !ruleIds.isEmpty else { return nil }
         return (Set(ruleIds), reason)
     }
 }
@@ -133,30 +211,55 @@ public final class SuppressionTracker: Sendable {
     private let fileLevelSuppressions: Set<String>  // Rule IDs suppressed for entire file
     private let regionSuppressions: [(startLine: Int, endLine: Int, ruleIds: Set<String>)]
     private let lineSuppressions: [Int: Set<String>]  // Line -> suppressed rule IDs
+
+    /// Number of directives parsed with the source file's canonical syntax pass.
+    public var directiveCount: Int { suppressions.count }
     
-    public init(source: String) {
-        let parsed = SuppressionParser.parse(source: source)
+    public convenience init(source: String) {
+        self.init(suppressions: SuppressionParser.parse(source: source))
+    }
+
+    convenience init(
+        source: String,
+        tree: SourceFileSyntax,
+        converter: SourceLocationConverter
+    ) {
+        self.init(
+            suppressions: SuppressionParser.parse(
+                tree: tree,
+                source: source,
+                converter: converter
+            )
+        )
+    }
+
+    private init(suppressions parsed: [Suppression]) {
         self.suppressions = parsed
-        
-        // Extract file-level suppressions
+        self.fileLevelSuppressions = Self.fileLevelSuppressions(from: parsed)
+        self.regionSuppressions = Self.regionSuppressions(from: parsed)
+        self.lineSuppressions = Self.lineSuppressions(from: parsed)
+    }
+
+    private static func fileLevelSuppressions(
+        from suppressions: [Suppression]
+    ) -> Set<String> {
         var fileLevel = Set<String>()
-        for suppression in parsed where suppression.kind == .file {
-            if suppression.ruleIds.isEmpty || suppression.ruleIds.contains("all") {
-                fileLevel.insert("all")
-            } else {
-                fileLevel.formUnion(suppression.ruleIds)
-            }
+        for suppression in suppressions where suppression.kind == .file {
+            fileLevel.formUnion(normalized(suppression.ruleIds))
         }
-        self.fileLevelSuppressions = fileLevel
-        
-        // Build region suppressions
+        return fileLevel
+    }
+
+    private static func regionSuppressions(
+        from suppressions: [Suppression]
+    ) -> [(startLine: Int, endLine: Int, ruleIds: Set<String>)] {
         var regions: [(startLine: Int, endLine: Int, ruleIds: Set<String>)] = []
         var activeRegions: [(startLine: Int, ruleIds: Set<String>)] = []
-        
-        for suppression in parsed {
+
+        for suppression in suppressions {
             switch suppression.kind {
             case .regionStart:
-                activeRegions.append((suppression.line, suppression.ruleIds))
+                activeRegions.append((suppression.line, normalized(suppression.ruleIds)))
             case .regionEnd:
                 if let lastRegion = activeRegions.popLast() {
                     regions.append((lastRegion.startLine, suppression.line, lastRegion.ruleIds))
@@ -165,41 +268,35 @@ public final class SuppressionTracker: Sendable {
                 break
             }
         }
-        
-        // Close any unclosed regions at end of file
-        let maxLine = Int.max
+
         for region in activeRegions {
-            regions.append((region.startLine, maxLine, region.ruleIds))
+            regions.append((region.startLine, Int.max, region.ruleIds))
         }
-        
-        self.regionSuppressions = regions
-        
-        // Build line-level suppressions
+
+        return regions
+    }
+
+    private static func lineSuppressions(
+        from suppressions: [Suppression]
+    ) -> [Int: Set<String>] {
         var lines: [Int: Set<String>] = [:]
-        for suppression in parsed {
+        for suppression in suppressions {
+            let targetLine: Int
             switch suppression.kind {
             case .nextLine:
-                let targetLine = suppression.line + 1
-                var existing = lines[targetLine] ?? []
-                if suppression.ruleIds.isEmpty || suppression.ruleIds.contains("all") {
-                    existing.insert("all")
-                } else {
-                    existing.formUnion(suppression.ruleIds)
-                }
-                lines[targetLine] = existing
+                targetLine = suppression.line + 1
             case .sameLine:
-                var existing = lines[suppression.line] ?? []
-                if suppression.ruleIds.isEmpty || suppression.ruleIds.contains("all") {
-                    existing.insert("all")
-                } else {
-                    existing.formUnion(suppression.ruleIds)
-                }
-                lines[suppression.line] = existing
+                targetLine = suppression.line
             default:
-                break
+                continue
             }
+            lines[targetLine, default: []].formUnion(normalized(suppression.ruleIds))
         }
-        self.lineSuppressions = lines
+        return lines
+    }
+
+    private static func normalized(_ ruleIds: Set<String>) -> Set<String> {
+        ruleIds.isEmpty || ruleIds.contains("all") ? ["all"] : ruleIds
     }
     
     /// Check if a violation at the given line should be suppressed

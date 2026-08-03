@@ -164,6 +164,31 @@ final class V2ContractTests: XCTestCase {
         XCTAssertEqual(context.skippedRules.first?.missingCapabilities, [.compiler])
     }
 
+    func testEngineUsesReportedFileSuppressionsForCrossFileFindings() async throws {
+        let owner = try makeSourceFile(
+            name: "Owner.swift",
+            source: "let owner = 1\n"
+        )
+        let reportedFile = try makeSourceFile(
+            name: "Reported.swift",
+            source: "// strictswift:ignore-file cross-file-suppression -- test fixture\nlet value = 1\n"
+        )
+        let configuration = Configuration.loadCritical()
+        let context = AnalysisContext(
+            configuration: configuration,
+            projectRoot: owner.url.deletingLastPathComponent()
+        )
+        context.addSourceFile(owner)
+        context.addSourceFile(reportedFile)
+        let engine = try RuleEngine(rules: [
+            CrossFileSuppressionRule(reportedFile: reportedFile.url)
+        ])
+
+        let findings = await engine.analyze(owner, in: context, configuration: configuration)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
     func testAdvisoryRulesAreOptInByDefault() throws {
         let descriptors = RuleEngine.defaultRegistry.descriptors
         XCTAssertTrue(
@@ -435,6 +460,73 @@ final class V2ContractTests: XCTestCase {
                     expected: "force-cast|force-try|force-unwrap|unsafe-bit-cast|unsafe-pointer|unsafely-unwrapped"
                 )
             )
+        }
+    }
+
+    func testSchemaV2RejectsUnknownKeysThroughoutNestedConfiguration() {
+        let cases: [(yaml: String, path: String)] = [
+            ("schema: 2\nbaseline:\n  unexpected: true\n", "baseline.unexpected"),
+            (
+                "schema: 2\nbaseline:\n  violations:\n    - unexpected: true\n",
+                "baseline.violations[0].unexpected"
+            ),
+            ("schema: 2\nrules:\n  unknown: {}\n", "rules.unknown"),
+            ("schema: 2\nrules:\n  safety:\n    unexpected: true\n", "rules.safety.unexpected"),
+            ("schema: 2\nadvanced:\n  unexpected: true\n", "advanced.unexpected"),
+            (
+                "schema: 2\nadvanced:\n  ruleSettings:\n    force-unwrap:\n      unexpected: true\n",
+                "advanced.ruleSettings.force-unwrap.unexpected"
+            ),
+            (
+                "schema: 2\nadvanced:\n  ruleSettings:\n    force-unwrap:\n      filePatterns:\n        unexpected: true\n",
+                "advanced.ruleSettings.force-unwrap.filePatterns.unexpected"
+            ),
+            (
+                "schema: 2\nadvanced:\n  conditionalSettings:\n    - unexpected: true\n",
+                "advanced.conditionalSettings[0].unexpected"
+            ),
+            (
+                "schema: 2\nadvanced:\n  conditionalSettings:\n    - ruleOverrides:\n        force-unwrap:\n          unexpected: true\n",
+                "advanced.conditionalSettings[0].ruleOverrides.force-unwrap.unexpected"
+            ),
+            (
+                "schema: 2\nadvanced:\n  thresholds:\n    unexpected: true\n",
+                "advanced.thresholds.unexpected"
+            ),
+            (
+                "schema: 2\nadvanced:\n  performanceSettings:\n    unexpected: true\n",
+                "advanced.performanceSettings.unexpected"
+            ),
+            (
+                "schema: 2\nadvanced:\n  scopeSettings:\n    unexpected: true\n",
+                "advanced.scopeSettings.unexpected"
+            ),
+            (
+                "schema: 2\nadvanced:\n  scopeSettings:\n    roleMappings:\n      - unexpected: true\n",
+                "advanced.scopeSettings.roleMappings[0].unexpected"
+            ),
+            ("schema: 2\nrecomposition:\n  unexpected: true\n", "recomposition.unexpected"),
+            (
+                "schema: 2\nrecomposition:\n  families:\n    - unexpected: true\n",
+                "recomposition.families[0].unexpected"
+            ),
+            (
+                "schema: 2\nrecomposition:\n  verification:\n    unexpected: true\n",
+                "recomposition.verification.unexpected"
+            ),
+            (
+                "schema: 2\nrecomposition:\n  verification:\n    commands:\n      - unexpected: true\n",
+                "recomposition.verification.commands[0].unexpected"
+            )
+        ]
+
+        for testCase in cases {
+            XCTAssertThrowsError(try loadYAML(testCase.yaml), testCase.path) { error in
+                XCTAssertEqual(
+                    error as? ConfigurationError,
+                    .unknownConfigurationKey(testCase.path)
+                )
+            }
         }
     }
 
@@ -1168,5 +1260,25 @@ private struct DuplicateAdvisoryRule: Rule {
             location: Location(file: sourceFile.url, line: 1, column: 1)
         )
         return [finding, finding]
+    }
+}
+
+private struct CrossFileSuppressionRule: Rule {
+    let id = "cross-file-suppression"
+    let name = "Cross-file suppression"
+    let description = "Cross-file suppression fixture"
+    let category = RuleCategory.architecture
+    let reportedFile: URL
+
+    func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
+        [
+            Violation(
+                ruleId: id,
+                category: category,
+                severity: .warning,
+                message: "Review the reported file",
+                location: Location(file: reportedFile, line: 2, column: 1)
+            )
+        ]
     }
 }

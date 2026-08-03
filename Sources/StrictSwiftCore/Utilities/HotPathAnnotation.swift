@@ -167,9 +167,6 @@ public final class HotPathValidationRule: Rule, @unchecked Sendable {
     public init() {}
     
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        var violations: [Violation] = []
-        
-        // Get configuration
         let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
         guard context.configuration.shouldAnalyze(
             ruleId: id,
@@ -193,10 +190,7 @@ public final class HotPathValidationRule: Rule, @unchecked Sendable {
             maxLength: maxLength
         )
         analyzer.walk(sourceFile.tree)
-        
-        violations.append(contentsOf: analyzer.violations)
-        
-        return violations
+        return analyzer.violations
     }
     
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {

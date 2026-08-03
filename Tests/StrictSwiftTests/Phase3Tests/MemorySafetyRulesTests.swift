@@ -68,7 +68,7 @@ final class MemorySafetyRulesTests: XCTestCase {
                 let f = "6"
                 let g = "7"
 
-                return {
+                return { [a, b, c, d, e, f, g] in
                     print(a, b, c, d, e, f, g)
                 }
             }
@@ -93,9 +93,10 @@ final class MemorySafetyRulesTests: XCTestCase {
 
         let violations = await rule.analyze(sourceFile, in: context)
 
-        // Should detect too many captures
-        let captureViolations = violations.filter { $0.ruleId == "escaping-reference" }
-        XCTAssertFalse(captureViolations.isEmpty, "Should detect too many captures")
+        let captureViolations = violations.filter {
+            $0.message.contains("explicitly captures 7 values")
+        }
+        XCTAssertEqual(captureViolations.count, 1, "Should detect too many explicit captures")
 
         // Verify severity is applied correctly
         let warningViolations = captureViolations.filter { $0.severity == .warning }
@@ -285,12 +286,13 @@ extension MemorySafetyRulesTests {
         )
 
         // Measure analysis time
-        let startTime = Date()
+        let clock = ContinuousClock()
+        let startTime = clock.now
         let violations = await rule.analyze(sourceFile, in: context)
-        let timeElapsed = Date().timeIntervalSince(startTime)
+        let timeElapsed = startTime.duration(to: clock.now)
 
         // Should complete analysis in reasonable time (less than 1 second for this test)
-        XCTAssertLessThan(timeElapsed, 1.0, "Analysis should complete quickly")
+        XCTAssertLessThan(timeElapsed, .seconds(1), "Analysis should complete quickly")
         XCTAssertNotNil(violations, "Should complete analysis without timeout")
 
         // Note: Without data flow analysis, we don't flag closures assigned to local variables

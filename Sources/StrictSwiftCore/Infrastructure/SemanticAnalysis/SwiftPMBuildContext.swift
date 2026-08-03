@@ -6,6 +6,7 @@ struct SwiftPMBuildContext: Sendable {
     struct FileArguments: Sendable {
         let moduleName: String
         let compilerArguments: [String]
+        let moduleSources: [String]
     }
 
     private let argumentsByFile: [String: FileArguments]
@@ -56,19 +57,23 @@ struct SwiftPMBuildContext: Sendable {
         }
 
         var result: [String: FileArguments] = [:]
+        let decoder = JSONDecoder()
         for description in descriptions {
             guard let data = try? Data(contentsOf: description.url),
-                  let decoded = try? JSONDecoder().decode(BuildDescription.self, from: data) else {
+                  let decoded = try? decoder.decode(BuildDescription.self, from: data) else {
                 continue
             }
             for (_, command) in decoded.swiftCommands.sorted(by: { $0.key < $1.key }) {
                 let arguments = compilerArguments(for: command)
-                for source in command.sources {
-                    let path = URL(fileURLWithPath: source).standardizedFileURL.path
+                let sources = command.sources.map {
+                    URL(fileURLWithPath: $0).standardizedFileURL.path
+                }
+                for path in sources {
                     if result[path] == nil {
                         result[path] = FileArguments(
                             moduleName: command.moduleName,
-                            compilerArguments: arguments
+                            compilerArguments: arguments,
+                            moduleSources: sources
                         )
                     }
                 }

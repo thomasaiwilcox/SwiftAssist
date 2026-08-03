@@ -18,7 +18,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         ))
         let locator = try XCTUnwrap(observation.value.review.artifact.repositoryRelativePath)
         XCTAssertTrue(locator.hasPrefix(".swiftassist/artifacts/opportunities/"))
-        try FileManager.default.removeItem(at: external)
+        try fixture.removeRootFile("external-review.json")
         XCTAssertEqual(try ledger.snapshot().observations.map(\.sha256), [observation.sha256])
     }
 
@@ -35,7 +35,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         review["metrics"] = metrics
         let unknown = try fixture.write(
             ".swiftassist/reviews/opportunity/unknown-review.json",
-            in: fixture.candidate,
+            in: .candidate,
             data: try JSONSerialization.data(withJSONObject: review, options: [.sortedKeys])
         )
         let unknownRequest = try fixture.writeObservationRequest(
@@ -54,7 +54,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         review["candidateSourceSnapshotSHA256"] = String(repeating: "c", count: 64)
         let broken = try fixture.write(
             ".swiftassist/reviews/opportunity/broken-review.json",
-            in: fixture.candidate,
+            in: .candidate,
             data: try JSONSerialization.data(withJSONObject: review, options: [.sortedKeys])
         )
         let brokenRequest = try fixture.writeObservationRequest(
@@ -74,7 +74,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         defer { fixture.cleanup() }
         let intent = try fixture.write(
             ".swiftassist/intent/missing-default.yml",
-            in: fixture.before,
+            in: .before,
             contents: """
             schema: 1
             format: swiftassist-transformation-intent
@@ -103,7 +103,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         let planPath = ".swiftassist/runs/decision-gap/plan.json"
         _ = try fixture.write(
             planPath,
-            in: fixture.candidate,
+            in: .candidate,
             data: Data(contentsOf: originalPlan)
         )
         let review = try await fixture.makeReview()
@@ -163,7 +163,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         object["afterSourceSnapshotSHA256"] = String(repeating: "f", count: 64)
         let mismatched = try fixture.write(
             ".swiftassist/runs/opportunity-evidence/mismatched-proof.json",
-            in: fixture.candidate,
+            in: .candidate,
             data: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         )
         let request = try fixture.writeObservationRequest(
@@ -201,7 +201,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         ]]
         let failedProof = try fixture.write(
             ".swiftassist/runs/opportunity-evidence/failed-proof.json",
-            in: fixture.candidate,
+            in: .candidate,
             data: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         )
         let request = try fixture.writeObservationRequest(
@@ -235,7 +235,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         proof["checks"] = checks
         let unknownProof = try fixture.write(
             ".swiftassist/runs/opportunity-evidence/unknown-proof.json",
-            in: fixture.candidate,
+            in: .candidate,
             data: try JSONSerialization.data(withJSONObject: proof, options: [.sortedKeys])
         )
         let proofRequest = try fixture.writeObservationRequest(
@@ -260,7 +260,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         plan["sourceSnapshotSHA256"] = String(repeating: "e", count: 64)
         let mismatchedPlan = try fixture.write(
             ".swiftassist/runs/opportunity-evidence/mismatched-plan.json",
-            in: fixture.candidate,
+            in: .candidate,
             data: try JSONSerialization.data(withJSONObject: plan, options: [.sortedKeys])
         )
         let planRequest = try fixture.writeObservationRequest(
@@ -317,12 +317,12 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         defer { fixture.cleanup() }
         _ = try fixture.write(
             "Sources/App/Value.swift",
-            in: fixture.candidate,
+            in: .candidate,
             contents: "struct Value {}\n"
         )
         _ = try fixture.write(
             ".swiftassist/opportunities/governance-note.json",
-            in: fixture.candidate,
+            in: .candidate,
             contents: "{\"note\":\"governance only\"}\n"
         )
         let review = try await fixture.makeReview()
@@ -345,7 +345,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         defer { fixture.cleanup() }
         _ = try fixture.write(
             ".swiftassist/opportunities/context.json",
-            in: fixture.candidate,
+            in: .candidate,
             contents: "{\"context\":\"durable governance\"}\n"
         )
         let review = try await fixture.makeReview()
@@ -370,17 +370,17 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         defer { fixture.cleanup() }
         _ = try fixture.write(
             "Sources/App/Value.swift",
-            in: fixture.candidate,
+            in: .candidate,
             contents: "struct Value {}\n"
         )
         _ = try fixture.write(
             ".swiftassist/recipe-trust-policy.json",
-            in: fixture.candidate,
+            in: .candidate,
             contents: "{\"governance\":true}\n"
         )
         _ = try fixture.write(
             ".swiftassist/recipes/packages/example@1/recipe.json",
-            in: fixture.candidate,
+            in: .candidate,
             contents: "{\"incomplete\":true}\n"
         )
         let review = try await fixture.makeReview()
@@ -404,7 +404,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         for index in 0..<55 {
             _ = try fixture.write(
                 "Sources/App/Generated\(index).swift",
-                in: fixture.candidate,
+            in: .candidate,
                 contents: "struct Generated\(index) {}\n"
             )
         }
@@ -446,7 +446,7 @@ private extension OpportunityFixture {
     func makeTransformationEvidence() async throws -> OpportunityTransformationEvidence {
         let intent = try write(
             ".swiftassist/intent/add-count.yml",
-            in: before,
+            in: .before,
             contents: """
             schema: 1
             format: swiftassist-transformation-intent
@@ -475,9 +475,9 @@ private extension OpportunityFixture {
         let blob = try XCTUnwrap(operation.blobSHA256)
         let output = try Data(contentsOf: originalPlan.deletingLastPathComponent()
             .appendingPathComponent("blobs/\(blob)"))
-        _ = try write(operation.path, in: candidate, data: output)
+        _ = try write(operation.path, in: .candidate, data: output)
         let planPath = ".swiftassist/runs/opportunity-evidence/plan.json"
-        _ = try write(planPath, in: candidate, data: Data(contentsOf: originalPlan))
+        _ = try write(planPath, in: .candidate, data: Data(contentsOf: originalPlan))
         let reviewPath = try await makeReview()
         let review = try ReviewArtifactLoader.loadChangeReview(
             from: candidate.appendingPathComponent(reviewPath)
@@ -514,7 +514,7 @@ private extension OpportunityFixture {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let proofPath = ".swiftassist/runs/opportunity-evidence/proof.json"
-        _ = try write(proofPath, in: candidate, data: encoder.encode(proof))
+        _ = try write(proofPath, in: .candidate, data: encoder.encode(proof))
         return OpportunityTransformationEvidence(
             reviewPath: reviewPath,
             planPath: planPath,

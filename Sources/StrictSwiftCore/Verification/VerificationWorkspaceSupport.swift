@@ -7,6 +7,199 @@ struct VerificationProcessResult {
     let timedOut: Bool
 }
 
+private struct PreparedVerificationCommand {
+    let executableURL: URL
+    let arguments: [String]
+
+    static func resolve(executable: String, arguments: [String]) -> Self {
+        if executable.hasPrefix("/") {
+            return Self(
+                executableURL: URL(fileURLWithPath: executable),
+                arguments: arguments
+            )
+        }
+        return Self(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: [executable] + arguments
+        )
+    }
+}
+
+private enum VerificationCommandPreparation {
+    case ready(PreparedVerificationCommand)
+    case unavailable(String)
+
+    static func prepare(
+        _ command: PreparedVerificationCommand,
+        workingDirectory: URL,
+        denyNetwork: Bool,
+        denyWritesTo protectedRoots: [URL]
+    ) -> Self {
+        guard denyNetwork || !protectedRoots.isEmpty else { return .ready(command) }
+
+        #if os(macOS)
+        return macOSCommand(
+            command,
+            denyNetwork: denyNetwork,
+            protectedRoots: protectedRoots
+        )
+        #elseif os(Linux)
+        return linuxCommand(
+            command,
+            workingDirectory: workingDirectory,
+            denyNetwork: denyNetwork,
+            protectedRoots: protectedRoots
+        )
+        #else
+        return .unavailable(unavailableMessage(
+            denyNetwork: denyNetwork,
+            protectsFilesystem: !protectedRoots.isEmpty,
+            unsupported: true
+        ))
+        #endif
+    }
+
+    #if os(macOS)
+    private static func macOSCommand(
+        _ command: PreparedVerificationCommand,
+        denyNetwork: Bool,
+        protectedRoots: [URL]
+    ) -> Self {
+        let sandboxExecutable = "/usr/bin/sandbox-exec"
+        guard FileManager.default.isExecutableFile(atPath: sandboxExecutable) else {
+            return .unavailable(unavailableMessage(
+                denyNetwork: denyNetwork,
+                protectsFilesystem: !protectedRoots.isEmpty,
+                unsupported: false
+            ))
+        }
+
+        var rules = ["(version 1)", "(allow default)"]
+        if denyNetwork { rules.append("(deny network*)") }
+        for path in macOSProtectedPaths(protectedRoots) {
+            rules.append("(deny file-write* (subpath \"\(sandboxQuoted(path))\"))")
+        }
+        return .ready(PreparedVerificationCommand(
+            executableURL: URL(fileURLWithPath: sandboxExecutable),
+            arguments: [
+                "-p", rules.joined(separator: " "), command.executableURL.path,
+            ] + command.arguments
+        ))
+    }
+
+    private static func macOSProtectedPaths(_ roots: [URL]) -> [String] {
+        var paths = roots.map { $0.standardizedFileURL.path }
+        paths += paths.compactMap {
+            if $0.hasPrefix("/private/") {
+                return String($0.dropFirst("/private".count))
+            }
+            if $0.hasPrefix("/var/") { return "/private" + $0 }
+            return nil
+        }
+        return Set(paths).sorted()
+    }
+
+    private static func sandboxQuoted(_ value: String) -> String {
+        value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+    }
+    #endif
+
+    #if os(Linux)
+    private static func linuxCommand(
+        _ command: PreparedVerificationCommand,
+        workingDirectory: URL,
+        denyNetwork: Bool,
+        protectedRoots: [URL]
+    ) -> Self {
+        if protectedRoots.isEmpty {
+            let unshare = "/usr/bin/unshare"
+            guard FileManager.default.isExecutableFile(atPath: unshare) else {
+                return .unavailable(unavailableMessage(
+                    denyNetwork: true,
+                    protectsFilesystem: false,
+                    unsupported: false
+                ))
+            }
+            return .ready(PreparedVerificationCommand(
+                executableURL: URL(fileURLWithPath: unshare),
+                arguments: ["--net", "--", command.executableURL.path] + command.arguments
+            ))
+        }
+
+        let bubblewrap = ["/usr/bin/bwrap", "/bin/bwrap"].first {
+            FileManager.default.isExecutableFile(atPath: $0)
+        }
+        guard let bubblewrap else {
+            return .unavailable(unavailableMessage(
+                denyNetwork: denyNetwork,
+                protectsFilesystem: true,
+                unsupported: false
+            ))
+        }
+        var arguments = ["--bind", "/", "/"]
+        for root in Set(protectedRoots.map { $0.standardizedFileURL.path }).sorted() {
+            arguments += ["--ro-bind", root, root]
+        }
+        arguments += [
+            "--dev-bind", "/dev", "/dev", "--proc", "/proc",
+            "--chdir", workingDirectory.standardizedFileURL.path,
+        ]
+        if denyNetwork { arguments.append("--unshare-net") }
+        arguments += [command.executableURL.path] + command.arguments
+        return .ready(PreparedVerificationCommand(
+            executableURL: URL(fileURLWithPath: bubblewrap),
+            arguments: arguments
+        ))
+    }
+    #endif
+
+    private static func unavailableMessage(
+        denyNetwork: Bool,
+        protectsFilesystem: Bool,
+        unsupported: Bool
+    ) -> String {
+        let isolation: String
+        if denyNetwork && protectsFilesystem {
+            isolation = "Network and filesystem-isolated"
+        } else if denyNetwork {
+            isolation = "Network-isolated"
+        } else {
+            isolation = "Filesystem-confined"
+        }
+        let availability = unsupported ? "unsupported" : "unavailable"
+        return "\(isolation) verification is \(availability) on this host."
+    }
+}
+
+private struct VerificationOutputCapture {
+    let url: URL
+    let handle: FileHandle
+
+    static func create() -> Self? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("strictswift-command-\(UUID().uuidString).log")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: url) else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return Self(url: url, handle: handle)
+    }
+
+    func read() -> String {
+        try? handle.synchronize()
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    func cleanup() {
+        try? handle.close()
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
 enum VerificationProcessRunner {
     static func run(
         executable: String,
@@ -18,142 +211,93 @@ enum VerificationProcessRunner {
         timeoutSeconds: Int
     ) -> VerificationProcessResult {
         let start = Date()
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("strictswift-command-\(UUID().uuidString).log")
-        FileManager.default.createFile(atPath: outputURL.path, contents: nil)
-        guard let handle = try? FileHandle(forWritingTo: outputURL) else {
-            return VerificationProcessResult(
-                exitCode: -1,
-                output: "Unable to create command output file.",
-                durationSeconds: 0,
-                timedOut: false
-            )
+        guard let capture = VerificationOutputCapture.create() else {
+            return failure("Unable to create command output file.", startedAt: nil)
         }
-        defer {
-            try? handle.close()
-            try? FileManager.default.removeItem(at: outputURL)
+        defer { capture.cleanup() }
+
+        let command = PreparedVerificationCommand.resolve(
+            executable: executable,
+            arguments: arguments
+        )
+        let preparation = VerificationCommandPreparation.prepare(
+            command,
+            workingDirectory: workingDirectory,
+            denyNetwork: denyNetwork,
+            denyWritesTo: denyWritesTo
+        )
+        guard case .ready(let preparedCommand) = preparation else {
+            guard case .unavailable(let message) = preparation else {
+                return failure("Verification command preparation failed.", startedAt: start)
+            }
+            return failure(message, startedAt: start)
         }
 
-        let resolvedExecutable: String
-        let resolvedArguments: [String]
-        if executable.hasPrefix("/") {
-            resolvedExecutable = executable
-            resolvedArguments = arguments
-        } else {
-            resolvedExecutable = "/usr/bin/env"
-            resolvedArguments = [executable] + arguments
-        }
-
-        let process = Process()
-        if denyNetwork || !denyWritesTo.isEmpty {
-            #if os(macOS)
-            let sandboxExecutable = "/usr/bin/sandbox-exec"
-            guard FileManager.default.isExecutableFile(atPath: sandboxExecutable) else {
-                return VerificationProcessResult(
-                    exitCode: -1,
-                    output: "Network-isolated verification is unavailable on this host.",
-                    durationSeconds: Date().timeIntervalSince(start),
-                    timedOut: false
-                )
-            }
-            process.executableURL = URL(fileURLWithPath: sandboxExecutable)
-            var rules = ["(version 1)", "(allow default)"]
-            if denyNetwork { rules.append("(deny network*)") }
-            var protectedRoots = denyWritesTo.map { $0.standardizedFileURL.path }
-            protectedRoots += protectedRoots.compactMap {
-                if $0.hasPrefix("/private/") { return String($0.dropFirst("/private".count)) }
-                if $0.hasPrefix("/var/") { return "/private" + $0 }
-                return nil
-            }
-            for protectedPath in Set(protectedRoots).sorted() {
-                rules.append("(deny file-write* (subpath \"\(sandboxQuoted(protectedPath))\"))")
-            }
-            process.arguments = ["-p", rules.joined(separator: " "), resolvedExecutable] + resolvedArguments
-            #elseif os(Linux)
-            if !denyWritesTo.isEmpty {
-                let bubblewrap = ["/usr/bin/bwrap", "/bin/bwrap"].first {
-                    FileManager.default.isExecutableFile(atPath: $0)
-                }
-                guard let bubblewrap else {
-                    return VerificationProcessResult(
-                        exitCode: -1,
-                        output: "Filesystem-confined verification is unavailable on this host.",
-                        durationSeconds: Date().timeIntervalSince(start),
-                        timedOut: false
-                    )
-                }
-                process.executableURL = URL(fileURLWithPath: bubblewrap)
-                var arguments = ["--bind", "/", "/"]
-                for protectedRoot in denyWritesTo.map({ $0.standardizedFileURL }) {
-                    arguments += ["--ro-bind", protectedRoot.path, protectedRoot.path]
-                }
-                arguments += ["--dev-bind", "/dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", workingDirectory.path]
-                process.arguments = arguments + (denyNetwork ? ["--unshare-net"] : []) + [resolvedExecutable] + resolvedArguments
-            } else {
-                let unshareExecutable = "/usr/bin/unshare"
-                guard FileManager.default.isExecutableFile(atPath: unshareExecutable) else {
-                    return VerificationProcessResult(
-                        exitCode: -1,
-                        output: "Network-isolated verification is unavailable on this host.",
-                        durationSeconds: Date().timeIntervalSince(start),
-                        timedOut: false
-                    )
-                }
-                process.executableURL = URL(fileURLWithPath: unshareExecutable)
-                process.arguments = ["--net", "--", resolvedExecutable] + resolvedArguments
-            }
-            #else
-            return VerificationProcessResult(
-                exitCode: -1,
-                output: "Network-isolated verification is unsupported on this host.",
-                durationSeconds: Date().timeIntervalSince(start),
-                timedOut: false
-            )
-            #endif
-        } else {
-            process.executableURL = URL(fileURLWithPath: resolvedExecutable)
-            process.arguments = resolvedArguments
-        }
-        process.currentDirectoryURL = workingDirectory
-        process.standardOutput = handle
-        process.standardError = handle
-        process.environment = ProcessInfo.processInfo.environment
-            .merging(environment) {
-            _, configured in configured
-        }
-
-        let semaphore = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in semaphore.signal() }
+        let process = configuredProcess(
+            preparedCommand,
+            workingDirectory: workingDirectory,
+            environment: environment,
+            output: capture.handle
+        )
+        let completion = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in completion.signal() }
         do {
             try process.run()
         } catch {
-            return VerificationProcessResult(
-                exitCode: -1,
-                output: error.localizedDescription,
-                durationSeconds: Date().timeIntervalSince(start),
-                timedOut: false
-            )
+            return failure(error.localizedDescription, startedAt: start)
         }
 
-        let wait = semaphore.wait(timeout: .now() + .seconds(timeoutSeconds))
-        let timedOut = wait == .timedOut
-        if timedOut {
-            process.terminate()
-            _ = semaphore.wait(timeout: .now() + .seconds(5))
-        }
-        try? handle.synchronize()
-        let output = (try? String(contentsOf: outputURL, encoding: .utf8)) ?? ""
+        let timedOut = waitForCompletion(
+            of: process,
+            semaphore: completion,
+            timeoutSeconds: max(0, timeoutSeconds)
+        )
         return VerificationProcessResult(
             exitCode: timedOut ? -2 : process.terminationStatus,
-            output: output,
+            output: capture.read(),
             durationSeconds: Date().timeIntervalSince(start),
             timedOut: timedOut
         )
     }
 
-    private static func sandboxQuoted(_ value: String) -> String {
-        value.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
+    private static func configuredProcess(
+        _ command: PreparedVerificationCommand,
+        workingDirectory: URL,
+        environment: [String: String],
+        output: FileHandle
+    ) -> Process {
+        let process = Process()
+        process.executableURL = command.executableURL
+        process.arguments = command.arguments
+        process.currentDirectoryURL = workingDirectory
+        process.standardOutput = output
+        process.standardError = output
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) {
+            _, configured in configured
+        }
+        return process
+    }
+
+    private static func waitForCompletion(
+        of process: Process,
+        semaphore: DispatchSemaphore,
+        timeoutSeconds: Int
+    ) -> Bool {
+        guard semaphore.wait(timeout: .now() + .seconds(timeoutSeconds)) == .timedOut else {
+            return false
+        }
+        process.terminate()
+        _ = semaphore.wait(timeout: .now() + .seconds(5))
+        return true
+    }
+
+    private static func failure(_ output: String, startedAt start: Date?) -> VerificationProcessResult {
+        VerificationProcessResult(
+            exitCode: -1,
+            output: output,
+            durationSeconds: start.map { Date().timeIntervalSince($0) } ?? 0,
+            timedOut: false
+        )
     }
 }
 

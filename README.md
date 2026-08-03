@@ -236,7 +236,10 @@ swiftassist inspect provenance TaskAvailabilityEvaluator --format agent
 Packets include stable identities, paths, source ranges, hashes, evidence, and
 limitations. Syntax-name matches remain conservative. Context reports can
 include a feature specification, applicable review policy, accepted review
-artefacts, relevant recipes, and bounded source context.
+artefacts, syntax-applicable recipes, and bounded source context. Recipes that
+require semantic intent, runtime measurements, configured representation
+families, or other external evidence remain available through the registry but
+are not presented as declaration-context candidates.
 
 Authoritative representation families can be declared in
 `.swiftassist/representations.yml`:

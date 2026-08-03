@@ -1,16 +1,18 @@
 import Foundation
 import SwiftSyntax
 
-/// Reports unusually large classes using only directly measurable syntax.
+/// Reports classes with corroborating architectural indicators using only directly measurable syntax.
 ///
 /// These metrics are architectural advice, not proof that a type has too many
-/// responsibilities. The rule deliberately does not duplicate the exact
-/// function-length, nesting, complexity, or project-cycle rules.
+/// responsibilities. Correlated metrics such as method and line counts belong
+/// to one evidence dimension and do not corroborate each other by themselves.
+/// The rule deliberately does not duplicate the exact function-length, nesting,
+/// complexity, or project-cycle rules.
 public final class EnhancedGodClassRule: Rule {
     public var id: String { "god-class" }
     public var name: String { "God Object Metrics" }
     public var description: String {
-        "Advises on classes with unusually many methods, stored properties, dependency type spellings, or source lines"
+        "Advises when class metrics from multiple evidence dimensions corroborate an architectural review lead"
     }
     public var category: RuleCategory { .architecture }
     public var defaultSeverity: DiagnosticSeverity { .warning }
@@ -31,7 +33,8 @@ public final class EnhancedGodClassRule: Rule {
             maximumMethods: configuration.parameter("maxMethods", defaultValue: 15),
             maximumProperties: configuration.parameter("maxProperties", defaultValue: 15),
             maximumDependencies: configuration.parameter("maxDependencies", defaultValue: 10),
-            maximumLines: configuration.parameter("maxLines", defaultValue: 200)
+            maximumLines: configuration.parameter("maxLines", defaultValue: 200),
+            minimumExceededMetrics: configuration.parameter("minimumExceededMetrics", defaultValue: 2)
         )
         collector.walk(sourceFile.tree)
         return collector.violations
@@ -56,6 +59,7 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
     private let maximumProperties: Int
     private let maximumDependencies: Int
     private let maximumLines: Int
+    private let minimumExceededMetrics: Int
     private(set) var violations: [Violation] = []
 
     init(
@@ -64,7 +68,8 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
         maximumMethods: Int,
         maximumProperties: Int,
         maximumDependencies: Int,
-        maximumLines: Int
+        maximumLines: Int,
+        minimumExceededMetrics: Int
     ) {
         self.sourceFile = sourceFile
         self.severity = severity
@@ -72,6 +77,7 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
         self.maximumProperties = maximumProperties
         self.maximumDependencies = maximumDependencies
         self.maximumLines = maximumLines
+        self.minimumExceededMetrics = min(max(minimumExceededMetrics, 1), 4)
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -81,63 +87,50 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
         let construct = "class \(className)"
         let location = sourceFile.location(of: node)
 
-        if metrics.methodCount > maximumMethods {
-            violations.append(
-                finding(
-                    at: location,
-                    construct: construct,
-                    message: "Class '\(className)' has too many methods (\(metrics.methodCount); advisory limit: \(maximumMethods))",
-                    fix: "Consider extracting cohesive behavior into focused types",
-                    metric: "methodCount",
-                    value: metrics.methodCount,
-                    maximum: maximumMethods
-                )
+        let exceededMetrics = [
+            ExceededMetric(
+                name: "methodCount",
+                dimension: .implementationScale,
+                value: metrics.methodCount,
+                maximum: maximumMethods
+            ),
+            ExceededMetric(
+                name: "storedPropertyCount",
+                dimension: .stateBreadth,
+                value: metrics.propertyCount,
+                maximum: maximumProperties
+            ),
+            ExceededMetric(
+                name: "dependencyTypeCount",
+                dimension: .collaboratorBreadth,
+                value: metrics.dependencies.count,
+                maximum: maximumDependencies
+            ),
+            ExceededMetric(
+                name: "sourceLineCount",
+                dimension: .implementationScale,
+                value: metrics.lineCount,
+                maximum: maximumLines
             )
+        ].filter(\.isExceeded)
+
+        let evidenceDimensions = Set(exceededMetrics.map(\.dimension))
+        let requiredDimensionCount = min(minimumExceededMetrics, 2)
+        guard exceededMetrics.count >= minimumExceededMetrics,
+              evidenceDimensions.count >= requiredDimensionCount else {
+            return .visitChildren
         }
 
-        if metrics.propertyCount > maximumProperties {
-            violations.append(
-                finding(
-                    at: location,
-                    construct: construct,
-                    message: "Class '\(className)' has too many stored properties (\(metrics.propertyCount); advisory limit: \(maximumProperties))",
-                    fix: "Consider grouping cohesive state into focused value or reference types",
-                    metric: "storedPropertyCount",
-                    value: metrics.propertyCount,
-                    maximum: maximumProperties
-                )
+        violations.append(
+            finding(
+                at: location,
+                construct: construct,
+                className: className,
+                exceededMetrics: exceededMetrics,
+                evidenceDimensions: evidenceDimensions,
+                dependencyTypeSpellings: metrics.dependencies.sorted()
             )
-        }
-
-        if metrics.dependencies.count > maximumDependencies {
-            let names = metrics.dependencies.sorted().joined(separator: ", ")
-            violations.append(
-                finding(
-                    at: location,
-                    construct: construct,
-                    message: "Class '\(className)' declares too many distinct stored-property dependency types (\(metrics.dependencies.count); advisory limit: \(maximumDependencies))",
-                    fix: "Review whether the class is coordinating unrelated collaborators",
-                    metric: "dependencyTypeCount",
-                    value: metrics.dependencies.count,
-                    maximum: maximumDependencies,
-                    additionalContext: ["dependencyTypeSpellings": names]
-                )
-            )
-        }
-
-        if metrics.lineCount > maximumLines {
-            violations.append(
-                finding(
-                    at: location,
-                    construct: construct,
-                    message: "Class '\(className)' spans \(metrics.lineCount) source lines (advisory limit: \(maximumLines))",
-                    fix: "Review whether the class contains separable responsibilities",
-                    metric: "sourceLineCount",
-                    value: metrics.lineCount,
-                    maximum: maximumLines
-                )
-            )
-        }
+        )
 
         return .visitChildren
     }
@@ -194,26 +187,63 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
     private func finding(
         at location: Location,
         construct: String,
-        message: String,
-        fix: String,
-        metric: String,
-        value: Int,
-        maximum: Int,
-        additionalContext: [String: String] = [:]
+        className: String,
+        exceededMetrics: [ExceededMetric],
+        evidenceDimensions: Set<MetricEvidenceDimension>,
+        dependencyTypeSpellings: [String]
     ) -> Violation {
+        let summary = exceededMetrics
+            .map { "\($0.name)=\($0.value) (advisory maximum: \($0.maximum))" }
+            .joined(separator: ", ")
         var builder = ViolationBuilder(ruleId: "god-class", category: .architecture, location: location)
-            .message(message)
-            .suggestFix(fix)
+            .message(
+                "Class '\(className)' exceeds \(exceededMetrics.count) metrics across "
+                    + "\(evidenceDimensions.count) evidence dimensions: \(summary)"
+            )
+            .suggestFix(
+                "Review whether the evidence dimensions arise from unrelated responsibilities; "
+                    + "extract only a cohesive boundary"
+            )
             .severity(severity)
             .matchedConstruct(construct)
-            .addSupportingContext(key: "metric", value: metric)
-            .addSupportingContext(key: "measuredValue", value: String(value))
-            .addSupportingContext(key: "advisoryMaximum", value: String(maximum))
-        for (key, contextValue) in additionalContext.sorted(by: { $0.key < $1.key }) {
-            builder = builder.addSupportingContext(key: key, value: contextValue)
+            .addSupportingContext(key: "exceededMetricCount", value: String(exceededMetrics.count))
+            .addSupportingContext(
+                key: "exceededMetrics",
+                value: exceededMetrics.map(\.name).joined(separator: ",")
+            )
+            .addSupportingContext(key: "evidenceDimensionCount", value: String(evidenceDimensions.count))
+            .addSupportingContext(
+                key: "evidenceDimensions",
+                value: evidenceDimensions.map(\.rawValue).sorted().joined(separator: ",")
+            )
+        for metric in exceededMetrics {
+            builder = builder
+                .addSupportingContext(key: metric.name, value: String(metric.value))
+                .addSupportingContext(key: "\(metric.name)AdvisoryMaximum", value: String(metric.maximum))
+        }
+        if exceededMetrics.contains(where: { $0.name == "dependencyTypeCount" }) {
+            builder = builder.addSupportingContext(
+                key: "dependencyTypeSpellings",
+                value: dependencyTypeSpellings.joined(separator: ", ")
+            )
         }
         return builder.build()
     }
+}
+
+private enum MetricEvidenceDimension: String, Hashable {
+    case implementationScale
+    case stateBreadth
+    case collaboratorBreadth
+}
+
+private struct ExceededMetric {
+    let name: String
+    let dimension: MetricEvidenceDimension
+    let value: Int
+    let maximum: Int
+
+    var isExceeded: Bool { value > maximum }
 }
 
 private struct ClassMetrics {

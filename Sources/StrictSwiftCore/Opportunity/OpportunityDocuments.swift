@@ -178,43 +178,8 @@ public struct OpportunityAssessmentRequest: Sendable {
                 "assessment request requires id, version, topic, disposition, and observationCoverage"
             )
         }
-        let coverage = try coverageValues.map { value -> OpportunityAssessmentCoverageRequest in
-            guard let object = value.object else {
-                throw OpportunityDocumentError.invalidDocument(
-                    "observationCoverage entries must be objects"
-                )
-            }
-            try OpportunityDocumentCodec.rejectUnknown(
-                object,
-                allowed: ["observationSHA256", "disposition", "rationale"],
-                context: "observationCoverage"
-            )
-            guard let hash = object["observationSHA256"]?.string,
-                  let dispositionValue = object["disposition"]?.string,
-                  let disposition = AssessmentObservationDisposition(rawValue: dispositionValue),
-                  let rationale = object["rationale"]?.string else {
-                throw OpportunityDocumentError.invalidDocument(
-                    "coverage requires observationSHA256, disposition, and rationale"
-                )
-            }
-            return OpportunityAssessmentCoverageRequest(
-                observationSHA256: hash,
-                disposition: disposition,
-                rationale: rationale
-            )
-        }
-        let transformationClass: TransformationClass?
-        if let value = raw["transformationClass"] {
-            guard let string = value.string,
-                  let parsed = TransformationClass(rawValue: string) else {
-                throw OpportunityDocumentError.invalidDocument(
-                    "transformationClass is invalid"
-                )
-            }
-            transformationClass = parsed
-        } else {
-            transformationClass = nil
-        }
+        let coverage = try parseCoverage(coverageValues)
+        let transformationClass = try parseTransformationClass(raw["transformationClass"])
         let request = OpportunityAssessmentRequest(
             id: id,
             version: version,
@@ -269,6 +234,47 @@ public struct OpportunityAssessmentRequest: Sendable {
         )
         try OpportunityDocumentValidator.validate(request)
         return request
+    }
+
+    private static func parseCoverage(
+        _ values: [IntentValue]
+    ) throws -> [OpportunityAssessmentCoverageRequest] {
+        try values.map { value in
+            guard let object = value.object else {
+                throw OpportunityDocumentError.invalidDocument(
+                    "observationCoverage entries must be objects"
+                )
+            }
+            try OpportunityDocumentCodec.rejectUnknown(
+                object,
+                allowed: ["observationSHA256", "disposition", "rationale"],
+                context: "observationCoverage"
+            )
+            guard let hash = object["observationSHA256"]?.string,
+                  let dispositionValue = object["disposition"]?.string,
+                  let disposition = AssessmentObservationDisposition(rawValue: dispositionValue),
+                  let rationale = object["rationale"]?.string else {
+                throw OpportunityDocumentError.invalidDocument(
+                    "coverage requires observationSHA256, disposition, and rationale"
+                )
+            }
+            return OpportunityAssessmentCoverageRequest(
+                observationSHA256: hash,
+                disposition: disposition,
+                rationale: rationale
+            )
+        }
+    }
+
+    private static func parseTransformationClass(
+        _ value: IntentValue?
+    ) throws -> TransformationClass? {
+        guard let value else { return nil }
+        guard let string = value.string,
+              let transformationClass = TransformationClass(rawValue: string) else {
+            throw OpportunityDocumentError.invalidDocument("transformationClass is invalid")
+        }
+        return transformationClass
     }
 }
 
@@ -406,17 +412,34 @@ private enum OpportunityDocumentValidator {
         if let supersedes = request.supersedesAssessmentSHA256 {
             try digest(supersedes, path: "supersedesAssessmentSHA256")
         }
-        let recipeDisposition = request.disposition == .recipeEvolution ||
-            request.disposition == .newRecipe || request.disposition == .newBuiltInRecipe
-        if recipeDisposition {
-            guard request.transformationClass != nil,
-                  !request.ownershipModes.isEmpty,
-                  request.intentSchema != nil,
-                  request.changeContract != nil,
-                  request.architectureBudgets != nil,
-                  !request.stableOperations.isEmpty,
-                  !request.refusalConditions.isEmpty,
-                  !request.verificationRequirements.isEmpty else {
+        try validateRecipeContract(request)
+        try validateSelectedExemplars(request)
+        let prose = request.observationCoverage.map(\.rationale) + lists.flatMap(\.1)
+        guard prose.reduce(0, { $0 + $1.utf8.count }) <=
+                OpportunityDocumentLimits.maximumAdvisoryBytes else {
+            throw OpportunityDocumentError.invalidDocument(
+                "combined assessment text exceeds \(OpportunityDocumentLimits.maximumAdvisoryBytes) bytes"
+            )
+        }
+        try rejectObviousCredentialMaterial(prose)
+    }
+
+    private static func validateRecipeContract(
+        _ request: OpportunityAssessmentRequest
+    ) throws {
+        switch request.disposition {
+        case .recipeEvolution, .newRecipe, .newBuiltInRecipe:
+            let complete = [
+                request.transformationClass != nil,
+                !request.ownershipModes.isEmpty,
+                request.intentSchema != nil,
+                request.changeContract != nil,
+                request.architectureBudgets != nil,
+                !request.stableOperations.isEmpty,
+                !request.refusalConditions.isEmpty,
+                !request.verificationRequirements.isEmpty,
+            ]
+            guard complete.allSatisfy({ $0 }) else {
                 throw OpportunityDocumentError.invalidDocument(
                     "recipe assessments require class, ownership, strict intent schema, change contract, budgets, stable operations, refusals, and verification"
                 )
@@ -427,25 +450,41 @@ private enum OpportunityDocumentValidator {
                     "recipe candidate intent schema must be strict schema 1"
                 )
             }
-            if let budgets = request.architectureBudgets {
-                guard budgets.maximumFilesCreated >= 0,
-                      budgets.maximumTypesIntroduced >= 0,
-                      budgets.maximumProtocolsIntroduced >= 0,
-                      budgets.maximumGeneratedLines >= 0,
-                      budgets.maximumGeneratedBytes >= 0,
-                      budgets.maximumPublicAPIGrowth >= 0 else {
-                    throw OpportunityDocumentError.invalidDocument(
-                        "candidate architecture budgets must be non-negative"
-                    )
-                }
+            try request.architectureBudgets.map(validateArchitectureBudgets)
+        default:
+            guard request.transformationClass == nil,
+                  request.ownershipModes.isEmpty,
+                  request.intentSchema == nil,
+                  request.changeContract == nil,
+                  request.architectureBudgets == nil else {
+                throw OpportunityDocumentError.invalidDocument(
+                    "non-recipe dispositions must not claim recipe execution contracts"
+                )
             }
-        } else if request.transformationClass != nil || !request.ownershipModes.isEmpty ||
-                    request.intentSchema != nil || request.changeContract != nil ||
-                    request.architectureBudgets != nil {
+        }
+    }
+
+    private static func validateArchitectureBudgets(
+        _ budgets: ArchitectureBudgets
+    ) throws {
+        let values = [
+            budgets.maximumFilesCreated,
+            budgets.maximumTypesIntroduced,
+            budgets.maximumProtocolsIntroduced,
+            budgets.maximumGeneratedLines,
+            budgets.maximumGeneratedBytes,
+            budgets.maximumPublicAPIGrowth,
+        ]
+        guard values.allSatisfy({ $0 >= 0 }) else {
             throw OpportunityDocumentError.invalidDocument(
-                "non-recipe dispositions must not claim recipe execution contracts"
+                "candidate architecture budgets must be non-negative"
             )
         }
+    }
+
+    private static func validateSelectedExemplars(
+        _ request: OpportunityAssessmentRequest
+    ) throws {
         let coverage = Dictionary(uniqueKeysWithValues: request.observationCoverage.map {
             ($0.observationSHA256, $0.disposition)
         })
@@ -454,14 +493,6 @@ private enum OpportunityDocumentValidator {
                 "selected exemplars must be supporting covered observations"
             )
         }
-        let prose = request.observationCoverage.map(\.rationale) + lists.flatMap(\.1)
-        guard prose.reduce(0, { $0 + $1.utf8.count }) <=
-                OpportunityDocumentLimits.maximumAdvisoryBytes else {
-            throw OpportunityDocumentError.invalidDocument(
-                "combined assessment text exceeds \(OpportunityDocumentLimits.maximumAdvisoryBytes) bytes"
-            )
-        }
-        try rejectObviousCredentialMaterial(prose)
     }
 
     static func validate(_ value: RecipeOpportunityObservation) throws {

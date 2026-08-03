@@ -172,17 +172,10 @@ public final class OwnershipAnalyzer: Sendable {
             }
         }
 
-        // Find escaping references
-        for escapingRef in await targetGraph.findEscapingReferences() {
-            issues.append(MemorySafetyIssue(
-                type: .escapingReference,
-                location: escapingRef.location,
-                message: "Escaping reference: '\(escapingRef.from)' escaping scope at \(escapingRef.location.line):\(escapingRef.location.column)",
-                severity: .warning,
-                nodeId: escapingRef.from,
-                referenceId: "\(escapingRef.from)->\(escapingRef.to)"
-            ))
-        }
+        // Escaping is an ownership fact, not a defect by itself. Consumers can
+        // query `findEscapingReferences()` and combine it with stronger lifetime
+        // evidence; this issue stream must not promote an ordinary returned
+        // closure into a memory-safety warning.
 
         // Find exclusive access violations
         for (access1, access2) in await targetGraph.findExclusiveAccessViolations() {
@@ -418,7 +411,6 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
                     to: capturedExpression,
                     type: referenceType,
                     location: createLocation(from: item.positionAfterSkippingLeadingTrivia),
-                    isEscaping: true,
                     isWeak: referenceType == .weak
                 )
             )

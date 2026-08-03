@@ -103,7 +103,7 @@ public struct OpportunityIntelligence: Sendable {
         now: Date = Date()
     ) -> [RecipeOpportunityState] {
         let topics = Set(snapshot.observations.map { $0.value.topic })
-            .union(snapshot.events.map { $0.value.payload.topic })
+            .union(snapshot.events.flatMap(topics(in:)))
         return topics.sorted().compactMap { state(topic: $0, snapshot: snapshot, now: now) }
     }
 
@@ -115,39 +115,18 @@ public struct OpportunityIntelligence: Sendable {
         let active = activeEvents(snapshot.events, at: now)
         let observations = effectiveObservations(topic: topic, snapshot: snapshot, events: active)
         let assessments = snapshot.assessments.filter { $0.value.topic == topic }
-        let auditEvents = snapshot.events.filter {
-            $0.value.payload.topic == topic || $0.value.payload.targetTopic == topic ||
-                $0.value.payload.sourceTopics.contains(topic)
-        }
-        let events = active.filter {
-            $0.value.payload.topic == topic || $0.value.payload.targetTopic == topic ||
-                $0.value.payload.sourceTopics.contains(topic)
-        }
+        let auditEvents = snapshot.events.filter { involves($0, topic: topic) }
+        let events = active.filter { involves($0, topic: topic) }
         guard !observations.isEmpty || !auditEvents.isEmpty else { return nil }
         let latestAssessment = assessments.max {
             ($0.value.createdAt, $0.value.version) < ($1.value.createdAt, $1.value.version)
         }
-        var classification = latestAssessment?.value.disposition
-        var status: OpportunityStatus = observations.count > 1 ? .accumulating : .observed
-        if latestAssessment != nil { status = .candidate }
-        for event in events.sorted(by: eventOrder) {
-            switch event.value.payload.kind {
-            case .opportunityClassified:
-                classification = event.value.payload.classification
-                if let classification, !Self.recipeDestinations.contains(classification) {
-                    status = .remainSemantic
-                }
-            case .candidateDesignApproved: status = .approvedForDesign
-            case .recipeScaffolded: status = .scaffolded
-            case .recipeImplementationReviewed: status = .implementing
-            case .recipeAdmitted: status = .admitted
-            case .recipeDeprecated, .recipeRevoked: status = .deprecated
-            case .opportunityRejected: status = .rejected
-            case .opportunitiesMerged where event.value.payload.sourceTopics.contains(topic):
-                status = .superseded
-            default: break
-            }
-        }
+        let lifecycle = lifecycle(
+            observationCount: observations.count,
+            latestAssessment: latestAssessment,
+            events: events,
+            topic: topic
+        )
         var grades: [String: Int] = [:]
         for observation in observations {
             for grade in evidenceGrades(observation, events: events) {
@@ -160,8 +139,8 @@ public struct OpportunityIntelligence: Sendable {
             format: "swiftassist-recipe-opportunity-state",
             topic: topic,
             title: topic.replacingOccurrences(of: "-", with: " "),
-            status: status,
-            classification: classification,
+            status: lifecycle.status,
+            classification: lifecycle.classification,
             observationSHA256: observations.map(\.sha256).sorted(),
             assessmentSHA256: assessments.map(\.sha256).sorted(),
             eventSHA256: auditEvents.map(\.sha256).sorted(),
@@ -365,6 +344,58 @@ public struct OpportunityIntelligence: Sendable {
     private static let recipeDestinations: Set<OpportunityDisposition> = [
         .recipeEvolution, .newRecipe, .newBuiltInRecipe,
     ]
+
+    private func topics(in event: OpportunityStoredEvent) -> [String] {
+        let payload = event.value.payload
+        return [payload.topic, payload.targetTopic].compactMap { $0 } +
+            payload.sourceTopics + payload.assignments.map(\.topic)
+    }
+
+    private func involves(_ event: OpportunityStoredEvent, topic: String) -> Bool {
+        let payload = event.value.payload
+        return payload.topic == topic || payload.targetTopic == topic ||
+            payload.sourceTopics.contains(topic) ||
+            payload.assignments.contains { $0.topic == topic }
+    }
+
+    private func lifecycle(
+        observationCount: Int,
+        latestAssessment: OpportunityStoredAssessment?,
+        events: [OpportunityStoredEvent],
+        topic: String
+    ) -> (status: OpportunityStatus, classification: OpportunityDisposition?) {
+        var classification = latestAssessment?.value.disposition
+        var status: OpportunityStatus = observationCount > 1 ? .accumulating : .observed
+        if latestAssessment != nil { status = .candidate }
+        for event in events.sorted(by: eventOrder) {
+            apply(event, to: &status, classification: &classification, topic: topic)
+        }
+        return (status, classification)
+    }
+
+    private func apply(
+        _ event: OpportunityStoredEvent,
+        to status: inout OpportunityStatus,
+        classification: inout OpportunityDisposition?,
+        topic: String
+    ) {
+        switch event.value.payload.kind {
+        case .opportunityClassified:
+            classification = event.value.payload.classification
+            if let classification, !Self.recipeDestinations.contains(classification) {
+                status = .remainSemantic
+            }
+        case .candidateDesignApproved: status = .approvedForDesign
+        case .recipeScaffolded: status = .scaffolded
+        case .recipeImplementationReviewed: status = .implementing
+        case .recipeAdmitted: status = .admitted
+        case .recipeDeprecated, .recipeRevoked: status = .deprecated
+        case .opportunityRejected: status = .rejected
+        case .opportunitiesMerged where event.value.payload.sourceTopics.contains(topic):
+            status = .superseded
+        default: break
+        }
+    }
 
     private func effectiveObservations(
         topic: String,

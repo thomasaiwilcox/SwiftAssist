@@ -355,7 +355,7 @@ final class ViolationCacheTests: XCTestCase {
         XCTAssertEqual(allViolations.count, 5)
         
         // Verify the last violation is included
-        let lastViolation = violations.last!
+        let lastViolation = try XCTUnwrap(violations.last)
         let retrieved = await cache.lookup(lastViolation.stableId)
         XCTAssertNotNil(retrieved, "Should keep recent violations")
     }

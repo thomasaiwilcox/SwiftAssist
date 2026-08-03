@@ -2,6 +2,13 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class SemanticRuntimeReliabilityTests: XCTestCase {
+    private struct Fixture {
+        let root: URL
+        let file: URL
+        let companionFile: URL
+        let sourceFile: SourceFile
+    }
+
     private actor QueryProbe {
         private(set) var count = 0
         private(set) var arguments: [String] = []
@@ -44,6 +51,8 @@ final class SemanticRuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(arguments.contains("App"))
         XCTAssertTrue(arguments.contains("-target"))
         XCTAssertTrue(arguments.contains("-sdk"))
+        XCTAssertTrue(arguments.contains(fixture.companionFile.path))
+        XCTAssertEqual(arguments.filter { $0 == fixture.file.path }.count, 1)
         let queriedSourceText = await probe.sourceText
         let queryCount = await probe.count
         XCTAssertEqual(queriedSourceText, fixture.sourceFile.source())
@@ -117,7 +126,7 @@ final class SemanticRuntimeReliabilityTests: XCTestCase {
         XCTAssertNotNil(health.degradationReason)
     }
 
-    func testTotalBudgetDisablesFurtherQueries() async throws {
+    func testTotalBudgetStartsAfterPreflightAndDisablesFurtherQueries() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let probe = QueryProbe()
@@ -135,12 +144,8 @@ final class SemanticRuntimeReliabilityTests: XCTestCase {
         }
         let location = try XCTUnwrap(fixture.sourceFile.semanticPreflightLocation())
 
-        do {
-            try await client.preflight()
-            XCTFail("Expected the total budget to expire")
-        } catch {
-            // Expected.
-        }
+        try await client.preflight()
+        try await Task.sleep(for: .milliseconds(20))
         do {
             _ = try await client.cursorInfo(
                 file: fixture.file.path,
@@ -204,11 +209,7 @@ final class SemanticRuntimeReliabilityTests: XCTestCase {
         }
     }
 
-    private func makeFixture() throws -> (
-        root: URL,
-        file: URL,
-        sourceFile: SourceFile
-    ) {
+    private func makeFixture() throws -> Fixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("StrictSwift-BuildContext-\(UUID().uuidString)")
         let sources = root.appendingPathComponent("Sources/App")
@@ -216,7 +217,13 @@ final class SemanticRuntimeReliabilityTests: XCTestCase {
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: build, withIntermediateDirectories: true)
         let file = sources.appendingPathComponent("App.swift")
+        let companionFile = sources.appendingPathComponent("Dependency.swift")
         try "struct App {}\n".write(to: file, atomically: true, encoding: .utf8)
+        try "struct Dependency {}\n".write(
+            to: companionFile,
+            atomically: true,
+            encoding: .utf8
+        )
 
         let description: [String: Any] = [
             "swiftCommands": [
@@ -230,12 +237,17 @@ final class SemanticRuntimeReliabilityTests: XCTestCase {
                         "-sdk", "/SDK",
                         "-parse-as-library"
                     ],
-                    "sources": [file.path]
+                    "sources": [file.path, companionFile.path]
                 ]
             ]
         ]
         let data = try JSONSerialization.data(withJSONObject: description, options: [.sortedKeys])
         try data.write(to: build.appendingPathComponent("description.json"), options: .atomic)
-        return (root, file, try SourceFile(url: file, moduleName: "App"))
+        return Fixture(
+            root: root,
+            file: file,
+            companionFile: companionFile,
+            sourceFile: try SourceFile(url: file, moduleName: "App")
+        )
     }
 }

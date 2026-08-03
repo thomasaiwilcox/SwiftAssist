@@ -141,7 +141,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "harden-actor-reentrancy@1",
-  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
   "schema" : 2,
   "sourceSnapshotSHA256" : "336e873c3e8c82bbaad2c0d33e434756d84ed47cd2f0492c92da5f49046bba96",
   "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",

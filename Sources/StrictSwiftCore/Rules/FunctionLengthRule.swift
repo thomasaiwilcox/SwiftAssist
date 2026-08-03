@@ -70,30 +70,30 @@ private final class FunctionLengthCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        if node.body != nil, !shouldSkip(name: node.name.text) {
-            record(node, name: node.name.text, construct: "func \(node.name.text)")
+        if let body = node.body, !shouldSkip(name: node.name.text) {
+            record(node, body: body, name: node.name.text, construct: "func \(node.name.text)")
         }
         return .visitChildren
     }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        if checkInitializers, node.body != nil {
-            record(node, name: "init", construct: "init")
+        if checkInitializers, let body = node.body {
+            record(node, body: body, name: "init", construct: "init")
         }
         return .visitChildren
     }
 
     override func visit(_ node: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        if checkInitializers, node.body != nil {
-            record(node, name: "deinit", construct: "deinit")
+        if checkInitializers, let body = node.body {
+            record(node, body: body, name: "deinit", construct: "deinit")
         }
         return .visitChildren
     }
 
     override func visit(_ node: AccessorDeclSyntax) -> SyntaxVisitorContinueKind {
-        if checkAccessors, node.body != nil {
+        if checkAccessors, let body = node.body {
             let name = "\(node.accessorSpecifier.text) accessor"
-            record(node, name: name, construct: name)
+            record(node, body: body, name: name, construct: name)
         }
         return .visitChildren
     }
@@ -104,7 +104,12 @@ private final class FunctionLengthCollector: SyntaxVisitor {
             name.lowercased().hasPrefix("test")
     }
 
-    private func record(_ node: some SyntaxProtocol, name: String, construct: String) {
+    private func record(
+        _ node: some SyntaxProtocol,
+        body: CodeBlockSyntax,
+        name: String,
+        construct: String
+    ) {
         let start = sourceFile.location(of: node)
         // `endPosition` includes trailing trivia owned by the declaration. The
         // metric ends at the final token (normally the closing brace), so blank
@@ -123,6 +128,9 @@ private final class FunctionLengthCollector: SyntaxVisitor {
             .suggestFix("Extract cohesive work into smaller callables")
             .severity(severity)
             .matchedConstruct(construct)
+            .stableIdentityKey(
+                CallableFindingIdentity.key(for: node, body: body, sourceFile: sourceFile)
+            )
             .addSupportingContext(key: "lineCount", value: String(lineCount))
             .addSupportingContext(key: "maximum", value: String(maximum))
             .build()

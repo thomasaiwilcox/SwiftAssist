@@ -61,7 +61,7 @@ ownership: managed
 
 ## `add-enum-case@1`
 
-Adds one explicitly declared enum case and reports unproven switch consequences.
+Adds one syntax-validated enum case and reports unproven switch consequences.
 
 ```yaml
 schema: 1
@@ -182,7 +182,7 @@ ownership: in-place
 
 ## `evolve-codable-model@1`
 
-Adds one optional same-key property to an exact Codable struct, bound to historical payload fixtures and repository tests.
+Adds one optional same-key property to an exact synthesized-Codable struct, bound to old/new JSON payloads and explicit compatibility tests.
 
 ```yaml
 schema: 1
@@ -190,8 +190,11 @@ format: swiftassist-transformation-intent
 id: task-note-evolution
 recipe: evolve-codable-model@1
 target: { symbol: Task }
-property: { name: note, type: String?, codingKey: note, access: public }
+property: { name: note, type: String?, codingKey: note, missingKeyDefault: 'nil', access: public }
+encodingPolicy: synthesized-omit-nil
 historicalFixtures: [Tests/Fixtures/task-v1.json]
+newPayloadFixtures: [Tests/Fixtures/task-v2.json]
+compatibilityTests: [Tests/TaskCodableCompatibilityTests.swift]
 unknownEnumPolicy: not-applicable
 ownership: in-place
 ```

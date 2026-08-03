@@ -101,7 +101,7 @@ public enum EvidenceManifestMerger {
         _ findings: [CompilerDiagnosticEvidence]
     ) -> [CompilerDiagnosticEvidence] {
         var seen: Set<String> = []
-        return findings.sorted(by: compilerOrder).filter { finding in
+        return findings.sorted(by: CompilerDiagnosticEvidence.canonicalOrder).filter { finding in
             seen.insert(canonicalKey(finding)).inserted
         }
     }
@@ -117,22 +117,6 @@ public enum EvidenceManifestMerger {
         if lhs.targetId != rhs.targetId { return lhs.targetId < rhs.targetId }
         if lhs.checkIdentifier != rhs.checkIdentifier {
             return lhs.checkIdentifier < rhs.checkIdentifier
-        }
-        if lhs.message != rhs.message { return lhs.message < rhs.message }
-        return canonicalKey(lhs) < canonicalKey(rhs)
-    }
-
-    private static func compilerOrder(
-        _ lhs: CompilerDiagnosticEvidence,
-        _ rhs: CompilerDiagnosticEvidence
-    ) -> Bool {
-        if lhs.file != rhs.file { return lhs.file < rhs.file }
-        if lhs.line != rhs.line { return lhs.line < rhs.line }
-        if lhs.column != rhs.column { return lhs.column < rhs.column }
-        if lhs.ruleId != rhs.ruleId { return lhs.ruleId < rhs.ruleId }
-        if lhs.invocationId != rhs.invocationId { return lhs.invocationId < rhs.invocationId }
-        if lhs.diagnosticId != rhs.diagnosticId {
-            return (lhs.diagnosticId ?? "") < (rhs.diagnosticId ?? "")
         }
         if lhs.message != rhs.message { return lhs.message < rhs.message }
         return canonicalKey(lhs) < canonicalKey(rhs)

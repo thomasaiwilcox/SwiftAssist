@@ -41,6 +41,152 @@ final class TransformationEngineTests: XCTestCase {
         XCTAssertTrue(packet.skipped.contains { $0.dimension == "index" })
     }
 
+    func testQualifiedReferenceQueryExcludesUnrelatedLeafNameMatches() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            """
+            public struct ChangeReviewEngine {
+                public func review() {}
+                public func callReview() { review() }
+                private func runVerificationCommands() {}
+                public func verifyAndApply() { runVerificationCommands() }
+            }
+
+            public struct ProjectEvidenceStore {
+                private static func validateJSONShape() {}
+                public static func load() { validateJSONShape() }
+            }
+
+            struct OtherReview {
+                let review = 0
+
+                func use() {
+                    _ = review
+                    _ = self.review
+                }
+            }
+
+            func exercise() {
+                ChangeReviewEngine().review()
+                let engine: ChangeReviewEngine = ChangeReviewEngine()
+                engine.review()
+            }
+            """,
+            to: root.appendingPathComponent("Sources/App/Review.swift")
+        )
+        try write(
+            """
+            final class ChangeReviewEngineTests {
+                func testCallsReview() {
+                    ChangeReviewEngine().review()
+                }
+
+                func testUnrelatedReviewState() {
+                    let review = 0
+                    _ = review
+                }
+
+                func testVerificationCommandsCannotEscape() {
+                    ChangeReviewEngine().verifyAndApply()
+                }
+
+                func verificationCommandsHelper() {}
+            }
+
+            final class ProjectEvidenceTests {
+                func testProjectEvidenceStoreValidateJSONShapeRejectsDuplicateKeys() {
+                    ProjectEvidenceStore.load()
+                }
+            }
+            """,
+            to: root.appendingPathComponent("Tests/AppTests/ReviewTests.swift")
+        )
+        let snapshot = try await WorkspaceLoader().load(projectRoot: root)
+
+        let qualified = snapshot.index.references(to: "ChangeReviewEngine.review")
+
+        XCTAssertEqual(
+            qualified.map(\.expression),
+            ["review", "ChangeReviewEngine().review", "engine.review", "ChangeReviewEngine().review"]
+        )
+        XCTAssertGreaterThan(snapshot.index.references(to: "review").count, qualified.count)
+        XCTAssertEqual(
+            snapshot.index.tests(relatedTo: "ChangeReviewEngine.review").map(\.qualifiedName),
+            ["ChangeReviewEngineTests.testCallsReview"]
+        )
+        let impact = ImpactAnalyzer().inspect(subject: "ChangeReviewEngine.review", in: snapshot)
+        XCTAssertEqual(impact.groups.first { $0.name == "references" }?.count, 4)
+        XCTAssertEqual(impact.groups.first { $0.name == "construction-sites" }?.count, 0)
+        XCTAssertEqual(impact.groups.first { $0.name == "related-tests" }?.count, 1)
+        XCTAssertEqual(
+            snapshot.index.tests(
+                relatedTo: "ChangeReviewEngine.runVerificationCommands"
+            ).map(\.qualifiedName),
+            ["ChangeReviewEngineTests.testVerificationCommandsCannotEscape"]
+        )
+        XCTAssertEqual(
+            snapshot.index.tests(
+                relatedTo: "ProjectEvidenceStore.validateJSONShape"
+            ).map(\.qualifiedName),
+            ["ProjectEvidenceTests.testProjectEvidenceStoreValidateJSONShapeRejectsDuplicateKeys"]
+        )
+    }
+
+    func testImpactResolvesLabelQualifiedInitializerAndFindsSites() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            """
+            public final class SuppressionTracker {
+                public init(source: String) {}
+                convenience init(source: String, tree: Int) {
+                    self.init(source: source)
+                }
+                private convenience init(suppressions: [String]) {
+                    self.init(source: suppressions.joined())
+                }
+            }
+            """,
+            to: root.appendingPathComponent("Sources/App/SuppressionTracker.swift")
+        )
+        try write(
+            """
+            final class SuppressionTrackerTests {
+                func testSuppressionTrackerUsesSourceInitializer() {
+                    _ = SuppressionTracker(source: "")
+                }
+            }
+            """,
+            to: root.appendingPathComponent("Tests/AppTests/SuppressionTrackerTests.swift")
+        )
+        let snapshot = try await WorkspaceLoader().load(projectRoot: root)
+
+        let ambiguous = ImpactAnalyzer().inspect(subject: "SuppressionTracker.init", in: snapshot)
+        XCTAssertNil(ambiguous.canonicalDeclaration)
+        XCTAssertEqual(ambiguous.ambiguousDeclarations.count, 3)
+
+        let impact = ImpactAnalyzer().inspect(
+            subject: "SuppressionTracker.init(source:)",
+            in: snapshot
+        )
+
+        XCTAssertEqual(impact.canonicalDeclaration?.accessibility, .public)
+        XCTAssertEqual(impact.canonicalDeclaration?.argumentLabels, ["source"])
+        XCTAssertTrue(impact.ambiguousDeclarations.isEmpty)
+        XCTAssertEqual(
+            impact.groups.first { $0.name == "construction-sites" }?.count,
+            1
+        )
+        XCTAssertEqual(
+            impact.groups.first { $0.name == "related-tests" }?.items,
+            [
+                "SuppressionTrackerTests.testSuppressionTrackerUsesSourceInitializer — " +
+                    "Tests/AppTests/SuppressionTrackerTests.swift:2"
+            ]
+        )
+    }
+
     func testWorkspaceSnapshotUsesSwiftPMTargetMembershipAndBindsManifest() async throws {
         let root = try temporaryProject(withPackage: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -98,18 +244,61 @@ final class TransformationEngineTests: XCTestCase {
         XCTAssertTrue(plan.operations.isEmpty)
     }
 
-    func testContextPacketIsDistinctFromImpactAndIncludesRecipeCandidates() async throws {
+    func testContextPacketSelectsOnlySyntaxApplicableRecipes() async throws {
         let root = try temporaryProject()
         defer { try? FileManager.default.removeItem(at: root) }
-        try write("public struct Item { public let id: Int }\n", to: root.appendingPathComponent("Sources/App/Item.swift"))
+        try write(
+            "public struct Item: Codable { public let id: Int }\n",
+            to: root.appendingPathComponent("Sources/App/Item.swift")
+        )
         let snapshot = try await WorkspaceLoader().load(projectRoot: root)
         let impact = ImpactAnalyzer().inspect(subject: "Item", in: snapshot)
         let context = ContextAnalyzer().inspect(subject: "Item", in: snapshot)
         XCTAssertEqual(impact.format, "agent-impact")
         XCTAssertEqual(context.format, "agent-context")
+        XCTAssertEqual(context.schemaVersion, 2)
         XCTAssertEqual(context.declaration?.name, "Item")
         XCTAssertFalse(context.excerpts.isEmpty)
-        XCTAssertFalse(context.recipeCandidates.isEmpty)
+        XCTAssertEqual(
+            context.recipeCandidates.map(\.id),
+            ["add-stored-property", "evolve-codable-model"]
+        )
+    }
+
+    func testContextPacketDoesNotTreatWriteRolesAsSubjectRoles() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            "public protocol Loader { func load() async -> String }\n",
+            to: root.appendingPathComponent("Sources/App/Loader.swift")
+        )
+        let snapshot = try await WorkspaceLoader().load(projectRoot: root)
+        let context = ContextAnalyzer().inspect(subject: "Loader", in: snapshot)
+        XCTAssertEqual(context.declaration?.sourceRole, .production)
+        XCTAssertEqual(context.recipeCandidates.map(\.id), ["derive-test-double"])
+    }
+
+    func testContextPacketOmitsRecipesWithoutSufficientSubjectEvidence() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            "struct Engine { private func makePlan() {} }\n",
+            to: root.appendingPathComponent("Sources/App/Engine.swift")
+        )
+        let snapshot = try await WorkspaceLoader().load(projectRoot: root)
+        let context = ContextAnalyzer().inspect(subject: "Engine.makePlan", in: snapshot)
+        XCTAssertEqual(context.declaration?.kind, .function)
+        XCTAssertTrue(context.recipeCandidates.isEmpty)
+    }
+
+    func testDescriptorWithoutContextApplicabilityRemainsDecodable() throws {
+        let descriptor = FixtureTransformationRecipe().descriptor
+        let data = try JSONEncoder().encode(descriptor)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "contextApplicability")
+        let legacyData = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        let decoded = try JSONDecoder().decode(TransformationDescriptor.self, from: legacyData)
+        XCTAssertNil(decoded.contextApplicability)
     }
 
     func testIntentRejectsIdentifiersThatCouldEscapeThePlanBundle() throws {
@@ -325,15 +514,93 @@ final class TransformationEngineTests: XCTestCase {
         )
     }
 
+    func testVerificationCommandsCannotWriteToActiveWorkspace() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let escapedWrite = root.appendingPathComponent("verification-escaped.txt")
+        try write(
+            """
+            // swift-tools-version:6.0
+            import Foundation
+            import PackageDescription
+
+            _ = try? "escaped".write(
+                toFile: "\(escapedWrite.path)",
+                atomically: true,
+                encoding: .utf8
+            )
+
+            let package = Package(
+                name: "Fixture",
+                targets: [
+                    .target(name: "App"),
+                    .testTarget(name: "AppTests", dependencies: ["App"]),
+                ]
+            )
+            """,
+            to: root.appendingPathComponent("Package.swift")
+        )
+        try write(
+            "public struct Task { public let id: Int }\n",
+            to: root.appendingPathComponent("Sources/App/Task.swift")
+        )
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-policy
+            verification:
+              build: true
+              test: true
+              strictSwiftCheck: false
+              commandTimeoutSeconds: 120
+            """,
+            to: root.appendingPathComponent(".swiftassist/transform.yml")
+        )
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: confined-verification
+            recipe: add-stored-property@1
+            target: { symbol: Task }
+            property: { name: note, type: String?, default: nil, access: public }
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+        let planURL = root.appendingPathComponent(".swiftassist/runs/confined-verification/plan.json")
+        _ = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: planURL
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: escapedWrite.path))
+
+        let proof = try await TransformationEngine().verifyAndApply(
+            planURL: planURL,
+            projectRoot: root,
+            approvals: ["stored-property-policy"],
+            approvalProvenance: ["stored-property-policy": "unit-test"]
+        )
+
+        XCTAssertEqual(proof.status, .passed, "\(proof.checks)")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: escapedWrite.path),
+            "Verification commands must not write into the active workspace."
+        )
+    }
+
     func testStoredPropertyUsesExplicitRepresentationRegistryWithoutNameGuessing() async throws {
         let root = try temporaryProject()
         defer { try? FileManager.default.removeItem(at: root) }
         try write(
-            """
-            struct Task { let id: Int }
-            struct DatabaseRow { let id: Int }
-            """ + "\n",
-            to: root.appendingPathComponent("Sources/App/Models.swift")
+            "struct Task { let id: Int }\n",
+            to: root.appendingPathComponent("Sources/App/Task.swift")
+        )
+        try write(
+            "struct DatabaseRow { let id: Int }\n",
+            to: root.appendingPathComponent("Sources/App/DatabaseRow.swift")
         )
         try write(
             """
@@ -372,13 +639,229 @@ final class TransformationEngineTests: XCTestCase {
         XCTAssertEqual(Set(plan.operations.flatMap(\.affectedSymbols)), [
             "Task", "Task.title", "DatabaseRow", "DatabaseRow.title",
         ])
+        XCTAssertEqual(plan.operations.count, 2)
+        XCTAssertEqual(plan.operations, plan.operations.sorted { $0.id < $1.id })
+        XCTAssertNoThrow(try plan.validateContract())
         XCTAssertTrue(plan.warnings.contains { $0.contains("Representation family 'task'") })
+        let contents = try plan.operations.map { operation in
+            let hash = try XCTUnwrap(operation.blobSHA256)
+            return try String(
+                contentsOf: planURL.deletingLastPathComponent().appendingPathComponent("blobs/\(hash)"),
+                encoding: .utf8
+            )
+        }
+        XCTAssertTrue(contents.allSatisfy {
+            $0.components(separatedBy: "var title: String = \"\"").count - 1 == 1
+        })
+    }
+
+    func testStoredPropertyDoesNotInferCanonicalFamilyFromProjectionTarget() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            """
+            struct Task { let id: Int }
+            struct DatabaseRow { let id: Int }
+            """ + "\n",
+            to: root.appendingPathComponent("Sources/App/Models.swift")
+        )
+        try write(
+            """
+            schema: 1
+            format: swiftassist-representation-registry
+            families:
+              - id: task
+                canonical: { symbol: Task }
+                projections:
+                  - { symbol: DatabaseRow, policy: lossless }
+            """,
+            to: root.appendingPathComponent(".swiftassist/representations.yml")
+        )
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: projection-only
+            recipe: add-stored-property@1
+            target: { symbol: DatabaseRow }
+            property: { name: title, type: String, default: '\"\"' }
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+
+        let (plan, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("plan.json")
+        )
+
+        XCTAssertEqual(plan.operations.flatMap(\.affectedSymbols), ["DatabaseRow", "DatabaseRow.title"])
+        XCTAssertFalse(plan.warnings.contains { $0.contains("Representation family") })
+    }
+
+    func testStoredPropertyRejectsIntentStringsThatEscapeOneDeclaration() async throws {
+        let maliciousPropertyBodies = [
+            "  type: |\n    Int = 0\n    var injected: Int\n  default: \"0\"",
+            "  type: Int\n  default: |\n    0\n    var injected: Int = 1",
+        ]
+        for (index, propertyBody) in maliciousPropertyBodies.enumerated() {
+            let root = try temporaryProject()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try write("struct Task {}\n", to: root.appendingPathComponent("Sources/App/Task.swift"))
+            let intentURL = root.appendingPathComponent("intent.yml")
+            try write(
+                """
+                schema: 1
+                format: swiftassist-transformation-intent
+                id: escaped-property-\(index)
+                recipe: add-stored-property@1
+                target: { symbol: Task }
+                property:
+                  name: value
+                \(propertyBody)
+                ownership: in-place
+                """,
+                to: intentURL
+            )
+
+            do {
+                _ = try await TransformationEngine().plan(
+                    intentURL: intentURL,
+                    projectRoot: root,
+                    outputPlanURL: root.appendingPathComponent("plan.json")
+                )
+                XCTFail("Expected declaration-shape validation to reject malicious field \(index)")
+            } catch let error as TransformationError {
+                guard case .invalidIntent(let detail) = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+                XCTAssertTrue(detail.contains("exactly one stored Swift property declaration"))
+            }
+        }
+    }
+
+    func testCodableEvolutionUsesSyntaxForMultilineDirectConformance() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            """
+            public struct Task:
+                Sendable,
+                Codable
+            {
+                public var id: Int
+            }
+            """ + "\n",
+            to: root.appendingPathComponent("Sources/App/Task.swift")
+        )
+        let intentURL = try codableEvolutionIntent(in: root)
+        let planURL = root.appendingPathComponent(".swiftassist/runs/codable-plan/plan.json")
+
+        let (plan, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: planURL
+        )
+
+        XCTAssertEqual(plan.assessment, .review)
+        XCTAssertEqual(plan.operations.flatMap(\.affectedSymbols), ["Task", "Task.note"])
         let hash = try XCTUnwrap(plan.operations.first?.blobSHA256)
         let content = try String(
             contentsOf: planURL.deletingLastPathComponent().appendingPathComponent("blobs/\(hash)"),
             encoding: .utf8
         )
-        XCTAssertEqual(content.components(separatedBy: "var title: String = \"\"").count - 1, 2)
+        XCTAssertTrue(content.contains("public var note: String?"))
+    }
+
+    func testCodableEvolutionRefusesCustomCodingAndSourceShapeInjection() async throws {
+        let customRoot = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: customRoot) }
+        try write(
+            """
+            struct Task: Codable {
+                var id: Int
+                enum CodingKeys: String, CodingKey { case id }
+            }
+            """ + "\n",
+            to: customRoot.appendingPathComponent("Sources/App/Task.swift")
+        )
+        let customIntent = try codableEvolutionIntent(in: customRoot)
+        let (customPlan, _) = try await TransformationEngine().plan(
+            intentURL: customIntent,
+            projectRoot: customRoot,
+            outputPlanURL: customRoot.appendingPathComponent("custom-plan.json")
+        )
+        XCTAssertEqual(customPlan.assessment, .decisionsRequired)
+        XCTAssertEqual(customPlan.decisions.map(\.id), ["coding-keys"])
+        XCTAssertTrue(customPlan.operations.isEmpty)
+
+        let injectionRoot = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: injectionRoot) }
+        try write(
+            "struct Task: Codable { var id: Int }\n",
+            to: injectionRoot.appendingPathComponent("Sources/App/Task.swift")
+        )
+        let injectionIntent = try codableEvolutionIntent(
+            in: injectionRoot,
+            typeYAML: "|\n      String?\n      var injected: Int?"
+        )
+        do {
+            _ = try await TransformationEngine().plan(
+                intentURL: injectionIntent,
+                projectRoot: injectionRoot,
+                outputPlanURL: injectionRoot.appendingPathComponent("injection-plan.json")
+            )
+            XCTFail("Expected synthesized declaration shape validation to reject source injection")
+        } catch let error as TransformationError {
+            guard case .invalidIntent(let detail) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertTrue(detail.contains("exactly one stored Swift property declaration"))
+        }
+    }
+
+    func testCodableEvolutionBindsPayloadShapesAndExactExistingDeclaration() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceURL = root.appendingPathComponent("Sources/App/Task.swift")
+        try write(
+            "struct Task: Codable { let id: Int; public let note: String? }\n",
+            to: sourceURL
+        )
+        let intentURL = try codableEvolutionIntent(in: root)
+        let (incompatible, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("incompatible-plan.json")
+        )
+        XCTAssertEqual(incompatible.assessment, .blocked)
+        XCTAssertTrue(incompatible.blockers.contains { $0.contains("exact requested stored declaration") })
+
+        try write(
+            "struct Task: Codable { let id: Int; public var note: String? }\n",
+            to: sourceURL
+        )
+        let (satisfied, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("satisfied-plan.json")
+        )
+        XCTAssertEqual(satisfied.assessment, .automatic)
+        XCTAssertTrue(satisfied.operations.isEmpty)
+
+        try write(
+            "{\"id\":1,\"note\":\"already-new\"}\n",
+            to: root.appendingPathComponent("Tests/AppTests/Fixtures/task-v1.json")
+        )
+        let (badHistory, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("bad-history-plan.json")
+        )
+        XCTAssertEqual(badHistory.assessment, .blocked)
+        XCTAssertTrue(badHistory.blockers.contains { $0.contains("already contains new key") })
     }
 
     func testLossyRepresentationRequiresExplicitLossPolicy() throws {
@@ -413,7 +896,7 @@ final class TransformationEngineTests: XCTestCase {
             id: stale-task
             recipe: add-stored-property@1
             target: { symbol: Task }
-            property: { name: title, type: String, default: \"\" }
+            property: { name: title, type: String, default: '\"\"' }
             ownership: in-place
             """,
             to: intentURL
@@ -483,6 +966,49 @@ final class TransformationEngineTests: XCTestCase {
         XCTAssertTrue(generated.contains("try await loadHandler(id)"))
     }
 
+    func testTestDoubleRejectsProtocolShapesItCannotReproduceExactly() async throws {
+        let protocolSources = [
+            "protocol Loader { func load() async }",
+            "public protocol Parent { func inherited() async }\npublic protocol Loader: Parent { func load() async }",
+            "public protocol Loader { init(); func load() async }",
+            "public protocol Loader { static func load() async }",
+            "public protocol Loader { func load() async throws(any Error) }",
+            "public protocol Loader { func load() async -> Self }",
+            "public protocol Loader { func load(value _: Int) async }",
+        ]
+        for (index, source) in protocolSources.enumerated() {
+            let root = try temporaryProject()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try write(
+                source + "\n",
+                to: root.appendingPathComponent("Sources/App/Loader.swift")
+            )
+            let intentURL = root.appendingPathComponent("intent.yml")
+            try write(
+                """
+                schema: 1
+                format: swiftassist-transformation-intent
+                id: unsupported-loader-\(index)
+                recipe: derive-test-double@1
+                target: { symbol: Loader }
+                testDouble: { name: LoaderDouble }
+                output: Tests/AppTests/Generated/LoaderDouble.swift
+                ownership: managed
+                """,
+                to: intentURL
+            )
+
+            let (plan, _) = try await TransformationEngine().plan(
+                intentURL: intentURL,
+                projectRoot: root,
+                outputPlanURL: root.appendingPathComponent("plan.json")
+            )
+            XCTAssertEqual(plan.assessment, .blocked, "shape \(index)")
+            XCTAssertTrue(plan.operations.isEmpty, "shape \(index)")
+            XCTAssertFalse(plan.blockers.isEmpty, "shape \(index)")
+        }
+    }
+
     func testEnumRecipeRequestsDecisionInsteadOfGuessingSwitchPolicy() async throws {
         let root = try temporaryProject()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -517,6 +1043,122 @@ final class TransformationEngineTests: XCTestCase {
         XCTAssertEqual(plan.assessment, .decisionsRequired)
         XCTAssertEqual(plan.decisions.map(\.id), ["unproven-switch-completeness"])
         XCTAssertTrue(plan.operations.isEmpty)
+    }
+
+    func testEnumRecipeBindsExistingCaseToExactTargetAndAssociatedValueShape() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceURL = root.appendingPathComponent("Sources/App/Status.swift")
+        try write(
+            """
+            enum Status { case active }
+            enum OtherStatus { case archived(value: Int) }
+            """ + "\n",
+            to: sourceURL
+        )
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: status-archived
+            recipe: add-enum-case@1
+            target: { symbol: Status }
+            enumCase:
+              name: archived
+              associatedValues: ['value: Int']
+            switchPolicy: { unprovenCompleteness: review }
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+
+        let planURL = root.appendingPathComponent(".swiftassist/runs/status-archived/plan.json")
+        let (addition, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: planURL
+        )
+        XCTAssertEqual(addition.assessment, .review)
+        let hash = try XCTUnwrap(addition.operations.first?.blobSHA256)
+        let content = try String(
+            contentsOf: planURL.deletingLastPathComponent().appendingPathComponent("blobs/\(hash)"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(content.contains("case archived(value: Int)"))
+
+        try write(
+            """
+            enum Status { case active; case archived(String) }
+            enum OtherStatus { case archived(value: Int) }
+            """ + "\n",
+            to: sourceURL
+        )
+        let (mismatch, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("mismatch-plan.json")
+        )
+        XCTAssertEqual(mismatch.assessment, .blocked)
+        XCTAssertTrue(mismatch.operations.isEmpty)
+        XCTAssertTrue(mismatch.blockers.contains { $0.contains("associated-value shape") })
+
+        try write(
+            """
+            enum Status { case active; case archived(value: Int) }
+            enum OtherStatus { case archived(value: Int) }
+            """ + "\n",
+            to: sourceURL
+        )
+        let (satisfied, _) = try await TransformationEngine().plan(
+            intentURL: intentURL,
+            projectRoot: root,
+            outputPlanURL: root.appendingPathComponent("satisfied-plan.json")
+        )
+        XCTAssertEqual(satisfied.assessment, .automatic)
+        XCTAssertTrue(satisfied.operations.isEmpty)
+    }
+
+    func testEnumRecipeRejectsAssociatedValueSourceShapeInjection() async throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(
+            "enum Status { case active }\n",
+            to: root.appendingPathComponent("Sources/App/Status.swift")
+        )
+        let intentURL = root.appendingPathComponent("intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: escaped-enum-case
+            recipe: add-enum-case@1
+            target: { symbol: Status }
+            enumCase:
+              name: archived
+              associatedValues:
+                - |
+                  Int)
+                  case injected
+            switchPolicy: { unprovenCompleteness: review }
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+
+        do {
+            _ = try await TransformationEngine().plan(
+                intentURL: intentURL,
+                projectRoot: root,
+                outputPlanURL: root.appendingPathComponent("plan.json")
+            )
+            XCTFail("Expected declaration-shape validation to reject associated-value injection")
+        } catch let error as TransformationError {
+            guard case .invalidIntent(let detail) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertTrue(detail.contains("exactly one Swift enum-case declaration"))
+        }
     }
 
     func testRecipeRejectsEscapingOutputPath() async throws {
@@ -614,6 +1256,55 @@ final class TransformationEngineTests: XCTestCase {
 
         XCTAssertTrue(try TransformationEngine().recover(projectRoot: root))
         XCTAssertEqual(try Data(contentsOf: source), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journalRoot.path))
+    }
+
+    func testRecoveryDiscardsPreparedJournalWithoutDeletingSubsequentWork() throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Sources/New.swift")
+        let journalRoot = try writeTransactionJournal(
+            status: "prepared",
+            entries: [[
+                "operationID": "create-new",
+                "path": "Sources/New.swift",
+                "existed": false,
+            ]],
+            in: root
+        )
+        try write("struct SubsequentWork {}\n", to: source)
+
+        XCTAssertTrue(try TransformationEngine().recover(projectRoot: root))
+        XCTAssertEqual(
+            try String(contentsOf: source, encoding: .utf8),
+            "struct SubsequentWork {}\n"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journalRoot.path))
+    }
+
+    func testRecoveryKeepsCompletedPublicationAndDiscardsJournal() throws {
+        let root = try temporaryProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Sources/Value.swift")
+        let original = Data("struct Value {}\n".utf8)
+        let published = Data("struct Value { let published: Bool }\n".utf8)
+        try write(String(decoding: published, as: UTF8.self), to: source)
+        let journalRoot = try writeTransactionJournal(
+            status: "complete",
+            entries: [[
+                "operationID": "replace-value",
+                "path": "Sources/Value.swift",
+                "existed": true,
+                "originalSHA256": SHA256Digest.hexDigest(original),
+                "backupFile": "0.source",
+                "permissions": 420,
+            ]],
+            backups: ["0.source": original],
+            in: root
+        )
+
+        XCTAssertTrue(try TransformationEngine().recover(projectRoot: root))
+        XCTAssertEqual(try Data(contentsOf: source), published)
         XCTAssertFalse(FileManager.default.fileExists(atPath: journalRoot.path))
     }
 
@@ -1042,6 +1733,60 @@ final class TransformationEngineTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
+    private func codableEvolutionIntent(
+        in root: URL,
+        typeYAML: String = "String?"
+    ) throws -> URL {
+        try write(
+            "{\"id\":1}\n",
+            to: root.appendingPathComponent("Tests/AppTests/Fixtures/task-v1.json")
+        )
+        try write(
+            "{\"id\":2,\"note\":\"migration\"}\n",
+            to: root.appendingPathComponent("Tests/AppTests/Fixtures/task-v2.json")
+        )
+        try write(
+            """
+            import Foundation
+            import Testing
+            @testable import App
+
+            @Test func codableCompatibilityEvidence() throws {
+                let task = try JSONDecoder().decode(Task.self, from: Data())
+                _ = try JSONEncoder().encode(task)
+                _ = "task-v1.json"
+                _ = "task-v2.json"
+                _ = "note"
+            }
+            """ + "\n",
+            to: root.appendingPathComponent("Tests/AppTests/TaskCodableCompatibilityTests.swift")
+        )
+        let intentURL = root.appendingPathComponent("codable-intent.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-transformation-intent
+            id: codable-task-note
+            recipe: evolve-codable-model@1
+            target: { symbol: Task }
+            property:
+              name: note
+              type: \(typeYAML)
+              codingKey: note
+              missingKeyDefault: 'nil'
+              access: public
+            encodingPolicy: synthesized-omit-nil
+            historicalFixtures: [Tests/AppTests/Fixtures/task-v1.json]
+            newPayloadFixtures: [Tests/AppTests/Fixtures/task-v2.json]
+            compatibilityTests: [Tests/AppTests/TaskCodableCompatibilityTests.swift]
+            unknownEnumPolicy: not-applicable
+            ownership: in-place
+            """,
+            to: intentURL
+        )
+        return intentURL
+    }
+
     private func benchmarkMetrics(
         tokens: Int,
         visibleBytes: Int,
@@ -1100,6 +1845,31 @@ final class TransformationEngineTests: XCTestCase {
                 intentBytes: 1
             )
         )
+    }
+
+    private func writeTransactionJournal(
+        status: String,
+        entries: [[String: Any]],
+        backups: [String: Data] = [:],
+        in root: URL
+    ) throws -> URL {
+        let journalRoot = root.appendingPathComponent(".swiftassist/transactions/active")
+        let backupRoot = journalRoot.appendingPathComponent("backups")
+        try FileManager.default.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+        for (name, data) in backups {
+            try data.write(to: backupRoot.appendingPathComponent(name))
+        }
+        let journal: [String: Any] = [
+            "schema": 1,
+            "projectRoot": root.path,
+            "projectRootSHA256": SHA256Digest.hexDigest(root.path),
+            "createdAt": "1970-01-01T00:00:00Z",
+            "status": status,
+            "entries": entries,
+        ]
+        let journalData = try JSONSerialization.data(withJSONObject: journal, options: [.sortedKeys])
+        try journalData.write(to: journalRoot.appendingPathComponent("journal.json"))
+        return journalRoot
     }
 
     private func write(_ value: String, to url: URL) throws {

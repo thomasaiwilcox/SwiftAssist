@@ -2,6 +2,26 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class ScenarioCatalogTests: XCTestCase {
+    func testCatalogRejectsImplementedScenarioBackedOnlyByProposedRecipe() throws {
+        let descriptor = EngineeringScenarioDescriptor(
+            id: "future-recipe",
+            proposalReference: "SA-SCENARIO-99",
+            title: "Future recipe",
+            summary: "A recipe that has not been installed.",
+            availability: .implemented,
+            execution: .documentationOnly,
+            kind: .proposedRecipe,
+            proposedRecipe: "future-recipe@1",
+            transformationClass: .explicitPolicy,
+            changeContract: .additive,
+            ownership: [.inPlace]
+        )
+
+        XCTAssertThrowsError(try EngineeringScenarioCatalog(descriptors: [descriptor])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("cannot be implemented"))
+        }
+    }
+
     func testBuiltInCatalogHasTwentyOneStableReferencesAndHonestRecipeAuthority() throws {
         let catalog = EngineeringScenarioCatalog.builtIn
         XCTAssertEqual(catalog.descriptors.count, 21)

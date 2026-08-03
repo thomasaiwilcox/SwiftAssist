@@ -158,13 +158,12 @@ final class PerformanceProfilerTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.01)
         _ = profiler.endOperation(operationId, fileCount: 5, linesAnalyzed: 500, violationsFound: 3)
 
-        let jsonData = profiler.exportToJSON()
-        XCTAssertNotNil(jsonData)
+        let jsonData = try XCTUnwrap(profiler.exportToJSON())
 
         // Verify JSON can be decoded back
         do {
             let decoder = JSONDecoder()
-            let decodedMetrics = try decoder.decode([PerformanceMetrics].self, from: jsonData!)
+            let decodedMetrics = try decoder.decode([PerformanceMetrics].self, from: jsonData)
             XCTAssertEqual(decodedMetrics.count, 1)
             XCTAssertEqual(decodedMetrics.first?.operationName, "ExportTest")
             XCTAssertEqual(decodedMetrics.first?.fileCount, 5)
@@ -315,8 +314,8 @@ final class PerformanceProfilerTests: XCTestCase {
     func testPerformanceMetricsProperties() throws {
         let metrics = PerformanceMetrics(
             operationName: "TestOperation",
-            startTime: Date().timeIntervalSince1970,
-            endTime: Date().timeIntervalSince1970 + 0.5,
+            startTime: 1_000,
+            endTime: 1_000.5,
             memoryUsage: MemoryUsage(usedMemory: 50 * 1024 * 1024, peakMemory: 60 * 1024 * 1024, systemMemory: 8 * 1024 * 1024 * 1024),
             fileCount: 100,
             linesAnalyzed: 10000,

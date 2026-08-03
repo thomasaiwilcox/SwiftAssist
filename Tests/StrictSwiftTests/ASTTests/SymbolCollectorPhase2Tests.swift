@@ -228,7 +228,7 @@ final class SymbolCollectorPhase2Tests: XCTestCase {
         XCTAssertTrue(symbols.allSatisfy { $0.kind == .variable })
     }
     
-    func testMultipleVariableBindingsInStruct() {
+    func testMultipleVariableBindingsInStruct() throws {
         let source = """
         struct Point {
             var x: Int, y: Int
@@ -240,7 +240,7 @@ final class SymbolCollectorPhase2Tests: XCTestCase {
         // Point, x, y
         XCTAssertEqual(symbols.count, 3)
         
-        let structSymbol = symbols.first { $0.kind == .struct }!
+        let structSymbol = try XCTUnwrap(symbols.first { $0.kind == .struct })
         let properties = symbols.filter { $0.kind == .variable }
         
         XCTAssertEqual(properties.count, 2)
@@ -383,7 +383,7 @@ final class SymbolCollectorPhase2Tests: XCTestCase {
         XCTAssertNil(actorSymbol?.parentID) // OutsideActor is top-level
     }
     
-    func testAttributedActor() {
+    func testAttributedActor() throws {
         let source = """
         @globalActor
         actor MyGlobalActor {
@@ -396,7 +396,7 @@ final class SymbolCollectorPhase2Tests: XCTestCase {
         // MyGlobalActor, shared
         XCTAssertEqual(symbols.count, 2)
         
-        let actorSymbol = symbols.first { $0.kind == .actor }!
+        let actorSymbol = try XCTUnwrap(symbols.first { $0.kind == .actor })
         XCTAssertTrue(actorSymbol.attributes.contains { $0.name == "globalActor" })
     }
 }

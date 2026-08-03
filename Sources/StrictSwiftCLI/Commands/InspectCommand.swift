@@ -339,6 +339,7 @@ private func discoverLineage(
 ) throws -> [ProvenanceLineageArtifact] {
     var plansBySHA: [String: ProvenanceLineageArtifact] = [:]
     var proofData: [(String, Data)] = []
+    let decoder = JSONDecoder()
     for directoryName in [".swiftassist", ".strictswift"] {
         let directory = root.appendingPathComponent(directoryName)
         guard let enumerator = FileManager.default.enumerator(
@@ -349,7 +350,7 @@ private func discoverLineage(
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isSymbolicLink != true, values.isRegularFile == true else { continue }
             let data = try Data(contentsOf: url)
-            if let plan = try? JSONDecoder().decode(TransformationPlan.self, from: data),
+            if let plan = try? decoder.decode(TransformationPlan.self, from: data),
                (try? plan.validateContract()) != nil {
                 let affectedPaths = plan.operations.compactMap { operation -> String? in
                     let affectsSubject = operation.affectedSymbols.contains {
@@ -375,7 +376,7 @@ private func discoverLineage(
                     verificationStatus: nil,
                     affectedPaths: affectedPaths
                 )
-            } else if (try? JSONDecoder().decode(TransformationProofBundle.self, from: data)) != nil {
+            } else if (try? decoder.decode(TransformationProofBundle.self, from: data)) != nil {
                 proofData.append((WorkspaceLoader.relativePath(url, from: root), data))
             } else if let review = try? ReviewArtifactLoader.loadChangeReview(from: url),
                       review.declarations.contains(where: {
@@ -402,7 +403,7 @@ private func discoverLineage(
     }
     var result = Array(plansBySHA.values)
     for (path, data) in proofData {
-        guard let proof = try? JSONDecoder().decode(TransformationProofBundle.self, from: data),
+        guard let proof = try? decoder.decode(TransformationProofBundle.self, from: data),
               proof.schemaVersion == 1,
               proof.format == "swiftassist-transformation-proof",
               isCanonicalSHA256(proof.planSHA256),

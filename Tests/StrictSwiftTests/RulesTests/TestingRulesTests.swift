@@ -83,6 +83,21 @@ final class TestingRulesTests: XCTestCase {
         XCTAssertEqual(violations.count, 0)
     }
 
+    func testAssertionCoverageRuleIgnoresParameterizedXCTestHelperWithTestPrefix() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            private func testConfiguration(compareAcrossModules: Bool = false) -> Int {
+                compareAcrossModules ? 1 : 0
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
+        XCTAssertEqual(violations.count, 0)
+    }
+
     // MARK: - AsyncTestTimeoutRule Tests
 
     func testAsyncTestTimeoutRuleDetectsSleep() async throws {
@@ -191,15 +206,364 @@ final class TestingRulesTests: XCTestCase {
 
         final class MyTests: XCTestCase {
             func testWritesToFile() {
-                FileManager.default.createFile(atPath: "/tmp/test", contents: nil)
+                FileManager.default.createFile(atPath: "/Library/Application Support/test", contents: nil)
                 XCTAssertTrue(true)
             }
         }
         """
 
         let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
-        // Rule may detect FileManager.default as a singleton pattern
-        XCTAssertNotNil(violations)
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertTrue(violations[0].message.contains("temporary-directory"))
+    }
+
+    func testTestIsolationRuleAllowsMutationThroughLocallyDerivedTemporaryURL() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testWritesToIsolatedDirectory() throws {
+                let root = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fixture-\\(UUID().uuidString)")
+                let sources = root.appendingPathComponent("Sources")
+                try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+                try FileManager.default.removeItem(at: root)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleAllowsMutationThroughTemporaryFixtureProperty() async throws {
+        let code = """
+        import XCTest
+
+        final class Fixture {
+            let root: URL
+
+            init() throws {
+                root = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fixture-\\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            }
+
+            func remove() throws {
+                try FileManager.default.removeItem(at: root)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleAllowsTemporaryFixturePropertyFromCallingTest() async throws {
+        let code = """
+        import XCTest
+
+        private final class Fixture {
+            let root: URL
+
+            init() {
+                root = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fixture-\\(UUID().uuidString)")
+            }
+        }
+
+        final class MyTests: XCTestCase {
+            func testCleanup() throws {
+                let fixture = Fixture()
+                try FileManager.default.removeItem(at: fixture.root)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleRejectsNonTemporaryFixturePropertyFromCallingTest() async throws {
+        let code = """
+        import XCTest
+
+        private final class Fixture {
+            let root = URL(fileURLWithPath: "/Library/Application Support/fixture")
+        }
+
+        final class MyTests: XCTestCase {
+            func testCleanup() throws {
+                let fixture = Fixture()
+                try FileManager.default.removeItem(at: fixture.root)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleAllowsTemporaryPropertyOnFactoryReturnedFixture() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            private struct Fixture {
+                let root: URL
+            }
+
+            func testCleanup() throws {
+                let fixture = makeFixture()
+                try FileManager.default.removeItem(at: fixture.root)
+            }
+
+            private func makeFixture() -> Fixture {
+                let root = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fixture-\\(UUID().uuidString)")
+                return Fixture(root: root)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleRejectsNonTemporaryPropertyOnMixedFactoryFixture() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            private struct Fixture {
+                let root: URL
+                let shared: URL
+            }
+
+            func testCleanup() throws {
+                let fixture = makeFixture()
+                try FileManager.default.removeItem(at: fixture.shared)
+            }
+
+            private func makeFixture() -> Fixture {
+                let root = FileManager.default.temporaryDirectory
+                let shared = URL(fileURLWithPath: "/Library/Application Support/fixture")
+                return Fixture(root: root, shared: shared)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleAllowsLoopVariableOverTemporaryURLs() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testCreatesFixtures() throws {
+                let root = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fixture-\\(UUID().uuidString)")
+                let before = root.appendingPathComponent("before")
+                let candidate = root.appendingPathComponent("candidate")
+                for directory in [before, candidate] {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                }
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleRejectsLoopVariableWithAnyNonTemporaryURL() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testCreatesFixtures() throws {
+                let temporary = FileManager.default.temporaryDirectory
+                let shared = URL(fileURLWithPath: "/Library/Application Support/fixture")
+                for directory in [temporary, shared] {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                }
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleRejectsPathWithAnyNonTemporaryTernaryBranch() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testCreatesFixture(useTemporary: Bool) throws {
+                let temporary = FileManager.default.temporaryDirectory
+                let shared = URL(fileURLWithPath: "/Library/Application Support/fixture")
+                let root = useTemporary ? temporary : shared
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleDoesNotTrustArbitraryTemporaryDirectoryProperty() async throws {
+        let code = """
+        import XCTest
+
+        private struct Workspace {
+            let temporaryDirectory = URL(
+                fileURLWithPath: "/Library/Application Support/shared"
+            )
+        }
+
+        final class MyTests: XCTestCase {
+            func testCreatesFixture() throws {
+                let workspace = Workspace()
+                try FileManager.default.createDirectory(
+                    at: workspace.temporaryDirectory,
+                    withIntermediateDirectories: true
+                )
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleAllowsPrivateHelperCalledOnlyWithTemporaryURLs() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testWritesFixture() throws {
+                let root = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fixture-\\(UUID().uuidString)")
+                try write(to: root.appendingPathComponent("Sources/App.swift"))
+            }
+
+            private func write(to url: URL) throws {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try Data().write(to: url)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleRejectsPrivateHelperWithAnyNonTemporaryCall() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testWritesFixtures() throws {
+                try write(to: FileManager.default.temporaryDirectory)
+                try write(to: URL(fileURLWithPath: "/Library/Application Support/fixture"))
+            }
+
+            private func write(to url: URL) throws {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleAllowsProvenTemporaryDirectoryFactory() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testWritesToIsolatedDirectory() throws {
+                let root = temporaryDirectory()
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            }
+
+            private func temporaryDirectory() -> URL {
+                FileManager.default.temporaryDirectory
+                    .appendingPathComponent("fixture-\\(UUID().uuidString)")
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleDoesNotLetOuterTemporaryNameHideUnsafeShadow() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testWritesToDirectory() throws {
+                let root = FileManager.default.temporaryDirectory
+                do {
+                    let root = URL(fileURLWithPath: "/Library/Application Support/fixture")
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                }
+                _ = root
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleChecksCopyDestinationRatherThanSource() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testCopiesFixture() throws {
+                let source = FileManager.default.temporaryDirectory.appendingPathComponent("source")
+                let destination = URL(fileURLWithPath: "/Library/Application Support/destination")
+                try FileManager.default.copyItem(at: source, to: destination)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTestIsolationRuleRejectsFactoryWithAnyNonTemporaryReturn() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testWritesToDirectory() throws {
+                let root = directory(useTemporary: false)
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            }
+
+            private func directory(useTemporary: Bool) -> URL {
+                if useTemporary {
+                    return FileManager.default.temporaryDirectory
+                }
+                return URL(fileURLWithPath: "/Library/Application Support/fixture")
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
     }
 
     func testTestIsolationRuleAllowsIsolatedTests() async throws {
@@ -226,15 +590,49 @@ final class TestingRulesTests: XCTestCase {
 
         final class MyTests: XCTestCase {
             func testUsesCurrentDate() {
-                let now = Date()
-                XCTAssertNotNil(now)
+                XCTAssertNotNil(Date())
             }
         }
         """
 
         let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
-        // Rule should detect Date() without fixed reference
-        XCTAssertNotNil(violations)
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testFlakyTestPatternRuleAllowsFixedDateComparison() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testFixedDate() {
+                let value = Date(timeIntervalSince1970: 1_700_000_000)
+                XCTAssertEqual(value, Date(timeIntervalSince1970: 1_700_000_000))
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testFlakyTestPatternRuleAllowsTimeIntervalComparisonWithAccuracy() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testFixedTimeInterval() {
+                let expected = Date(timeIntervalSince1970: 1_700_000_000)
+                XCTAssertEqual(
+                    expected.timeIntervalSince1970,
+                    Date(timeIntervalSince1970: 1_700_000_000).timeIntervalSince1970,
+                    accuracy: 0.001
+                )
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(FlakyTestPatternRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
     }
 
     func testFlakyTestPatternRuleDoesNotDuplicateRandomAdvice() async throws {

@@ -55,7 +55,7 @@
     }
   ],
   "intentID" : "scenario-16-abstention",
-  "intentSHA256" : "7ad9da3b03d3feeb6dcee53e97c2f94d02ea00c18ec707753e05c7ef3ea633d4",
+  "intentSHA256" : "8c3b9015dc5f5a879459fa85b3a3b11b63ed3624ae43110510ebadda74220cb7",
   "manualExtensionPoints" : [
 
   ],
@@ -65,7 +65,7 @@
     "filesReplaced" : 0,
     "generatedBytes" : 0,
     "generatedLines" : 0,
-    "intentBytes" : 353,
+    "intentBytes" : 559,
     "mechanicalExpansionRatio" : 0,
     "protocolsIntroduced" : 0,
     "typesIntroduced" : 0
@@ -75,9 +75,9 @@
   ],
   "ownership" : "in-place",
   "recipe" : "evolve-codable-model@1",
-  "recipeRegistrySHA256" : "cf4125cd4b03baf918a6af4349634b26205713dd06c64b9336b24c2aa2ea89c9",
+  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
   "schema" : 2,
-  "sourceSnapshotSHA256" : "7878bc5b4554a0d4d508e4237de8a689f3cc1d712a8ef494bead51d100d4c989",
+  "sourceSnapshotSHA256" : "398a908286f90569500a99d0d063102cbe850a3d2b9848d807db10a2cd9cb8f3",
   "topologySHA256" : "7027a8bcf0767bec04bd5ec1f4070f62a00705c45ceb241ddd3b93cf5fe461a8",
   "warnings" : [
 

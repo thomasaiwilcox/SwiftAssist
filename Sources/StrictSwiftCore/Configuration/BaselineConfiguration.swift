@@ -111,6 +111,8 @@ public struct ViolationFingerprint: Codable, Hashable, Comparable, Sendable {
     public let line: Int
     /// Stable FNV-1a fingerprint of the normalized finding identity
     public let fingerprint: String
+    /// Optional structural finding ID. Nil preserves exact legacy line matching.
+    public let stableId: String?
     /// Test role is recorded explicitly; nil preserves legacy production entries.
     public let sourceRole: SourceRole?
 
@@ -119,12 +121,14 @@ public struct ViolationFingerprint: Codable, Hashable, Comparable, Sendable {
         file: String,
         line: Int,
         fingerprint: String,
+        stableId: String? = nil,
         sourceRole: SourceRole? = nil
     ) {
         self.ruleId = ruleId
         self.file = file
         self.line = line
         self.fingerprint = fingerprint
+        self.stableId = stableId
         self.sourceRole = sourceRole == .test ? .test : nil
     }
 
@@ -137,6 +141,7 @@ public struct ViolationFingerprint: Codable, Hashable, Comparable, Sendable {
         self.file = relativeFile
         self.line = violation.location.line
         self.fingerprint = Self.fingerprint(for: violation, relativeFile: relativeFile)
+        self.stableId = violation.stableIdentityKey == nil ? nil : violation.stableId
         self.sourceRole = violation.sourceRole == .test ? .test : nil
     }
 
@@ -169,6 +174,66 @@ public struct ViolationFingerprint: Codable, Hashable, Comparable, Sendable {
         if lhs.sourceRole != rhs.sourceRole {
             return (lhs.sourceRole?.rawValue ?? "") < (rhs.sourceRole?.rawValue ?? "")
         }
-        return lhs.ruleId < rhs.ruleId
+        if lhs.ruleId != rhs.ruleId {
+            return lhs.ruleId < rhs.ruleId
+        }
+        if lhs.stableId != rhs.stableId {
+            return (lhs.stableId ?? "") < (rhs.stableId ?? "")
+        }
+        return lhs.fingerprint < rhs.fingerprint
+    }
+
+    fileprivate var legacyIdentity: ViolationFingerprint {
+        ViolationFingerprint(
+            ruleId: ruleId,
+            file: file,
+            line: line,
+            fingerprint: fingerprint,
+            sourceRole: sourceRole
+        )
+    }
+
+    fileprivate var structuralIdentity: StructuralBaselineIdentity? {
+        stableId.map {
+            StructuralBaselineIdentity(
+                ruleId: ruleId,
+                file: file,
+                stableId: $0,
+                sourceRole: sourceRole
+            )
+        }
+    }
+}
+
+private struct StructuralBaselineIdentity: Hashable {
+    let ruleId: String
+    let file: String
+    let stableId: String
+    let sourceRole: SourceRole?
+}
+
+/// Pre-indexed baseline membership that preserves schema-2 compatibility.
+/// Structural entries match only their exact structural identity; entries from
+/// older baseline files retain the original line-and-message fingerprint path.
+struct ViolationBaselineIndex {
+    private let structuralIdentities: Set<StructuralBaselineIdentity>
+    private let legacyIdentities: Set<ViolationFingerprint>
+
+    init(_ baseline: BaselineConfiguration) {
+        structuralIdentities = Set(baseline.violations.compactMap(\.structuralIdentity))
+        legacyIdentities = Set(
+            baseline.violations
+                .filter { $0.stableId == nil }
+                .map(\.legacyIdentity)
+        )
+    }
+
+    func contains(_ violation: Violation, projectRoot: URL) -> Bool {
+        let fingerprint = ViolationFingerprint(violation: violation, projectRoot: projectRoot)
+        if let identity = fingerprint.structuralIdentity,
+           structuralIdentities.contains(identity) {
+            return true
+        }
+        return legacyIdentities.contains(fingerprint.legacyIdentity)
     }
 }

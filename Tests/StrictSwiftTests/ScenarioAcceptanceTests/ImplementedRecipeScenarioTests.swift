@@ -64,40 +64,25 @@ final class ImplementedRecipeScenarioTests: XCTestCase {
         let engine = TransformationEngine()
 
         if expected.kind == .planError {
-            do {
-                _ = try await engine.plan(
-                    intentURL: intentURL,
-                    projectRoot: temporaryRoot,
-                    outputPlanURL: firstPlanURL
-                )
-                XCTFail("\(label) expected plan error \(expected.value)")
-            } catch let error as TransformationError {
-                let artifact = ScenarioCanonicalErrorArtifact(phase: .plan, error: error)
-                XCTAssertEqual(artifact.code, expected.value, label)
-                try assertOrRecord(artifact.canonicalData, at: expectedURL, label: label)
-            }
+            try await assertPlanError(
+                engine: engine,
+                intentURL: intentURL,
+                projectRoot: temporaryRoot,
+                planURL: firstPlanURL,
+                expected: expected.value,
+                artifactURL: expectedURL,
+                label: label
+            )
             return
         }
 
-        let (first, _) = try await engine.plan(
+        let first = try await assertDeterministicPlanning(
+            engine: engine,
             intentURL: intentURL,
             projectRoot: temporaryRoot,
-            outputPlanURL: firstPlanURL
-        )
-        let (second, _) = try await engine.plan(
-            intentURL: intentURL,
-            projectRoot: temporaryRoot,
-            outputPlanURL: secondPlanURL
-        )
-        XCTAssertEqual(
-            try Data(contentsOf: firstPlanURL),
-            try Data(contentsOf: secondPlanURL),
-            "\(label) planning is not byte-deterministic"
-        )
-        XCTAssertEqual(
-            try engine.canonicalPlanSHA256(first),
-            try engine.canonicalPlanSHA256(second),
-            "\(label) plan identities differ"
+            firstPlanURL: firstPlanURL,
+            secondPlanURL: secondPlanURL,
+            label: label
         )
 
         switch expected.kind {
@@ -140,8 +125,63 @@ final class ImplementedRecipeScenarioTests: XCTestCase {
         }
     }
 
+    private func assertDeterministicPlanning(
+        engine: TransformationEngine,
+        intentURL: URL,
+        projectRoot: URL,
+        firstPlanURL: URL,
+        secondPlanURL: URL,
+        label: String
+    ) async throws -> TransformationPlan {
+        let (first, _) = try await engine.plan(
+            intentURL: intentURL,
+            projectRoot: projectRoot,
+            outputPlanURL: firstPlanURL
+        )
+        let (second, _) = try await engine.plan(
+            intentURL: intentURL,
+            projectRoot: projectRoot,
+            outputPlanURL: secondPlanURL
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: firstPlanURL),
+            try Data(contentsOf: secondPlanURL),
+            "\(label) planning is not byte-deterministic"
+        )
+        XCTAssertEqual(
+            try engine.canonicalPlanSHA256(first),
+            try engine.canonicalPlanSHA256(second),
+            "\(label) plan identities differ"
+        )
+        return first
+    }
+
+    private func assertPlanError(
+        engine: TransformationEngine,
+        intentURL: URL,
+        projectRoot: URL,
+        planURL: URL,
+        expected: String,
+        artifactURL: URL,
+        label: String
+    ) async throws {
+        do {
+            _ = try await engine.plan(
+                intentURL: intentURL,
+                projectRoot: projectRoot,
+                outputPlanURL: planURL
+            )
+            XCTFail("\(label) expected plan error \(expected)")
+        } catch let error as TransformationError {
+            let artifact = ScenarioCanonicalErrorArtifact(phase: .plan, error: error)
+            XCTAssertEqual(artifact.code, expected, label)
+            try assertOrRecord(artifact.canonicalData, at: artifactURL, label: label)
+        }
+    }
+
     private func assertOrRecord(_ data: Data, at url: URL, label: String) throws {
         if ProcessInfo.processInfo.environment["SWIFTASSIST_UPDATE_SCENARIO_ARTIFACTS"] == "1" {
+            // strictswift:ignore test-isolation -- Opt-in recorder intentionally updates checked-in canonical artifacts.
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true

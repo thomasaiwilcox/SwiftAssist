@@ -140,12 +140,12 @@ public enum StrictSwiftLogger: Sendable {
         let fileName = URL(fileURLWithPath: file).lastPathComponent
         let location = includeSourceLocation ? " [\(fileName):\(line)]" : ""
 
-        // Use FileHandle for thread-safe stderr access for all log levels
+        // Logs are operational diagnostics. Keeping every level on stderr
+        // preserves stdout for JSON, SARIF, agent, Xcode, and other data
+        // contracts even when verbose logging is enabled.
         let output = "\(prefix)\(location): \(message)\n"
         if let data = output.data(using: .utf8) {
-            // Debug/info go to stdout, warnings/errors go to stderr
-            let handle = level >= .warning ? FileHandle.standardError : FileHandle.standardOutput
-            handle.write(data)
+            FileHandle.standardError.write(data)
         }
     }
 }

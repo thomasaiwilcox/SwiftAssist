@@ -12,7 +12,7 @@ final class AgentReporterTests: XCTestCase {
         let output = try reporter.generateReport(violations)
         
         // Should be valid JSON
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         XCTAssertNotNil(json)
         
@@ -30,7 +30,7 @@ final class AgentReporterTests: XCTestCase {
         let output = try reporter.generateReport([violation])
         
         // Parse and check for stable ID
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violations = json?["violations"] as? [[String: Any]]
         
@@ -53,7 +53,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let summary = json?["summary"] as? [String: Any]
         
@@ -76,7 +76,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let summary = json?["summary"] as? [String: Any]
         let violationsList = json?["violations"] as? [[String: Any]]
@@ -98,7 +98,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violationsList = json?["violations"] as? [[String: Any]]
         
@@ -116,7 +116,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(violations)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violationsList = json?["violations"] as? [[String: Any]]
         
@@ -131,7 +131,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([violation])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violations = json?["violations"] as? [[String: Any]]
         
@@ -171,7 +171,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([violation])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violations = json?["violations"] as? [[String: Any]]
         let context = violations?.first?["context"] as? [String]
@@ -191,7 +191,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([violation])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violations = json?["violations"] as? [[String: Any]]
         let fixes = violations?.first?["fixes"] as? [[String: Any]]
@@ -218,7 +218,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport([violation])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violations = json?["violations"] as? [[String: Any]]
         let fixes = violations?.first?["fixes"]
@@ -244,7 +244,7 @@ final class AgentReporterTests: XCTestCase {
         let reporter = AgentReporter()
         let output = try reporter.generateReport([violation])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let violations = json?["violations"] as? [[String: Any]]
         let v = violations?.first
@@ -264,7 +264,7 @@ final class AgentReporterTests: XCTestCase {
         let reporter = AgentReporter()
         let output = try reporter.generateReport([])
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let summary = json?["summary"] as? [String: Any]
         let violations = json?["violations"] as? [[String: Any]]
@@ -281,7 +281,7 @@ final class AgentReporterTests: XCTestCase {
         
         let output = try reporter.generateReport(results)
         
-        let data = output.data(using: .utf8)!
+        let data = Data(output.utf8)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         
         XCTAssertEqual(json?["schemaVersion"] as? Int, 2)

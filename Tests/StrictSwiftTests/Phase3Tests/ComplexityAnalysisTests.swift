@@ -366,6 +366,75 @@ final class ComplexityAnalysisTests: XCTestCase {
         }
     }
 
+    // MARK: - ComplexityAnalyzer Tests
+
+    func testComplexityAnalyzerTracksNestedVisitorLifecycle() throws {
+        let source = """
+        func process(_ values: [Int]) {
+            if !values.isEmpty {
+                for value in values {
+                    while value > 0 {
+                        break
+                    }
+                }
+            }
+        }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/NestedComplexity.swift"),
+            source: source
+        )
+
+        let metrics = try XCTUnwrap(
+            ComplexityAnalyzer().analyze(sourceFile).functionMetrics["process"]
+        )
+
+        XCTAssertEqual(metrics.cyclomaticComplexity, 4)
+        XCTAssertEqual(metrics.nestingDepth, 3)
+        XCTAssertEqual(metrics.cognitiveComplexity, 6)
+    }
+
+    func testComplexityAnalyzerCountsRepeatLoopNesting() throws {
+        let source = """
+        func poll() {
+            if isReady {
+                repeat {
+                    work()
+                } while shouldContinue
+            }
+        }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/RepeatComplexity.swift"),
+            source: source
+        )
+
+        let metrics = try XCTUnwrap(
+            ComplexityAnalyzer().analyze(sourceFile).functionMetrics["poll"]
+        )
+
+        XCTAssertEqual(metrics.cyclomaticComplexity, 3)
+        XCTAssertEqual(metrics.nestingDepth, 2)
+        XCTAssertEqual(metrics.cognitiveComplexity, 3)
+    }
+
+    func testComplexityAnalyzerCollectsEachNominalKind() {
+        let source = """
+        class ReferenceType { func run() {} }
+        struct ValueType { var value: Int }
+        enum Choice { case one }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/NominalComplexity.swift"),
+            source: source
+        )
+
+        let result = ComplexityAnalyzer().analyze(sourceFile)
+
+        XCTAssertEqual(Set(result.typeMetrics.keys), ["Choice", "ReferenceType", "ValueType"])
+        XCTAssertEqual(result.fileMetrics.typeCount, 3)
+    }
+
     // MARK: - Performance Tests
 
     func testComplexityAnalysisPerformance() async throws {
@@ -421,12 +490,13 @@ final class ComplexityAnalysisTests: XCTestCase {
         )
 
         // Measure performance
-        let startTime = Date()
+        let clock = ContinuousClock()
+        let startTime = clock.now
         let violations = await complexityRule.analyze(sourceFile, in: context)
-        let timeElapsed = Date().timeIntervalSince(startTime)
+        let timeElapsed = startTime.duration(to: clock.now)
 
         // Should complete in reasonable time
-        XCTAssertLessThan(timeElapsed, 2.0, "Complexity analysis should complete quickly")
+        XCTAssertLessThan(timeElapsed, .seconds(2), "Complexity analysis should complete quickly")
         XCTAssertNotNil(violations, "Should complete complexity analysis")
 
         // Should analyze all functions

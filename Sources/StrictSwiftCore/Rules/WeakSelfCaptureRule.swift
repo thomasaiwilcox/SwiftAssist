@@ -1,239 +1,135 @@
 import Foundation
 import SwiftSyntax
 
-/// Rule that detects closures capturing self without [weak self] in escaping contexts
-///
-/// Escaping closures should use [weak self] to avoid retain cycles, especially in
-/// UI code, network callbacks, and stored closures.
+/// Detects a strong `self` capture when the closure is stored by that same
+/// reference type. Other escaping closures can extend a lifetime without
+/// creating a retain cycle, so this syntax-only rule abstains in those cases.
 public final class WeakSelfCaptureRule: Rule, @unchecked Sendable {
-    // SAFETY: @unchecked Sendable is safe because this rule has no mutable state
-    
-    public static let version = "1.0.0"
-    
+    // SAFETY: @unchecked Sendable is safe because this rule has no mutable state.
+
+    public static let version = "2.0.0"
+
     public var id: String { "weak-self-capture" }
     public var name: String { "Weak Self Capture" }
-    public var description: String { "Detects closures that capture self without [weak self] in escaping contexts; prevents retain cycles" }
+    public var description: String { "Detects closures stored by a reference type that strongly capture self" }
     public var category: RuleCategory { .memory }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
-    
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
         let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
         guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
-        
-        let analyzer = WeakSelfCaptureAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity, confidence: .reviewRequired)
+
+        let analyzer = WeakSelfCaptureAnalyzer(sourceFile: sourceFile, severity: ruleConfig.severity)
         analyzer.walk(sourceFile.tree)
-        
         return analyzer.violations
     }
-    
+
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        sourceFile.url.pathExtension == "swift"
     }
 }
 
-/// Analyzes closure capture patterns
-private class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
+private final class WeakSelfCaptureAnalyzer: SyntaxAnyVisitor {
+    private enum EnclosingType {
+        case reference(storedProperties: Set<String>)
+        case value
+    }
+
     private let sourceFile: SourceFile
     private let severity: DiagnosticSeverity
-    private let confidence: FixSafety
-    var violations: [Violation] = []
-    
-    // Track if we're inside a class (only classes have retain cycles)
-    private var isInClass = false
-    
-    init(sourceFile: SourceFile, severity: DiagnosticSeverity, confidence: FixSafety) {
+    private var enclosingTypes: [EnclosingType] = []
+    private(set) var violations: [Violation] = []
+
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity) {
         self.sourceFile = sourceFile
         self.severity = severity
-        self.confidence = confidence
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        isInClass = true
+        enclosingTypes.append(.reference(
+            storedProperties: ClosureStorageInspector.instanceStoredPropertyNames(in: node.memberBlock.members)
+        ))
         return .visitChildren
     }
-    
+
     override func visitPost(_ node: ClassDeclSyntax) {
-        isInClass = false
+        enclosingTypes.removeLast()
     }
-    
-    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
-        guard isInClass else { return .visitChildren }
-        
-        // Check if closure has [weak self] already
-        if hasWeakSelfCapture(node) {
-            return .visitChildren
-        }
-        
-        // Check if closure references self
-        if !referencesSelf(node) {
-            return .visitChildren
-        }
-        
-        // Check if this appears to be an escaping context
-        if isLikelyEscaping(node) {
-            let location = sourceFile.location(of: node)
-            
-            var builder = ViolationBuilder(
-                ruleId: "weak-self-capture",
-                category: .memory,
-                location: location
-            )
-            .message("Closure captures self in escaping context without [weak self]; may cause retain cycle")
-            .suggestFix("Use [weak self] and guard let self = self else { return } for safety")
-            .severity(severity)
-            .matchedConstruct(node.trimmedDescription)
-            
-            // Add structured fix to insert [weak self] capture list
-            if let fix = createWeakSelfFix(for: node) {
-                builder = builder.addStructuredFix(fix)
-            }
-            
-            violations.append(builder.build())
-        }
-        
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        enclosingTypes.append(.reference(
+            storedProperties: ClosureStorageInspector.instanceStoredPropertyNames(in: node.memberBlock.members)
+        ))
         return .visitChildren
     }
-    
-    private func hasWeakSelfCapture(_ node: ClosureExprSyntax) -> Bool {
-        guard let captureList = node.signature?.capture else { return false }
-        
-        for item in captureList.items {
-            if let specifier = item.specifier,
-               specifier.specifier.text == "weak" {
-                // Check if the expression contains "self"
-                let exprText = item.expression.description.trimmingCharacters(in: .whitespaces)
-                if exprText == "self" {
-                    return true
-                }
-            }
+
+    override func visitPost(_ node: ActorDeclSyntax) {
+        enclosingTypes.removeLast()
+    }
+
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        enclosingTypes.append(.value)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: StructDeclSyntax) {
+        enclosingTypes.removeLast()
+    }
+
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        enclosingTypes.append(.value)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: EnumDeclSyntax) {
+        enclosingTypes.removeLast()
+    }
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+        guard case let .reference(storedProperties)? = enclosingTypes.last,
+              !hasWeakOrUnownedSelfCapture(node),
+              ClosureReferenceInspector.containsExplicitSelf(in: node),
+              isStoredByCurrentInstance(node, storedProperties: storedProperties) else {
+            return .visitChildren
         }
-        
-        return false
+
+        let location = sourceFile.location(of: node)
+        violations.append(
+            ViolationBuilder(ruleId: "weak-self-capture", category: .memory, location: location)
+                .message("Closure is stored by self and strongly captures self; this creates a retain-cycle risk")
+                .suggestFix("Review ownership and use a weak capture only if the closure should not keep the instance alive")
+                .severity(severity)
+                .matchedConstruct(node.trimmedDescription)
+                .build()
+        )
+        return .visitChildren
     }
-    
-    private func referencesSelf(_ node: ClosureExprSyntax) -> Bool {
-        let closureText = node.description
-        // Look for self. or self[ patterns
-        return closureText.contains("self.") || closureText.contains("self[")
+
+    private func hasWeakOrUnownedSelfCapture(_ closure: ClosureExprSyntax) -> Bool {
+        guard let capture = closure.signature?.capture else { return false }
+        return capture.items.contains { item in
+            let specifier = item.specifier?.specifier.text
+            return (specifier == "weak" || specifier == "unowned") &&
+                item.expression.trimmedDescription == "self"
+        }
     }
-    
-    private func isLikelyEscaping(_ node: ClosureExprSyntax) -> Bool {
-        // Check parent context to determine if likely escaping
-        guard let parent = node.parent else { return false }
-        
-        // 1. Closure stored in a property via pattern binding (let x = { })
-        if parent.is(PatternBindingSyntax.self) {
+
+    private func isStoredByCurrentInstance(
+        _ closure: ClosureExprSyntax,
+        storedProperties: Set<String>
+    ) -> Bool {
+        switch ClosureStorageInspector.target(of: closure, storedProperties: storedProperties) {
+        case .currentInstanceAssignment:
             return true
-        }
-        
-        // 2. Closure in assignment expression (self.handler = { })
-        // Walk up to find if we're in an assignment to a property
-        var ancestor: Syntax? = parent
-        for _ in 0..<5 {
-            if let sequence = ancestor?.as(SequenceExprSyntax.self) {
-                // Check if this is an assignment (contains "=")
-                let sequenceText = sequence.description
-                if sequenceText.contains("=") {
-                    return true
-                }
-            }
-            if ancestor?.as(AssignmentExprSyntax.self) != nil {
-                return true
-            }
-            ancestor = ancestor?.parent
-        }
-        
-        // 3. Closure in Task {} block
-        if let funcCall = findParentFunctionCall(node) {
-            let callee = funcCall.calledExpression.trimmedDescription
-            if callee.contains("Task") {
-                return true
-            }
-        }
-        
-        // 4. Closure passed to parameter with "completion", "handler", "callback" in name
-        if let labeledExpr = parent.as(LabeledExprSyntax.self) {
-            if let label = labeledExpr.label?.text {
-                let labelLower = label.lowercased()
-                if labelLower.contains("completion") ||
-                   labelLower.contains("handler") ||
-                   labelLower.contains("callback") {
-                    return true
-                }
-            }
-        }
-        
-        // 5. Check if it's passed to a function call (might be escaping)
-        if let funcCall = findParentFunctionCall(node) {
-            let callee = funcCall.calledExpression.trimmedDescription.lowercased()
-            // Non-escaping higher-order functions
-            let nonEscaping = [
-                "map", "filter", "foreach", "flatmap", "compactmap", "reduce",
-                "withlock", "withcriticalregion", "withunsafepointer",
-                "withunsafemutablepointer", "withunsafebytes",
-                "withunsafemutablebytes", "withoutactuallyescaping",
-                "autoreleasepool"
-            ]
-            if nonEscaping.contains(where: { callee.contains($0) }) {
-                return false
-            }
-            // Likely escaping if not in the non-escaping list
-            return true
-        }
-        
-        return false
-    }
-    
-    private func findParentFunctionCall(_ node: SyntaxProtocol) -> FunctionCallExprSyntax? {
-        var current = node.parent
-        while let parent = current {
-            if let funcCall = parent.as(FunctionCallExprSyntax.self) {
-                return funcCall
-            }
-            current = parent.parent
-        }
-        return nil
-    }
-    
-    /// Create a structured fix to add [weak self] capture list
-    private func createWeakSelfFix(for closure: ClosureExprSyntax) -> StructuredFix? {
-        // Determine insertion point for [weak self]
-        if let existingCapture = closure.signature?.capture {
-            // Closure has existing capture list - insert "weak self, " after [
-            let startLocation = sourceFile.location(for: existingCapture.leftSquare.endPositionBeforeTrailingTrivia)
-            let endLocation = startLocation
-            let range = SourceRange(start: startLocation, end: endLocation)
-            
-            return StructuredFix(
-                title: "Add weak self to capture list",
-                kind: .replace,  // Use replace with empty range for insertion
-                edits: [TextEdit(range: range, newText: "weak self, ")],
-                isPreferred: true,
-                safety: confidence,
-                description: "Add [weak self] to existing capture list",
-                ruleId: "weak-self-capture"
-            )
-        } else {
-            // No capture list - insert [weak self] before closure body
-            // Find the opening brace
-            let startLocation = sourceFile.location(for: closure.leftBrace.positionAfterSkippingLeadingTrivia)
-            let endLocation = startLocation
-            let range = SourceRange(start: startLocation, end: endLocation)
-            
-            return StructuredFix(
-                title: "Add [weak self] capture list",
-                kind: .replace,  // Use replace with empty range for insertion
-                edits: [TextEdit(range: range, newText: "[weak self] ")],
-                isPreferred: true,
-                safety: confidence,
-                description: "Add [weak self] capture list to closure",
-                ruleId: "weak-self-capture"
-            )
+        case let .currentInstanceInitializer(_, isLazy):
+            return isLazy
+        case .externalAssignment, nil:
+            return false
         }
     }
 }

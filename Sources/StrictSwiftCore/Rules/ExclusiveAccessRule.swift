@@ -97,6 +97,8 @@ public final class ExclusiveAccessRule: Rule, @unchecked Sendable {
 
 /// Syntax analyzer for detecting exclusive access violations
 private class ExclusiveAccessAnalyzer: SyntaxAnyVisitor {
+    private static let nonStorageKeywords: Set<String> = ["nil", "true", "false"]
+
     private let sourceFile: SourceFile
     private let ruleConfig: RuleSpecificConfiguration
     private let maxConcurrentAccess: Int
@@ -230,8 +232,9 @@ private class ExclusiveAccessAnalyzer: SyntaxAnyVisitor {
         let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTarget.isEmpty else { return }
         
-        // Filter out literal values - they cannot have exclusive access violations
-        guard !isLiteralValue(trimmedTarget) else { return }
+        // These literals are lexed like identifiers by the later storage-name
+        // check. Every other literal/expression already fails that grammar.
+        guard !Self.nonStorageKeywords.contains(trimmedTarget) else { return }
         
         // Filter out function calls and initializers - these are not storage accesses
         guard !isFunctionCallOrInitializer(trimmedTarget) else { return }
@@ -286,38 +289,6 @@ private class ExclusiveAccessAnalyzer: SyntaxAnyVisitor {
         return false
     }
     
-    /// Checks if a target string represents a literal value that cannot have exclusive access violations
-    private func isLiteralValue(_ target: String) -> Bool {
-        // Nil literal
-        if target == "nil" { return true }
-        
-        // Boolean literals
-        if target == "true" || target == "false" { return true }
-        
-        // Empty array/dictionary literals
-        if target == "[]" || target == "[:]" { return true }
-        
-        // Empty closure literal
-        if target == "{}" || target.hasPrefix("{ ") && target.hasSuffix(" }") { return true }
-        
-        // Numeric literals (integers and floating point)
-        if let _ = Int(target) { return true }
-        if let _ = Double(target) { return true }
-        
-        // String literals (quoted strings)
-        if (target.hasPrefix("\"") && target.hasSuffix("\"")) ||
-           (target.hasPrefix("#\"") && target.hasSuffix("\"#")) ||
-           (target.hasPrefix("\"\"\"") && target.hasSuffix("\"\"\"")) {
-            return true
-        }
-        
-        // Tuple with only literals like "()" or "(1, 2)"
-        if target == "()" { return true }
-        
-        // Self and type references are valid targets, so don't filter them
-        return false
-    }
-
     private func checkForConcurrentAccess(_ target: String) {
         guard let accesses = mutableAccesses[target] else { return }
         let writeAccesses = accesses.filter { $0.type == .write }

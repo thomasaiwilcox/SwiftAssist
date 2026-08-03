@@ -4,8 +4,8 @@ import SwiftParser
 import SystemPackage
 
 /// Represents a parsed Swift source file
-/// SAFETY: @unchecked Sendable is safe because all stored properties (url, tree, symbols, imports)
-/// are immutable after initialization. The _lock exists for potential future extensions.
+/// SAFETY: Exposed state is immutable after initialization, and the sole lazy
+/// cache is accessed only while `_lock` is held.
 public final class SourceFile: @unchecked Sendable {
     public let url: URL
     public let tree: SourceFileSyntax
@@ -34,38 +34,74 @@ public final class SourceFile: @unchecked Sendable {
     private let _lock = NSLock()
     private var _utf8LineStarts: [Int]?
 
-    public init(
+    public convenience init(
         url: URL,
         moduleName: String = "Unknown",
         classification: SourceClassification? = nil
     ) throws {
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        self.init(
+            url: url,
+            source: source,
+            moduleName: moduleName,
+            classification: classification,
+            modificationDate: attributes[.modificationDate] as? Date ?? .distantPast,
+            fileSize: attributes[.size] as? Int64 ?? Int64(source.utf8.count)
+        )
+    }
+
+    /// Convenience initializer for testing
+    public convenience init(
+        url: URL,
+        source: String,
+        moduleName: String = "Unknown",
+        classification: SourceClassification? = nil
+    ) {
+        self.init(
+            url: url,
+            source: source,
+            moduleName: moduleName,
+            classification: classification,
+            modificationDate: .distantPast,
+            fileSize: Int64(source.utf8.count)
+        )
+    }
+
+    private init(
+        url: URL,
+        source: String,
+        moduleName: String,
+        classification: SourceClassification?,
+        modificationDate: Date,
+        fileSize: Int64
+    ) {
         self.url = url
         self.moduleName = moduleName
         // Discovery owns role classification. Directly constructed SourceFile values
         // (for example, programmatic rule tests) fail closed as production unless
         // their caller supplies authoritative classification metadata.
         self.classification = classification ?? .productionDefault
-        let source = try String(contentsOf: url, encoding: .utf8)
         self.sourceText = source
         let tree = Parser.parse(source: source)
         self.tree = tree
-        self.sourceLocationConverter = SourceLocationConverter(fileName: url.path, tree: tree)
-        
-        // Compute fingerprint data
+        let converter = SourceLocationConverter(fileName: url.path, tree: tree)
+        self.sourceLocationConverter = converter
         self.contentHash = FileFingerprint.fnv1aHash(source)
         self.contentSHA256 = SHA256Digest.hexDigest(source)
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        self.modificationDate = attributes[.modificationDate] as? Date ?? Date()
-        self.fileSize = attributes[.size] as? Int64 ?? Int64(source.utf8.count)
-        
-        // Parse suppression comments
-        self.suppressionTracker = SuppressionTracker(source: source)
+        self.modificationDate = modificationDate
+        self.fileSize = fileSize
+        self.suppressionTracker = SuppressionTracker(
+            source: source,
+            tree: tree,
+            converter: converter
+        )
 
         let symbolCollector = SymbolCollector(
             fileURL: url,
             tree: tree,
             moduleName: moduleName,
-            converter: sourceLocationConverter
+            converter: converter
         )
         symbolCollector.walk(tree)
         self.symbols = symbolCollector.symbols
@@ -73,49 +109,7 @@ public final class SourceFile: @unchecked Sendable {
         let importTracker = ImportTracker(
             fileURL: url,
             tree: tree,
-            converter: sourceLocationConverter
-        )
-        importTracker.walk(tree)
-        self.imports = importTracker.imports
-    }
-
-    /// Convenience initializer for testing
-    public init(
-        url: URL,
-        source: String,
-        moduleName: String = "Unknown",
-        classification: SourceClassification? = nil
-    ) {
-        self.url = url
-        self.moduleName = moduleName
-        self.classification = classification ?? .productionDefault
-        self.sourceText = source
-        let tree = Parser.parse(source: source)
-        self.tree = tree
-        self.sourceLocationConverter = SourceLocationConverter(fileName: url.path, tree: tree)
-        
-        // Compute fingerprint data from source
-        self.contentHash = FileFingerprint.fnv1aHash(source)
-        self.contentSHA256 = SHA256Digest.hexDigest(source)
-        self.modificationDate = Date()
-        self.fileSize = Int64(source.utf8.count)
-        
-        // Parse suppression comments
-        self.suppressionTracker = SuppressionTracker(source: source)
-
-        let symbolCollector = SymbolCollector(
-            fileURL: url,
-            tree: tree,
-            moduleName: moduleName,
-            converter: sourceLocationConverter
-        )
-        symbolCollector.walk(tree)
-        self.symbols = symbolCollector.symbols
-
-        let importTracker = ImportTracker(
-            fileURL: url,
-            tree: tree,
-            converter: sourceLocationConverter
+            converter: converter
         )
         importTracker.walk(tree)
         self.imports = importTracker.imports

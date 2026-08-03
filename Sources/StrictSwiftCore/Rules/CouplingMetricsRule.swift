@@ -40,8 +40,23 @@ public final class CouplingMetricsRule: Rule {
 
         let typeKinds: Set<SymbolKind> = [.class, .struct, .enum, .protocol, .actor]
         for symbol in sourceFile.symbols where typeKinds.contains(symbol.kind) {
-            let afferent = graph.getReferencedBy(symbol.id).count
-            let efferent = graph.getReferences(symbol.id).count
+            let ownedSymbols = recursivelyOwnedSymbolIDs(of: symbol.id, in: graph)
+            let afferent = couplingUnits(
+                graph: graph,
+                edgeTargets: ownedSymbols.flatMap {
+                    graph.getCouplingEdges(for: $0).referencedBy
+                },
+                excludingOwner: symbol.id,
+                typeKinds: typeKinds
+            ).count
+            let efferent = couplingUnits(
+                graph: graph,
+                edgeTargets: ownedSymbols.flatMap {
+                    graph.getCouplingEdges(for: $0).references
+                },
+                excludingOwner: symbol.id,
+                typeKinds: typeKinds
+            ).count
             let total = afferent + efferent
             
             // Calculate instability (Ce / (Ca + Ce))
@@ -78,6 +93,59 @@ public final class CouplingMetricsRule: Rule {
         }
 
         return violations
+    }
+
+    private func recursivelyOwnedSymbolIDs(
+        of ownerID: SymbolID,
+        in graph: GlobalReferenceGraph
+    ) -> Set<SymbolID> {
+        var result: Set<SymbolID> = [ownerID]
+        var pending = [ownerID]
+
+        while let parentID = pending.popLast() {
+            for child in graph.directChildren(of: parentID) where result.insert(child.id).inserted {
+                pending.append(child.id)
+            }
+        }
+
+        return result
+    }
+
+    private func couplingUnits(
+        graph: GlobalReferenceGraph,
+        edgeTargets: [SymbolID],
+        excludingOwner ownerID: SymbolID,
+        typeKinds: Set<SymbolKind>
+    ) -> Set<SymbolID> {
+        Set(edgeTargets.compactMap { endpointID in
+            couplingUnit(
+                containing: endpointID,
+                graph: graph,
+                typeKinds: typeKinds
+            )
+        }).subtracting([ownerID])
+    }
+
+    /// Coupling is measured between owning nominal types. A top-level symbol
+    /// remains its own unit because there is no type to roll it into.
+    private func couplingUnit(
+        containing symbolID: SymbolID,
+        graph: GlobalReferenceGraph,
+        typeKinds: Set<SymbolKind>
+    ) -> SymbolID? {
+        guard var symbol = graph.symbol(for: symbolID) else { return nil }
+        var nearestTypeID: SymbolID?
+
+        while true {
+            if typeKinds.contains(symbol.kind) {
+                nearestTypeID = symbol.id
+            }
+            guard let parentID = symbol.parentID,
+                  let parent = graph.symbol(for: parentID) else {
+                return nearestTypeID ?? symbolID
+            }
+            symbol = parent
+        }
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
