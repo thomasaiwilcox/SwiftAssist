@@ -195,6 +195,26 @@ enum SyntaxRecipeSupport {
         }
     }
 
+    static func validateExpression(_ expression: String, field: String) throws {
+        guard !expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TransformationError.invalidIntent("\(field) must not be empty")
+        }
+        let tree = Parser.parse(source: "func __swiftAssistExpression() {\n    _ = \(expression)\n}\n")
+        guard !tree.hasError,
+              tree.statements.count == 1,
+              let function = tree.statements.first?.item.as(FunctionDeclSyntax.self),
+              function.body?.statements.count == 1 else {
+            throw TransformationError.invalidIntent("\(field) must be exactly one Swift expression")
+        }
+    }
+
+    static func validateIndentation(_ indentation: String, field: String) throws {
+        guard indentation.allSatisfy({ $0 == " " || $0 == "\t" }),
+              indentation.utf8.count <= 64 else {
+            throw TransformationError.invalidIntent("\(field) may contain at most 64 spaces or tabs")
+        }
+    }
+
     private static func canonicalTokenSpelling(_ syntax: (some SyntaxProtocol)?) -> String {
         guard let syntax else { return "" }
         return syntax.tokens(viewMode: .sourceAccurate).map(\.text).joined()

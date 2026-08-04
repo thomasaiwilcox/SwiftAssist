@@ -99,6 +99,11 @@ public final class AnalysisContext: @unchecked Sendable {
     private var _recompositionPlan: RecompositionPlan?
     private var _recompositionPlanningFailed = false
     private let recompositionLock = NSLock()
+    /// Shared immutable source-derived ownership projection used by the
+    /// project-scoped ownership rules. Building it here preserves parse-once
+    /// behavior and avoids one graph build per source file.
+    private var _ownershipMemorySnapshot: OwnershipMemorySnapshot?
+    private let ownershipMemoryLock = NSLock()
 
     public init(configuration: Configuration, projectRoot: URL) {
         self.configuration = configuration
@@ -118,7 +123,9 @@ public final class AnalysisContext: @unchecked Sendable {
         defer { capabilityLock.unlock() }
         // External evidence capabilities are admitted only by validated full
         // coverage. Public callers cannot manufacture them by toggling a flag.
-        _capabilities.formUnion(capabilities.subtracting([.compiler, .projectEvidence]))
+        _capabilities.formUnion(capabilities.subtracting([
+            .compiler, .compilerOwnership, .runtimeMemory, .projectEvidence,
+        ]))
     }
 
     /// Remove capabilities when a runtime service degrades after preflight.
@@ -301,6 +308,100 @@ public final class AnalysisContext: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return _sourceFiles.values.sorted { $0.url.path < $1.url.path }
+    }
+
+    /// Source-derived ownership snapshot for advisory rules. Compiler and
+    /// runtime capabilities are intentionally unavailable here; validated
+    /// evidence enters through the dedicated inspect/review surfaces.
+    public func ownershipMemorySnapshot() -> OwnershipMemorySnapshot {
+        ownershipMemoryLock.lock()
+        defer { ownershipMemoryLock.unlock() }
+        if let snapshot = _ownershipMemorySnapshot { return snapshot }
+
+        let files = allSourceFiles
+        let identities = files.map { file in
+            WorkspaceSourceIdentity(
+                path: WorkspaceLoader.relativePath(file.url, from: projectRoot),
+                sha256: file.contentSHA256,
+                module: file.moduleName,
+                target: file.targetName,
+                sourceRole: file.sourceRole,
+                classificationSource: file.classification.source
+            )
+        }.sorted { $0.path < $1.path }
+        let sourceLines = identities.map { "\($0.path)|\($0.sha256)" }
+        let topologyLines = identities.map {
+            "\($0.path)|\($0.target ?? "")|\($0.module)|\($0.sourceRole.rawValue)|\($0.classificationSource.rawValue)"
+        }
+        let authoritativeTopology = identities.allSatisfy {
+            $0.classificationSource == .authoritativeTarget ||
+                $0.classificationSource == .swiftPackage
+        }
+        let capabilities = [
+            WorkspaceCapabilityStatus(
+                capability: .syntax,
+                availability: .available,
+                provenance: .syntax,
+                authoritative: true,
+                detail: "Every selected Swift source was parsed from exact SHA-256-bound bytes."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .projectGraph,
+                availability: authoritativeTopology ? .available : .degraded,
+                provenance: .projectGraph,
+                authoritative: authoritativeTopology,
+                detail: authoritativeTopology
+                    ? "Target topology is authoritative."
+                    : "Some target topology is inferred."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .semantic,
+                availability: .unavailable,
+                provenance: .semantic,
+                authoritative: false,
+                detail: "The advisory rule snapshot has no semantic identity overlay."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .index,
+                availability: .unavailable,
+                provenance: .index,
+                authoritative: false,
+                detail: "The advisory rule snapshot has no compiler index."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .compiler,
+                availability: .unavailable,
+                provenance: .compiler,
+                authoritative: false,
+                detail: "Compiler diagnostics are separate evidence."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .compilerOwnership,
+                availability: .unavailable,
+                provenance: .compilerOwnership,
+                authoritative: false,
+                detail: "Compiler ownership facts are separate evidence."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .runtimeMemory,
+                availability: .unavailable,
+                provenance: .runtimeMemory,
+                authoritative: false,
+                detail: "Runtime memory observations are separate evidence."
+            ),
+        ]
+        let workspace = WorkspaceSnapshot(
+            projectRoot: projectRoot,
+            sourceFiles: files,
+            sources: identities,
+            capabilities: capabilities,
+            sourceSnapshotSHA256: SHA256Digest.hexDigest(sourceLines.joined(separator: "\n")),
+            topologySHA256: SHA256Digest.hexDigest(topologyLines.joined(separator: "\n")),
+            index: SourceDocumentIndex(sourceFiles: files, projectRoot: projectRoot)
+        )
+        let snapshot = OwnershipMemorySnapshotBuilder().build(from: workspace)
+        _ownershipMemorySnapshot = snapshot
+        return snapshot
     }
 
     /// Returns the shared read-only cohesion plan for this analysis run.

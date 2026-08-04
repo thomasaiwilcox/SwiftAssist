@@ -75,7 +75,7 @@
   ],
   "ownership" : "managed",
   "recipe" : "add-app-intent@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "d36f5eb2305476dead26d247195f9325281468fa40661be4661ede7a278f1a14",
   "topologySHA256" : "16f03d992fc1e010a69c5a57398280717c57531f672724e8289c53a6cbee1d2b",

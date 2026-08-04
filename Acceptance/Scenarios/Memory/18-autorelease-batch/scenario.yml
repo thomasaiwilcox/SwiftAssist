@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-autorelease-batch
+proposalReference: SA-MEM-18
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: [SA-GATE-RUNTIME-MEASUREMENT, SA-GATE-RECIPE-VERIFIER]

@@ -5,11 +5,12 @@ import SwiftAssistCore
 struct EvidenceCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "evidence",
-        abstract: "Generate, merge, and validate schema-v2 evidence",
+        abstract: "Generate, merge, and validate hash-bound evidence",
         subcommands: [
             ValidateEvidenceCommand.self,
             GenerateProjectEvidenceCommand.self,
             GenerateCompilerEvidenceCommand.self,
+            GenerateCompilerOwnershipEvidenceCommand.self,
             MergeEvidenceCommand.self,
         ]
     )
@@ -24,7 +25,7 @@ private struct ValidateEvidenceCommand: ParsableCommand {
     @Argument(help: "Path to the schema-v2 evidence manifest")
     var manifest: String
 
-    @Option(name: .long, help: "Evidence kind (compiler|project)")
+    @Option(name: .long, help: "Evidence kind (compiler|project|compiler-ownership|runtime-memory)")
     var kind: String
 
     @Option(name: .long, help: "Project root used to resolve evidence paths")
@@ -109,6 +110,39 @@ private struct GenerateCompilerEvidenceCommand: ParsableCommand {
     }
 }
 
+private struct GenerateCompilerOwnershipEvidenceCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "generate-compiler-ownership",
+        abstract: "Bind normalized compiler-family ownership facts to exact build artifacts and sources"
+    )
+
+    @Argument(help: "Path to a swiftassist-compiler-ownership-evidence-spec JSON file")
+    var spec: String
+
+    @Option(name: .long, help: "Project root used to resolve every declared input")
+    var projectRoot: String = FileManager.default.currentDirectoryPath
+
+    @Option(name: .long, help: "Output compiler-ownership evidence JSON path")
+    var output: String
+
+    func run() throws {
+        let root = URL(fileURLWithPath: projectRoot).standardizedFileURL
+        let generationSpec = try CompilerOwnershipEvidenceProducer.loadSpec(
+            from: URL(fileURLWithPath: spec)
+        )
+        let manifest = try CompilerOwnershipEvidenceProducer.generate(
+            spec: generationSpec,
+            projectRoot: root
+        )
+        try writeValidatedEvidence(
+            try encodedJSON(manifest),
+            to: URL(fileURLWithPath: output),
+            kind: "compiler-ownership",
+            projectRoot: root
+        )
+    }
+}
+
 private struct MergeEvidenceCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "merge",
@@ -118,7 +152,7 @@ private struct MergeEvidenceCommand: ParsableCommand {
     @Argument(help: "Two or more schema-v2 evidence manifests")
     var manifests: [String]
 
-    @Option(name: .long, help: "Evidence kind (compiler|project)")
+    @Option(name: .long, help: "Evidence kind (compiler|project|compiler-ownership)")
     var kind: String
 
     @Option(name: .long, help: "Project root used to resolve evidence paths")
@@ -142,9 +176,18 @@ private struct MergeEvidenceCommand: ParsableCommand {
         if normalizedKind == "compiler" {
             let decoded = try urls.map { try decode(CompilerEvidenceManifest.self, from: $0) }
             rendered = try encodedJSON(EvidenceManifestMerger.mergeCompiler(decoded))
-        } else {
+        } else if normalizedKind == "project" {
             let decoded = try urls.map { try decode(ProjectEvidenceManifest.self, from: $0) }
             rendered = try encodedJSON(EvidenceManifestMerger.mergeProject(decoded))
+        } else if normalizedKind == "compiler-ownership" {
+            let decoded = try urls.map {
+                try decode(CompilerOwnershipEvidenceManifest.self, from: $0)
+            }
+            rendered = try encodedJSON(
+                EvidenceManifestMerger.mergeCompilerOwnership(decoded)
+            )
+        } else {
+            throw ValidationError("Runtime-memory manifests are scenario-specific and cannot be merged.")
         }
         let outputURL = URL(fileURLWithPath: output)
         try writeValidatedEvidence(
@@ -161,6 +204,40 @@ private func validateEvidence(
     kind: String,
     projectRoot: URL
 ) throws -> EvidenceValidationReport {
+    if kind == "compiler-ownership" {
+        let decoded = try decode(CompilerOwnershipEvidenceManifest.self, from: manifestURL)
+        let sourceFiles = try loadEvidenceSourceFiles(
+            paths: decoded.invocations.flatMap { $0.sources.map(\.path) },
+            projectRoot: projectRoot
+        )
+        let store = try CompilerOwnershipEvidenceStore.load(
+            from: manifestURL,
+            projectRoot: projectRoot,
+            sourceFiles: sourceFiles
+        )
+        return EvidenceValidationReport(
+            kind: kind,
+            format: decoded.format,
+            producer: decoded.producer,
+            manifestSHA256: store.manifestSHA256,
+            sourceCount: sourceFiles.count,
+            coverageCount: decoded.coverage.count,
+            findingCount: decoded.facts.count
+        )
+    }
+    if kind == "runtime-memory" {
+        let decoded = try decode(RuntimeMemoryEvidenceManifest.self, from: manifestURL)
+        let store = try RuntimeMemoryEvidenceStore.load(from: manifestURL)
+        return EvidenceValidationReport(
+            kind: kind,
+            format: decoded.format,
+            producer: decoded.producer,
+            manifestSHA256: store.manifestSHA256,
+            sourceCount: 1,
+            coverageCount: decoded.metrics.count,
+            findingCount: decoded.retainedRoots.count
+        )
+    }
     if kind == "compiler" {
         let decoded = try decode(CompilerEvidenceManifest.self, from: manifestURL)
         let sourceFiles = try loadEvidenceSourceFiles(
@@ -224,8 +301,10 @@ private var projectRuleIds: Set<String> {
 
 private func evidenceKind(_ value: String) throws -> String {
     let kind = value.lowercased()
-    guard ["compiler", "project"].contains(kind) else {
-        throw ValidationError("Unknown evidence kind '\(kind)'. Expected compiler or project.")
+    guard ["compiler", "project", "compiler-ownership", "runtime-memory"].contains(kind) else {
+        throw ValidationError(
+            "Unknown evidence kind '\(kind)'. Expected compiler, project, compiler-ownership, or runtime-memory."
+        )
     }
     return kind
 }

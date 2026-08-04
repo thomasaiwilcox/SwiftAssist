@@ -1,8 +1,0 @@
-schema: 1
-format: swiftassist-transformation-intent
-id: scenario-10-complete
-recipe: establish-task-ownership@1
-target: { symbol: ExactTarget }
-decisions: { lifecycleOwner: ExactTarget, cancellationPoint: deinit, resultHandling: awaited, inheritance: required, detachedIntent: "no" }
-evidence: [lifetime-analysis.json]
-ownership: in-place

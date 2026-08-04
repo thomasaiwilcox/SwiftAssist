@@ -1,0 +1,25 @@
+schema: 1
+format: swiftassist-transformation-intent
+id: scenario-10-lifecycle-success
+recipe: establish-task-ownership@2
+task:
+  owner: { symbol: ExactTarget }
+  property: task
+  creationSite: start
+lifecycle:
+  ownerKind: service
+  cancellationSites: [cancel]
+  clearingSites: [finished, failed]
+  replacementPolicy: cancel-before-replace
+execution:
+  detached: false
+  inheritActor: true
+  resultConsumer: finished
+  errorConsumer: failed
+capture:
+  self: strong
+  rationale: The operation intentionally keeps its owner alive until completion.
+verification:
+  tests: [ExactTargetTests/testLifecycle]
+  requireRetentionChainReview: true
+ownership: in-place

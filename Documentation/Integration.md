@@ -68,6 +68,40 @@ effective build configuration, target membership, entitlements, Info.plist,
 packaged resources, or schema validation. See
 [ProjectEvidence.md](ProjectEvidence.md).
 
+## Ownership and memory CI
+
+Ownership and memory evidence remains separate from ordinary `ci` analysis.
+Generate and validate normalized compiler ownership facts alongside an exact
+release build, collect runtime memory observations through an authorized
+scenario producer, then evaluate the pair through memory review:
+
+```bash
+swiftassist evidence validate .swiftassist/compiler-ownership.json \
+  --kind compiler-ownership \
+  --project-root .
+
+swiftassist evidence validate .swiftassist/runtime-memory.json \
+  --kind runtime-memory \
+  --project-root .
+
+swiftassist review memory \
+  --base "$SWIFTASSIST_BASE_REVISION" \
+  --policy .swiftassist/memory.yml \
+  --baseline-compiler-ownership-evidence .swiftassist/baseline-ownership.json \
+  --compiler-ownership-evidence .swiftassist/compiler-ownership.json \
+  --baseline-runtime-memory-evidence .swiftassist/baseline-runtime.json \
+  --runtime-memory-evidence .swiftassist/runtime-memory.json \
+  --project-evidence .swiftassist/project-evidence.json \
+  --output .swiftassist/reviews/memory \
+  --format agent
+```
+
+The CI workflow owns the exact base revision and evidence producers. It must
+not compare Debug with Release, simulator with device, different fixtures, or
+different compiler normalizers. Missing or incomparable evidence fails only
+when `.swiftassist/memory.yml` explicitly protects the changed scope. See
+[OwnershipMemory.md](OwnershipMemory.md).
+
 ## Swift Package Manager plugin
 
 Attach the plugin to source targets:
@@ -113,6 +147,12 @@ swiftassist check Sources --format agent --context-lines 2
 ```
 
 Agents must check `gateable` rather than inferring certainty from severity. They must not apply a structured suggestion merely because it is marked preferred; automatic eligibility is controlled by the separate, currently empty allowlist.
+
+For ownership or memory work, begin with `inspect ownership` or `inspect
+retention`, then add compiler/runtime evidence only when the question requires
+it. A possible static cycle is not a runtime leak, a compiler site is not an
+execution count, and a runtime sample is not universal. Use `review memory`
+when a changed scope is governed by `.swiftassist/memory.yml`.
 
 For `code-duplication`, `decisionPacket` contains the complete clone group,
 source ranges, independent similarity dimensions, semantic-resolution coverage,

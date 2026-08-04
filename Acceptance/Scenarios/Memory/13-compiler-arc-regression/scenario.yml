@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-compiler-arc-regression
+proposalReference: SA-MEM-13
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: [SA-GATE-COMPILER-IDENTITY]

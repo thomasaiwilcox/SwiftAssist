@@ -88,8 +88,9 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
         "SCNNode": ["SceneKit"]
     ]
 
-    // Methods that typically cause retain/release
-    private let retainCausingMethods: Set<String> = [
+    // Collection operations that are useful source-level traffic signals.
+    // They are never reported as compiled retain/release operations.
+    private let collectionTrafficMethods: Set<String> = [
         "append", "insert", "removeAll", "filter", "map", "compactMap",
         "flatMap", "reduce", "sorted", "reversed"
     ]
@@ -198,7 +199,7 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
                 loopSelfAccessStack[loopSelfAccessStack.count - 1] += 1
             }
 
-            // Check for optional chaining which causes additional retain/release
+            // Optional chaining is only a source-level traffic signal here.
             if checkOptionalChaining && node.base?.description.contains("?") == true {
                 recordLoopSignal("optional.\(memberName)")
             }
@@ -215,7 +216,7 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
             if let memberAccess = node.calledExpression.as(MemberAccessExprSyntax.self) {
                 let methodName = memberAccess.declName.baseName.text
 
-                if retainCausingMethods.contains(methodName) {
+                if collectionTrafficMethods.contains(methodName) {
                     let key = "arrayOp.\(methodName)"
                     recordLoopSignal(key)
 
@@ -312,8 +313,8 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
             if captureCount > 2 {
                 addViolation(
                     at: closure.position,
-                    message: "Closure in loop captures \(captureCount) values, causing ARC overhead per iteration",
-                    suggestion: "Reduce captured values or move closure creation outside the loop",
+                    message: "Closure in loop captures \(captureCount) values; syntax cannot establish whether a context allocation or ARC operation survives compilation",
+                    suggestion: "Inspect compiler ownership evidence before changing capture or creation lifetime",
                     severity: isInHotPath ? .error : .warning
                 )
             }
@@ -324,7 +325,7 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
                 if captureText.contains("self") && !captureText.contains("weak") && !captureText.contains("unowned") {
                     addViolation(
                         at: closure.position,
-                        message: "Strong self capture in closure inside loop causes retain/release per iteration",
+                        message: "Strong self capture occurs in a loop-created closure; compiled retain/release traffic is unproven",
                         suggestion: "Measure capture traffic and preserve ownership semantics; hoist the closure or capture immutable values only when safe",
                         severity: .warning
                     )
@@ -348,7 +349,7 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
         // Higher-order functions create new collections and closures
         addViolation(
             at: call.position,
-            message: "'\(methodName)' in loop creates new collection and closure per iteration",
+            message: "'\(methodName)' in a loop is a source-level intermediate-collection candidate; compiled materialisation is unproven",
             suggestion: "Measure this loop and hoist the operation only when its inputs are invariant across iterations",
             severity: isInHotPath ? .error : .warning
         )
@@ -361,7 +362,7 @@ private class ARCChurnAnalyzer: SyntaxAnyVisitor {
         }
         addViolation(
             at: functionCall.position,
-            message: "Explicit '\(typeName)' construction in loop allocates a reference object per iteration",
+            message: "Explicit '\(typeName)' construction appears in a loop; a surviving heap allocation is not established without compiler/runtime evidence",
             suggestion: "Measure the loop; reuse or hoist the object only if its state and lifetime make that safe",
             severity: isInHotPath ? .error : .warning
         )

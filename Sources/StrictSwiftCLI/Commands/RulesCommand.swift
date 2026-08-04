@@ -12,11 +12,39 @@ struct RulesCommand: ParsableCommand {
     @Option(name: .long, help: "Output format (json|markdown)")
     var format: String = "json"
 
+    @Option(name: .long, help: "Limit output to one registered rule category")
+    var category: String?
+
+    @Option(name: .long, help: "Limit output to a capability domain (ownership-memory)")
+    var domain: String?
+
     @Option(name: .long, help: "Write output to a file instead of stdout")
     var output: String?
 
     func run() throws {
-        let descriptors = RuleEngine.defaultRegistry.descriptors
+        let descriptors: [RuleDescriptor]
+        guard category == nil || domain == nil else {
+            throw ValidationError("Use either --category or --domain, not both.")
+        }
+        if let domain {
+            guard domain == "ownership-memory" else {
+                throw ValidationError("Unknown domain '\(domain)'. Expected ownership-memory.")
+            }
+            descriptors = RuleEngine.defaultRegistry.descriptors.filter {
+                Self.ownershipMemoryRuleIDs.contains($0.id)
+            }
+        } else if let category {
+            guard let selected = RuleCategory(rawValue: category.lowercased()) else {
+                throw ValidationError(
+                    "Unknown category '\(category)'. Expected one of: \(RuleCategory.allCases.map(\.rawValue).sorted().joined(separator: ", "))."
+                )
+            }
+            descriptors = RuleEngine.defaultRegistry.descriptors.filter {
+                $0.category == selected
+            }
+        } else {
+            descriptors = RuleEngine.defaultRegistry.descriptors
+        }
         let rendered: String
         switch format.lowercased() {
         case "markdown":
@@ -90,6 +118,18 @@ struct RulesCommand: ParsableCommand {
     private func escapeTable(_ value: String) -> String {
         value.replacingOccurrences(of: "|", with: "\\|")
     }
+
+    private static let ownershipMemoryRuleIDs: Set<String> = [
+        "weak-self-capture", "weak-delegate", "combine-retain-cycle",
+        "escaping-reference", "unowned-async", "unowned-capture",
+        "exclusive-access", "arc-churn", "repeated-allocation",
+        "copy-on-write", "large-value-type", "protocol-existential",
+        "container-in-loop", "string-concatenation-loop",
+        "stored-task-retention-chain", "task-lifecycle-undeclared",
+        "subscription-owner-cycle", "stored-closure-owner-cycle",
+        "unowned-lifetime-unproven", "collection-capacity-opportunity",
+        "strict-memory-safety-disabled",
+    ]
 }
 
 private struct RuleRegistryReport: Codable {

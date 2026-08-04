@@ -31,9 +31,25 @@ private struct ScenarioListCommand: ParsableCommand {
 
     @Option(name: .long) var format = "agent"
     @Option(name: .long) var budgetBytes = 12_000
+    @Option(name: .long, help: "Limit scenarios to a capability domain (ownership-memory)")
+    var domain: String?
 
     func run() throws {
-        let catalog = EngineeringScenarioCatalog.builtIn
+        let completeCatalog = EngineeringScenarioCatalog.builtIn
+        let catalog: EngineeringScenarioCatalog
+        if let domain {
+            guard domain == "ownership-memory" else {
+                throw ValidationError("Unknown domain '\(domain)'. Expected ownership-memory.")
+            }
+            catalog = try EngineeringScenarioCatalog(
+                descriptors: completeCatalog.descriptors.filter {
+                    $0.proposalReference.hasPrefix("SA-MEM-")
+                },
+                recipeRegistry: .builtIn
+            )
+        } else {
+            catalog = completeCatalog
+        }
         let report = ScenarioCatalogReport(
             schemaVersion: 1,
             format: "swiftassist-scenario-catalog",

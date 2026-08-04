@@ -237,7 +237,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "optimize-measured-hot-path@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
   "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",

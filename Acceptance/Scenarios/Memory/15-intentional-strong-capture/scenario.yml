@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-intentional-strong-capture
+proposalReference: SA-MEM-15
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: []

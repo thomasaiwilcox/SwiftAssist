@@ -8,8 +8,8 @@
   ],
   "budgets" : {
     "maximumFilesCreated" : 0,
-    "maximumGeneratedBytes" : 0,
-    "maximumGeneratedLines" : 0,
+    "maximumGeneratedBytes" : 2048,
+    "maximumGeneratedLines" : 24,
     "maximumProtocolsIntroduced" : 0,
     "maximumPublicAPIGrowth" : 0,
     "maximumTypesIntroduced" : 0
@@ -18,55 +18,181 @@
   "decisions" : [
     {
       "allowedValues" : [
-        "deinit",
-        "lifecycle method",
-        "structured scope"
+        "non-empty rationale"
       ],
-      "id" : "cancellationPoint",
-      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
-      "prompt" : "Name the deterministic cancellation point."
+      "id" : "capture.rationale",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Explain why the capture matches required work lifetime."
     },
     {
       "allowedValues" : [
-        "no",
-        "yes with justification"
+        "strong",
+        "weak",
+        "unowned"
       ],
-      "id" : "detachedIntent",
-      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
-      "prompt" : "State whether detached execution is genuinely required."
+      "id" : "capture.self",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Choose the self ownership relationship."
     },
     {
       "allowedValues" : [
-        "required",
-        "not required"
+        "true",
+        "false"
       ],
-      "id" : "inheritance",
-      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
-      "prompt" : "State whether actor, priority and task-local inheritance is required."
+      "id" : "execution.detached",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "State whether detached execution is intentional."
     },
     {
       "allowedValues" : [
-        "type and stored task property"
+        "member method"
       ],
-      "id" : "lifecycleOwner",
-      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
-      "prompt" : "Name the exact lifecycle owner."
+      "id" : "execution.errorConsumer",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Name the error consumer."
     },
     {
       "allowedValues" : [
-        "awaited result",
-        "owned error handler"
+        "true",
+        "false"
       ],
-      "id" : "resultHandling",
-      "impact" : "This semantic decision must be explicit before evidence-specific verification can be designed.",
-      "prompt" : "Define result and error consumption."
+      "id" : "execution.inheritActor",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "State whether actor/task context inheritance is required."
+    },
+    {
+      "allowedValues" : [
+        "member method"
+      ],
+      "id" : "execution.resultConsumer",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Name the result consumer."
+    },
+    {
+      "allowedValues" : [
+        "member method names"
+      ],
+      "id" : "lifecycle.cancellationSites",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Name every task cancellation site, or provide an explicit empty list."
+    },
+    {
+      "allowedValues" : [
+        "member method names"
+      ],
+      "id" : "lifecycle.clearingSites",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Name every task handle clearing site, or provide an explicit empty list."
+    },
+    {
+      "allowedValues" : [
+        "cancel-before-replace",
+        "allow-overlap"
+      ],
+      "id" : "lifecycle.replacementPolicy",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Choose stored-handle replacement behavior."
+    },
+    {
+      "allowedValues" : [
+        "true"
+      ],
+      "id" : "verification.requireRetentionChainReview",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Require review of the resulting retention chain."
+    },
+    {
+      "allowedValues" : [
+        "test identifiers"
+      ],
+      "id" : "verification.tests",
+      "impact" : "SwiftAssist will not invent task lifetime, work-loss, cancellation, or ownership semantics.",
+      "prompt" : "Bind lifecycle tests."
     }
   ],
   "format" : "swiftassist-scenario-plan-expectation",
   "gaps" : [
     {
+      "category" : "decision-required",
+      "id" : "gap-018f44c5837a71370acacedb",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "execution.resultConsumer"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Name the result consumer.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-13d0f15157bee2673bf53e14",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "verification.tests"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Bind lifecycle tests.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-18e94931e7699366a03bc90a",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "execution.inheritActor"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "State whether actor/task context inheritance is required.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
       "category" : "manual-extension",
-      "id" : "gap-0893e897e78756421a4365bf",
+      "id" : "gap-33345c9b99924838ca72e338",
       "missingEvidence" : [
 
       ],
@@ -82,7 +208,7 @@
 
       ],
       "source" : "recipe",
-      "summary" : "No source operation is authorised by this evidence-milestone recipe.",
+      "summary" : "No task ownership source operation is authorised until every lifecycle decision is supplied.",
       "supported" : [
 
       ],
@@ -92,14 +218,14 @@
     },
     {
       "category" : "decision-required",
-      "id" : "gap-1562f908e1b3a5ab68b9e232",
+      "id" : "gap-452a8eecfd0650c27c63a846",
       "missingEvidence" : [
 
       ],
       "potentiallyRecipeAddressable" : false,
       "recommendedAction" : "provide-decision",
       "relatedDecisionIDs" : [
-        "resultHandling"
+        "lifecycle.cancellationSites"
       ],
       "relatedPaths" : [
 
@@ -108,7 +234,7 @@
 
       ],
       "source" : "recipe",
-      "summary" : "Define result and error consumption.",
+      "summary" : "Name every task cancellation site, or provide an explicit empty list.",
       "supported" : [
 
       ],
@@ -118,14 +244,14 @@
     },
     {
       "category" : "decision-required",
-      "id" : "gap-8110d4ac2659fddd41da68cf",
+      "id" : "gap-53dcf4bf5501be7b6c26df03",
       "missingEvidence" : [
 
       ],
       "potentiallyRecipeAddressable" : false,
       "recommendedAction" : "provide-decision",
       "relatedDecisionIDs" : [
-        "cancellationPoint"
+        "verification.requireRetentionChainReview"
       ],
       "relatedPaths" : [
 
@@ -134,7 +260,7 @@
 
       ],
       "source" : "recipe",
-      "summary" : "Name the deterministic cancellation point.",
+      "summary" : "Require review of the resulting retention chain.",
       "supported" : [
 
       ],
@@ -144,14 +270,14 @@
     },
     {
       "category" : "decision-required",
-      "id" : "gap-b6ba78482afd5329a4d207b8",
+      "id" : "gap-6f4a9ad01208b47b112baa13",
       "missingEvidence" : [
 
       ],
       "potentiallyRecipeAddressable" : false,
       "recommendedAction" : "provide-decision",
       "relatedDecisionIDs" : [
-        "lifecycleOwner"
+        "lifecycle.replacementPolicy"
       ],
       "relatedPaths" : [
 
@@ -160,7 +286,7 @@
 
       ],
       "source" : "recipe",
-      "summary" : "Name the exact lifecycle owner.",
+      "summary" : "Choose stored-handle replacement behavior.",
       "supported" : [
 
       ],
@@ -170,14 +296,14 @@
     },
     {
       "category" : "decision-required",
-      "id" : "gap-bce8c953518953ad27e69586",
+      "id" : "gap-8f765477186653157e60f548",
       "missingEvidence" : [
 
       ],
       "potentiallyRecipeAddressable" : false,
       "recommendedAction" : "provide-decision",
       "relatedDecisionIDs" : [
-        "inheritance"
+        "execution.errorConsumer"
       ],
       "relatedPaths" : [
 
@@ -186,7 +312,7 @@
 
       ],
       "source" : "recipe",
-      "summary" : "State whether actor, priority and task-local inheritance is required.",
+      "summary" : "Name the error consumer.",
       "supported" : [
 
       ],
@@ -196,14 +322,14 @@
     },
     {
       "category" : "decision-required",
-      "id" : "gap-ca32e62868c8200ad503b234",
+      "id" : "gap-93ca3e3f0f47d5d60ea6be6d",
       "missingEvidence" : [
 
       ],
       "potentiallyRecipeAddressable" : false,
       "recommendedAction" : "provide-decision",
       "relatedDecisionIDs" : [
-        "detachedIntent"
+        "capture.self"
       ],
       "relatedPaths" : [
 
@@ -212,7 +338,121 @@
 
       ],
       "source" : "recipe",
-      "summary" : "State whether detached execution is genuinely required.",
+      "summary" : "Choose the self ownership relationship.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-9c4c3b86b89b97ad7008e16d",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "capture.rationale"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Explain why the capture matches required work lifetime.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-d13399e7a65f73b1ea525632",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "execution.detached"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "State whether detached execution is intentional.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "gap-d8497c29b8243dc79ce234f0",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "lifecycle.clearingSites"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Name every task handle clearing site, or provide an explicit empty list.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    },
+    {
+      "category" : "decision-required",
+      "id" : "task-ownership-decisions",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : true,
+      "recommendedAction" : "provide-decision",
+      "relatedDecisionIDs" : [
+        "capture.rationale",
+        "capture.self",
+        "execution.detached",
+        "execution.errorConsumer",
+        "execution.inheritActor",
+        "execution.resultConsumer",
+        "lifecycle.cancellationSites",
+        "lifecycle.clearingSites",
+        "lifecycle.replacementPolicy",
+        "verification.requireRetentionChainReview",
+        "verification.tests"
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Stored task ownership is semantic product policy.",
       "supported" : [
 
       ],
@@ -222,9 +462,9 @@
     }
   ],
   "intentID" : "scenario-10-decisions",
-  "intentSHA256" : "0cb8739fec697024237d418840179439857a8a51c3dfcf05282f12b935feedf7",
+  "intentSHA256" : "ca7a4ede58bb1d4420c26a6b1ea4d2858b9dc3dadcc03ce316e4128048a121e1",
   "manualExtensionPoints" : [
-    "No source operation is authorised by this evidence-milestone recipe."
+    "No task ownership source operation is authorised until every lifecycle decision is supplied."
   ],
   "metrics" : {
     "filesCreated" : 0,
@@ -232,7 +472,7 @@
     "filesReplaced" : 0,
     "generatedBytes" : 0,
     "generatedLines" : 0,
-    "intentBytes" : 210,
+    "intentBytes" : 291,
     "mechanicalExpansionRatio" : 0,
     "protocolsIntroduced" : 0,
     "typesIntroduced" : 0
@@ -241,11 +481,11 @@
 
   ],
   "ownership" : "in-place",
-  "recipe" : "establish-task-ownership@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipe" : "establish-task-ownership@2",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
-  "sourceSnapshotSHA256" : "5860a313240ecf176585e0087938a552257c6dc0a1155ed82c5c1ebb477cbe4b",
-  "topologySHA256" : "4139e9bc91f28eb0e3ad931864caeeb2063455fde9aa176275d1c3cbca7cd005",
+  "sourceSnapshotSHA256" : "2d4cc2728f58ed5118b85aa02af5e7630336dba5714592b47ac8697a3021c879",
+  "topologySHA256" : "a986508f6343d60475693a75edb3289d038f291bb049a5154b1e8fe0c8801db9",
   "warnings" : [
 
   ]

@@ -88,6 +88,54 @@ public enum EvidenceManifestMerger {
         )
     }
 
+    public static func mergeCompilerOwnership(
+        _ manifests: [CompilerOwnershipEvidenceManifest]
+    ) throws -> CompilerOwnershipEvidenceManifest {
+        guard !manifests.isEmpty else {
+            throw EvidenceProductionError.invalidSpec(
+                "at least one compiler-ownership evidence manifest is required"
+            )
+        }
+        var invocationsByID: [String: CompilerOwnershipInvocation] = [:]
+        var coverageByInvocationID: [String: CompilerOwnershipInvocationCoverage] = [:]
+        var facts: [CompilerOwnershipFact] = []
+        for manifest in manifests {
+            guard manifest.schema == CompilerOwnershipEvidenceManifest.currentSchemaVersion else {
+                throw EvidenceProductionError.unsupportedSchema(manifest.schema)
+            }
+            guard manifest.format == CompilerOwnershipEvidenceManifest.formatIdentifier else {
+                throw EvidenceProductionError.invalidFormat(manifest.format)
+            }
+            for invocation in manifest.invocations {
+                guard invocationsByID[invocation.id] == nil else {
+                    throw EvidenceProductionError.invalidSpec(
+                        "duplicate compiler-ownership invocation ID '\(invocation.id)'"
+                    )
+                }
+                invocationsByID[invocation.id] = invocation
+            }
+            for coverage in manifest.coverage {
+                guard coverageByInvocationID[coverage.invocationId] == nil else {
+                    throw EvidenceProductionError.invalidSpec(
+                        "duplicate compiler-ownership coverage for invocation '\(coverage.invocationId)'"
+                    )
+                }
+                coverageByInvocationID[coverage.invocationId] = coverage
+            }
+            facts.append(contentsOf: manifest.facts)
+        }
+        var seenFacts: Set<String> = []
+        facts = facts.sorted(by: compilerOwnershipFactOrder).filter { fact in
+            seenFacts.insert(canonicalKey(fact)).inserted
+        }
+        return CompilerOwnershipEvidenceManifest(
+            producer: "swiftassist-evidence-merge/1",
+            invocations: invocationsByID.values.sorted { $0.id < $1.id },
+            coverage: coverageByInvocationID.values.sorted { $0.invocationId < $1.invocationId },
+            facts: facts
+        )
+    }
+
     private static func deduplicatedProjectFindings(
         _ findings: [ProjectDiagnosticEvidence]
     ) -> [ProjectDiagnosticEvidence] {
@@ -120,6 +168,21 @@ public enum EvidenceManifestMerger {
         }
         if lhs.message != rhs.message { return lhs.message < rhs.message }
         return canonicalKey(lhs) < canonicalKey(rhs)
+    }
+
+    private static func compilerOwnershipFactOrder(
+        _ lhs: CompilerOwnershipFact,
+        _ rhs: CompilerOwnershipFact
+    ) -> Bool {
+        if lhs.invocationId != rhs.invocationId { return lhs.invocationId < rhs.invocationId }
+        if lhs.functionIdentity != rhs.functionIdentity {
+            return lhs.functionIdentity < rhs.functionIdentity
+        }
+        if lhs.factKind != rhs.factKind { return lhs.factKind.rawValue < rhs.factKind.rawValue }
+        if lhs.siteIdentity != rhs.siteIdentity { return lhs.siteIdentity < rhs.siteIdentity }
+        if lhs.file != rhs.file { return (lhs.file ?? "") < (rhs.file ?? "") }
+        if lhs.line != rhs.line { return (lhs.line ?? 0) < (rhs.line ?? 0) }
+        return (lhs.column ?? 0) < (rhs.column ?? 0)
     }
 
     private static func canonicalKey<T: Encodable>(_ value: T) -> String {

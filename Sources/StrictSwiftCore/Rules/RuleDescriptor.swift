@@ -13,6 +13,8 @@ public enum FindingProvenance: String, Codable, CaseIterable, Sendable {
     case syntax
     case semantic
     case compiler
+    case compilerOwnership = "compiler-ownership"
+    case runtimeMemory = "runtime-memory"
     case index
     case projectGraph = "project-graph"
 }
@@ -22,6 +24,8 @@ public enum AnalysisCapability: String, Codable, CaseIterable, Hashable, Sendabl
     case syntax
     case semantic
     case compiler
+    case compilerOwnership = "compiler-ownership"
+    case runtimeMemory = "runtime-memory"
     case index
     case projectGraph = "project-graph"
     case projectEvidence = "project-evidence"
@@ -311,7 +315,7 @@ enum RuleCatalog {
     private static let deterministicProjectEvidence: Set<String> = [
         "apple-build-configuration", "apple-bundle-resource",
         "apple-persistence-configuration", "apple-privacy-metadata",
-        "apple-target-capability"
+        "apple-target-capability", "strict-memory-safety-disabled"
     ]
 
     private static let deterministicSemantic: Set<String> = [

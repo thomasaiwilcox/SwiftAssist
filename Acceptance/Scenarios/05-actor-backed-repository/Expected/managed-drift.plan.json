@@ -57,7 +57,7 @@
   ],
   "ownership" : "managed",
   "recipe" : "actor-backed-repository@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "b416ed16e15608e80fe3e0c7fa29a7917bb3724d0281f18809aa62ce937bfc3f",
   "topologySHA256" : "3cbe3b0a45f34f90bc9830f1ba56136b9f2d3799c5af3e8c9374b7ccc35879c2",

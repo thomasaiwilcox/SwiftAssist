@@ -1,12 +1,13 @@
 import Foundation
 import SwiftSyntax
 
-/// Rule that detects potential retain cycles in Combine publisher chains
-/// Specifically targets .sink, .receive, .assign closures that capture `self` strongly
+/// Reports an exact lexical owner -> stored cancellable -> sink closure ->
+/// owner chain. Runtime roots and cancellation behaviour remain unknown, so
+/// the finding is advisory and deliberately supplies no blanket weak-self fix.
 public final class CombineRetainCycleRule: Rule, @unchecked Sendable {
     public var id: String { "combine-retain-cycle" }
     public var name: String { "Combine Retain Cycle" }
-    public var description: String { "Detects potential retain cycles in Combine publisher subscriptions" }
+    public var description: String { "Reports owner-stored Combine subscription chains whose sink closure strongly captures that owner" }
     public var category: RuleCategory { .memory }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
@@ -26,7 +27,10 @@ public final class CombineRetainCycleRule: Rule, @unchecked Sendable {
         guard combineDetector.usesCombine else { return [] }
         
         // Analyze for retain cycles
-        let analyzer = CombineRetainCycleAnalyzer(sourceFile: sourceFile)
+        let analyzer = CombineRetainCycleAnalyzer(
+            sourceFile: sourceFile,
+            severity: ruleConfig.severity
+        )
         analyzer.walk(sourceFile.tree)
         
         return analyzer.violations
@@ -75,55 +79,80 @@ private class CombineUsageDetector: SyntaxAnyVisitor {
 
 /// Analyzes Combine chains for retain cycle patterns
 private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
+    private struct ReferenceTypeContext {
+        let name: String
+        let storedProperties: Set<String>
+    }
+
     private let sourceFile: SourceFile
+    private let severity: DiagnosticSeverity
     var violations: [Violation] = []
-    
-    // Track class context for determining if we're in a reference type
-    private var isInClass = false
-    private var currentClassName: String?
-    
-    init(sourceFile: SourceFile) {
+
+    private var referenceTypes: [ReferenceTypeContext] = []
+
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity) {
         self.sourceFile = sourceFile
+        self.severity = severity
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        isInClass = true
-        currentClassName = node.name.text
+        referenceTypes.append(ReferenceTypeContext(
+            name: node.name.text,
+            storedProperties: ClosureStorageInspector.instanceStoredPropertyNames(
+                in: node.memberBlock.members
+            )
+        ))
         return .visitChildren
     }
-    
+
     override func visitPost(_ node: ClassDeclSyntax) {
-        isInClass = false
-        currentClassName = nil
+        _ = referenceTypes.popLast()
     }
-    
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        referenceTypes.append(ReferenceTypeContext(
+            name: node.name.text,
+            storedProperties: ClosureStorageInspector.instanceStoredPropertyNames(
+                in: node.memberBlock.members
+            )
+        ))
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ActorDeclSyntax) {
+        _ = referenceTypes.popLast()
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        // Only check within classes (structs don't have retain cycle issues)
-        guard isInClass else { return .visitChildren }
-        
-        // Check for sink, receive, assign patterns
-        let methodName = extractMethodName(from: node)
-        
-        guard isCombineSubscriptionMethod(methodName) else {
+        guard let owner = referenceTypes.last,
+              extractMethodName(from: node) == "sink",
+              let storage = enclosingStoredCancellable(
+                  for: node,
+                  storedProperties: owner.storedProperties
+              ) else {
             return .visitChildren
         }
-        
-        // Check closure arguments for strong self capture
+
         for argument in node.arguments {
             if let closure = argument.expression.as(ClosureExprSyntax.self) {
-                checkClosureForRetainCycle(closure, methodName: methodName)
+                checkClosureForRetainCycle(
+                    closure,
+                    owner: owner.name,
+                    storage: storage
+                )
             }
         }
-        
-        // Also check trailing closure
         if let trailingClosure = node.trailingClosure {
-            checkClosureForRetainCycle(trailingClosure, methodName: methodName)
+            checkClosureForRetainCycle(
+                trailingClosure,
+                owner: owner.name,
+                storage: storage
+            )
         }
-        
         return .visitChildren
     }
-    
+
     private func extractMethodName(from node: FunctionCallExprSyntax) -> String {
         // Handle chained method calls like publisher.sink { }
         if let memberAccess = node.calledExpression.as(MemberAccessExprSyntax.self) {
@@ -132,23 +161,34 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
         return ""
     }
     
-    private func isCombineSubscriptionMethod(_ name: String) -> Bool {
-        // Methods that store subscriptions and can cause retain cycles
-        let subscriptionMethods = [
-            "sink",          // Most common - stores closure
-            "receive",       // receive(on:) with closure
-            "assign",        // assign(to:on:) captures the target object
-            "handleEvents",  // handleEvents closures
-            "map",           // Can capture self in mapping closure
-            "filter",        // Can capture self in filter closure
-            "flatMap",       // Can capture self
-            "compactMap",    // Can capture self
-            "tryMap",        // Can capture self
-        ]
-        return subscriptionMethods.contains(name)
+    private func enclosingStoredCancellable(
+        for sink: FunctionCallExprSyntax,
+        storedProperties: Set<String>
+    ) -> String? {
+        var current: Syntax? = Syntax(sink)
+        while let parent = current?.parent {
+            if let call = parent.as(FunctionCallExprSyntax.self),
+               extractMethodName(from: call) == "store",
+               let expression = call.arguments.first(where: {
+                   $0.label?.text == "in"
+               })?.expression.trimmedDescription {
+                let normalized = expression
+                    .replacingOccurrences(of: "&", with: "")
+                    .replacingOccurrences(of: "self.", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return storedProperties.contains(normalized) ? normalized : nil
+            }
+            if parent.is(CodeBlockItemSyntax.self) { return nil }
+            current = parent
+        }
+        return nil
     }
-    
-    private func checkClosureForRetainCycle(_ closure: ClosureExprSyntax, methodName: String) {
+
+    private func checkClosureForRetainCycle(
+        _ closure: ClosureExprSyntax,
+        owner: String,
+        storage: String
+    ) {
         // Check if closure has capture list with weak/unowned self
         var hasWeakSelf = false
         var hasUnownedSelf = false
@@ -179,57 +219,17 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
         
         if selfChecker.referencesSelf {
             let location = sourceFile.location(for: closure.position)
-            let className = currentClassName ?? "class"
-            
-            // Create structured fix
-            var fixBuilder = StructuredFixBuilder(
-                title: "Add [weak self] capture",
-                kind: .addAnnotation,
-                ruleId: "combine-retain-cycle"
-            )
-            
-            // Determine where to insert the capture list
-            if let signature = closure.signature {
-                // Has existing signature, need to add capture clause
-                let signatureStart = sourceFile.location(for: signature.position)
-                fixBuilder.addEdit(TextEdit(
-                    range: SourceRange(
-                        startLine: signatureStart.line,
-                        startColumn: signatureStart.column,
-                        endLine: signatureStart.line,
-                        endColumn: signatureStart.column,
-                        file: sourceFile.url.path
-                    ),
-                    newText: "[weak self] "
-                ))
-            } else {
-                // No signature, insert after opening brace
-                let bracePos = closure.leftBrace.positionAfterSkippingLeadingTrivia
-                let braceLocation = sourceFile.location(for: bracePos)
-                fixBuilder.addEdit(TextEdit(
-                    range: SourceRange(
-                        startLine: braceLocation.line,
-                        startColumn: braceLocation.column + 1, // After the {
-                        endLine: braceLocation.line,
-                        endColumn: braceLocation.column + 1,
-                        file: sourceFile.url.path
-                    ),
-                    newText: " [weak self] in"
-                ))
-            }
-            
-            fixBuilder.setSafety(.reviewRequired)
-            fixBuilder.markPreferred()
-            
             let violation = ViolationBuilder(
                 ruleId: "combine-retain-cycle",
                 category: .memory,
                 location: location
             )
-            .message("Combine .\(methodName) closure captures 'self' strongly, creating a potential retain cycle in '\(className)'")
-            .suggestFix("Add [weak self] to the closure capture list and use 'self?' or 'guard let self' inside")
-            .severity(.warning)
-            .addStructuredFix(fixBuilder.build())
+            .message("Static retention chain '\(owner) -> \(storage) -> sink closure -> \(owner)' strongly captures self; runtime roots and cancellation coverage are unknown")
+            .suggestFix("Declare the subscription lifecycle, then choose weak capture, cancellation/clearing, or intentional strong ownership from that contract")
+            .severity(severity)
+            .addContext(key: "owner", value: owner)
+            .addContext(key: "subscription_storage", value: storage)
+            .addContext(key: "runtime_root", value: "unknown")
             .build()
             
             violations.append(violation)

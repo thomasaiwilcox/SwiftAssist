@@ -21,6 +21,7 @@ keeps source mutation behind a typed, reproducible, verified apply boundary.
 | Deterministic CI analysis | `swiftassist ci` | Read-only |
 | Baselines, rule discovery, explanations, and feedback | `baseline`, `rules`, `explain`, `feedback` | Metadata only |
 | Compiler and Apple project evidence | `swiftassist evidence` | Reads exported evidence; writes manifests only |
+| Ownership and memory engineering | `inspect memory`, `review memory` | Read-only evidence and policy; changes require transformation apply |
 | Repository intelligence | `swiftassist inspect` | Read-only |
 | Change-quality and mutation review | `swiftassist review` | Read-only; mutations use disposable workspaces |
 | Recipe opportunity evidence | `swiftassist opportunities` | Governance artifacts only; scaffold is read-only |
@@ -60,6 +61,10 @@ Claims are tied to capabilities and provenance:
 - `index` can strengthen reference and identity completeness when supplied;
 - `project-evidence` carries exported Apple build, target, capability,
   resource, privacy, and persistence facts.
+- `compiler-ownership` carries normalized ownership, copy, ARC, allocation,
+  lifetime, and unsafe sites for one exact build;
+- `runtime-memory` carries scenario-bound samples and retained-root
+  observations for one exact build, fixture, and environment.
 
 Deterministic findings may gate only when their required evidence is present.
 Advisory findings never gate. An unavailable capability produces an explicit
@@ -130,6 +135,9 @@ swiftassist rules --format markdown
 swiftassist transform recipes --format markdown
 swiftassist review operators --format markdown
 swiftassist scenarios list --format markdown
+swiftassist rules --domain ownership-memory --format markdown
+swiftassist transform recipes --domain ownership-memory --format markdown
+swiftassist scenarios list --domain ownership-memory --format markdown
 ```
 
 ## Static analysis
@@ -204,6 +212,14 @@ swiftassist evidence merge \
   --kind project \
   --project-root . \
   --output .swiftassist/project-evidence.json
+
+swiftassist evidence generate-compiler-ownership ownership-spec.json \
+  --project-root . \
+  --output .swiftassist/compiler-ownership.json
+
+swiftassist evidence validate .swiftassist/runtime-memory.json \
+  --kind runtime-memory \
+  --project-root .
 ```
 
 Compiler manifests record completed invocations, stable diagnostics, per-rule
@@ -212,6 +228,32 @@ target membership, build settings, entitlements, Info.plist, resources,
 privacy metadata, persistence configuration, and other project facts. See
 [CompilerEvidence.md](Documentation/CompilerEvidence.md) and
 [ProjectEvidence.md](Documentation/ProjectEvidence.md).
+
+Ownership and memory contracts are documented in
+[OwnershipMemory.md](Documentation/OwnershipMemory.md),
+[CompilerOwnershipEvidence.md](Documentation/CompilerOwnershipEvidence.md),
+[RuntimeMemoryEvidence.md](Documentation/RuntimeMemoryEvidence.md), and
+[MemoryPolicy.md](Documentation/MemoryPolicy.md).
+
+The source-only workflow is inexpensive and advisory; add compiled and runtime
+evidence only when the engineering question requires it:
+
+```bash
+swiftassist inspect retention TaskImportViewModel --format agent
+swiftassist inspect memory TaskAvailabilityEvaluator \
+  --compiler-ownership-evidence .swiftassist/compiler-ownership.json \
+  --runtime-memory-evidence .swiftassist/runtime-memory.json \
+  --policy .swiftassist/memory.yml \
+  --format agent
+swiftassist review memory \
+  --base main \
+  --policy .swiftassist/memory.yml \
+  --output .swiftassist/reviews/memory \
+  --format agent
+```
+
+`review memory` evaluates only declared repository contracts. It does not
+invent lifecycle policy, performance budgets, or a memory-quality score.
 
 ## Repository intelligence for humans and agents
 
@@ -681,6 +723,8 @@ Regenerate executable references:
 ```bash
 swiftassist rules --format markdown \
   --output Documentation/RuleReference.generated.md
+swiftassist rules --domain ownership-memory --format markdown \
+  --output Documentation/OwnershipMemoryRuleReference.generated.md
 swiftassist transform recipes --format markdown \
   --output Documentation/TransformationReference.generated.md
 swiftassist scenarios reference \
@@ -701,6 +745,10 @@ Further architecture and acceptance documentation:
 - [RecipeOpportunities.md](Documentation/RecipeOpportunities.md)
 - [RecipeOpportunityManagement.md](Documentation/RecipeOpportunityManagement.md)
 - [QualityGovernance.md](Documentation/QualityGovernance.md)
+- [OwnershipMemory.md](Documentation/OwnershipMemory.md)
+- [CompilerOwnershipEvidence.md](Documentation/CompilerOwnershipEvidence.md)
+- [RuntimeMemoryEvidence.md](Documentation/RuntimeMemoryEvidence.md)
+- [MemoryPolicy.md](Documentation/MemoryPolicy.md)
 - [Recomposition.md](Documentation/Recomposition.md)
 - [Apple deterministic surface census](Documentation/AppleDeterministicSurfaceCensus.md)
 - [AGENTS.md](AGENTS.md)

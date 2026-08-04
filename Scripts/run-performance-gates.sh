@@ -25,8 +25,10 @@ esac
 readonly PERFORMANCE_ROOT="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/swiftassist-performance.XXXXXX")"
 readonly SYNTHETIC_ROOT="$PERFORMANCE_ROOT/synthetic"
 readonly INCREMENTAL_ROOT="$PERFORMANCE_ROOT/incremental"
+readonly OWNERSHIP_ROOT="$PERFORMANCE_ROOT/ownership"
 readonly MAX_SYNTAX_SECONDS="8.0"
 readonly MAX_INCREMENTAL_SECONDS="5.0"
+readonly MAX_OWNERSHIP_SECONDS="8.0"
 readonly MAX_RSS_BYTES="$((750 * 1024 * 1024))"
 
 cleanup() {
@@ -34,7 +36,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "$SYNTHETIC_ROOT/Sources" "$INCREMENTAL_ROOT/Sources"
+mkdir -p "$SYNTHETIC_ROOT/Sources" "$INCREMENTAL_ROOT/Sources" "$OWNERSHIP_ROOT/Sources"
 
 write_configuration() {
     local destination="$1"
@@ -51,6 +53,7 @@ write_configuration() {
 
 write_configuration "$SYNTHETIC_ROOT/.swiftassist.yml"
 write_configuration "$INCREMENTAL_ROOT/.swiftassist.yml"
+write_configuration "$OWNERSHIP_ROOT/.swiftassist.yml"
 
 # Exactly 100,000 valid Swift source lines. Unique declarations prevent the
 # parser or analyzer from treating the fixture as repeated identical text.
@@ -65,6 +68,20 @@ for file_index in $(seq 1 100); do
         }
     }' > "$INCREMENTAL_ROOT/Sources/File${file_index}.swift"
 done
+
+# A source-derived ownership fixture with 2,500 independent retained closure
+# paths. This measures immutable snapshot construction, adjacency indexing, and
+# one bounded retention query without asserting that indexes are universally
+# beneficial for small repositories.
+awk 'BEGIN {
+    for (i = 1; i <= 2500; i++) {
+        print "final class OwnershipFixture" i " {"
+        print "    var callback: (() -> Void)?"
+        print "    func install() { callback = { self.finish() } }"
+        print "    func finish() {}"
+        print "}"
+    }
+}' > "$OWNERSHIP_ROOT/Sources/OwnershipFixture.swift"
 
 measure() {
     local label="$1"
@@ -129,5 +146,16 @@ measure incremental "$INCREMENTAL_ROOT" \
 
 awk -v actual="$PERFORMANCE_ELAPSED" -v limit="$MAX_INCREMENTAL_SECONDS" \
     'BEGIN { if (actual > limit) { printf "incremental time %.3fs exceeds %.3fs\n", actual, limit > "/dev/stderr"; exit 1 } }'
+
+measure ownership "$OWNERSHIP_ROOT" \
+    "$SWIFTASSIST_BINARY" inspect retention OwnershipFixture2500 Sources \
+    --format json --budget-bytes 12000 --max-items 20 --max-depth 12
+
+awk -v actual="$PERFORMANCE_ELAPSED" -v limit="$MAX_OWNERSHIP_SECONDS" \
+    'BEGIN { if (actual > limit) { printf "ownership time %.3fs exceeds %.3fs\n", actual, limit > "/dev/stderr"; exit 1 } }'
+if (( PERFORMANCE_RSS > MAX_RSS_BYTES )); then
+    echo "ownership RSS $PERFORMANCE_RSS exceeds $MAX_RSS_BYTES bytes" >&2
+    exit 1
+fi
 
 echo "SwiftAssist performance gates passed."

@@ -28,11 +28,24 @@ private struct TransformRecipesCommand: ParsableCommand {
     @Option(name: .long) var format = "json"
     @Option(name: .long) var output: String?
     @Option(name: .long) var budgetBytes = 12_000
+    @Option(name: .long, help: "Limit built-in recipes to a capability domain (ownership-memory)")
+    var domain: String?
 
     func run() throws {
         let root = currentRoot()
         let registry = try TransformationRegistry.discover(in: root)
-        let descriptors = registry.descriptors
+        let selectedIDs: Set<String>?
+        if let domain {
+            guard domain == "ownership-memory" else {
+                throw ValidationError("Unknown domain '\(domain)'. Expected ownership-memory.")
+            }
+            selectedIDs = TransformationRegistry.ownershipMemoryRecipeIDs
+        } else {
+            selectedIDs = nil
+        }
+        let descriptors = selectedIDs.map { selected in
+            registry.descriptors.filter { selected.contains($0.versionedID) }
+        } ?? registry.descriptors
         let rendered: String
         switch format.lowercased() {
         case "json":
@@ -56,7 +69,8 @@ private struct TransformRecipesCommand: ParsableCommand {
                 projectRoot: currentRoot()
             )
         case "markdown":
-            rendered = registry.markdownReference
+            rendered = selectedIDs.map { registry.markdownReference(only: $0) }
+                ?? registry.markdownReference
         default:
             throw ValidationError("Unknown format '\(format)'. Expected json, agent, or markdown.")
         }

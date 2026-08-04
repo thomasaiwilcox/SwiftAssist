@@ -23,3 +23,23 @@ scenarios:
   - 19-optimize-measured-hot-path/scenario.yml
   - 20-coordinate-saved-plans/scenario.yml
   - 21-scaffold-declarative-recipe/scenario.yml
+  - Memory/01-stored-closure-retention/scenario.yml
+  - Memory/02-explicit-task-ownership/scenario.yml
+  - Memory/03-combine-cancellable-cycle/scenario.yml
+  - Memory/04-observer-lifecycle/scenario.yml
+  - Memory/05-unique-transaction-resource/scenario.yml
+  - Memory/06-borrowing-consuming-chain/scenario.yml
+  - Memory/07-cow-alias-mutate/scenario.yml
+  - Memory/08-exact-collection-capacity/scenario.yml
+  - Memory/09-reusable-working-buffer/scenario.yml
+  - Memory/10-pointer-count-span/scenario.yml
+  - Memory/11-fixed-buffer-inline-array/scenario.yml
+  - Memory/12-strict-memory-safety-target/scenario.yml
+  - Memory/13-compiler-arc-regression/scenario.yml
+  - Memory/14-runtime-peak-regression/scenario.yml
+  - Memory/15-intentional-strong-capture/scenario.yml
+  - Memory/16-unsafe-boundary-isolation/scenario.yml
+  - Memory/17-cache-bound-pressure/scenario.yml
+  - Memory/18-autorelease-batch/scenario.yml
+  - Memory/19-public-ownership-api/scenario.yml
+  - Memory/20-swiftassist-graph-dogfood/scenario.yml

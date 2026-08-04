@@ -1,0 +1,102 @@
+{
+  "afterSourceSnapshotSHA256" : "564bc23d97fde5ac42d2fd4e0dbcded84b80886b447b9f110b9628c09483ea4b",
+  "appliedOperations" : [
+    "a545c9ebbceb647bc6d06217"
+  ],
+  "approved" : [
+    {
+      "id" : "task-ownership-policy",
+      "provenance" : "scenario-fixture"
+    }
+  ],
+  "beforeSourceSnapshotSHA256" : "2d4cc2728f58ed5118b85aa02af5e7630336dba5714592b47ac8697a3021c879",
+  "checks" : [
+    {
+      "name" : "plan-bindings",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-workspace",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "baseline-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "shadow-operations",
+      "status" : "passed"
+    },
+    {
+      "name" : "swift-parse",
+      "status" : "passed"
+    },
+    {
+      "name" : "declared-diff",
+      "status" : "passed"
+    },
+    {
+      "name" : "semantic-change-approval",
+      "status" : "passed"
+    },
+    {
+      "name" : "task-owner-cancellation-result-complete",
+      "status" : "passed"
+    },
+    {
+      "name" : "idempotence",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-build",
+      "status" : "passed"
+    },
+    {
+      "name" : "post-test",
+      "status" : "passed"
+    },
+    {
+      "name" : "atomic-publication",
+      "status" : "passed"
+    }
+  ],
+  "commands" : [
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    },
+    {
+      "executable" : "swift",
+      "exitCode" : 0
+    }
+  ],
+  "format" : "swiftassist-scenario-proof-expectation",
+  "intentID" : "scenario-10-lifecycle-success",
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 1,
+    "generatedBytes" : 84,
+    "generatedLines" : 4,
+    "intentBytes" : 696,
+    "mechanicalExpansionRatio" : 0.1206896551724138,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "recipe" : "establish-task-ownership@2",
+  "schema" : 1,
+  "sourceChanged" : true,
+  "status" : "passed"
+}

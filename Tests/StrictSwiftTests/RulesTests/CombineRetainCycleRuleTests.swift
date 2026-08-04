@@ -138,6 +138,44 @@ final class CombineRetainCycleRuleTests: XCTestCase {
         
         XCTAssertGreaterThanOrEqual(violations.count, 1)
     }
+
+    func testDoesNotClaimCycleWhenSubscriptionIsNotStoredByOwner() async throws {
+        let source = """
+        import Combine
+
+        class ViewModel {
+            var value = 0
+
+            func setup() {
+                _ = publisher.sink { self.value = $0 }
+            }
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testFindingDoesNotOfferBlanketWeakSelfEdit() async throws {
+        let source = """
+        import Combine
+
+        final class ViewModel {
+            var cancellables = Set<AnyCancellable>()
+            func setup() {
+                publisher.sink { self.consume($0) }.store(in: &cancellables)
+            }
+            func consume(_ value: Int) {}
+        }
+        """
+
+        let violations = try await analyze(source)
+        let violation = try XCTUnwrap(violations.first)
+
+        XCTAssertTrue(violation.structuredFixes.isEmpty)
+        XCTAssertTrue(violation.message.contains("runtime roots"))
+    }
     
     func testIgnoresStructs() async throws {
         let source = """

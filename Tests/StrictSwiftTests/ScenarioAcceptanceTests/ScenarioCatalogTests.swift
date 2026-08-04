@@ -22,12 +22,17 @@ final class ScenarioCatalogTests: XCTestCase {
         }
     }
 
-    func testBuiltInCatalogHasTwentyOneStableReferencesAndHonestRecipeAuthority() throws {
+    func testBuiltInCatalogHasStableEngineeringAndOwnershipMemoryReferences() throws {
         let catalog = EngineeringScenarioCatalog.builtIn
-        XCTAssertEqual(catalog.descriptors.count, 21)
+        XCTAssertEqual(catalog.descriptors.count, 41)
+        let references = Set(catalog.descriptors.map(\.proposalReference))
         XCTAssertEqual(
-            catalog.descriptors.map(\.proposalReference).sorted(),
-            (1...21).map { String(format: "SA-SCENARIO-%02d", $0) }
+            references.filter { $0.hasPrefix("SA-SCENARIO-") },
+            Set((1...21).map { String(format: "SA-SCENARIO-%02d", $0) })
+        )
+        XCTAssertEqual(
+            references.filter { $0.hasPrefix("SA-MEM-") },
+            Set((1...20).map { String(format: "SA-MEM-%02d", $0) })
         )
 
         for descriptor in catalog.descriptors {
@@ -54,6 +59,19 @@ final class ScenarioCatalogTests: XCTestCase {
         }
     }
 
+    func testOwnershipMemoryScenariosCarryPositiveNegativeAndRefusalContracts() {
+        let scenarios = EngineeringScenarioCatalog.builtIn.descriptors.filter {
+            $0.proposalReference.hasPrefix("SA-MEM-")
+        }
+        XCTAssertEqual(scenarios.count, 20)
+        for scenario in scenarios {
+            XCTAssertEqual(scenario.kind, .platform, scenario.proposalReference)
+            XCTAssertEqual(scenario.execution, .platform, scenario.proposalReference)
+            XCTAssertEqual(Set(scenario.variants.map(\.id)), Set(["positive", "negative", "refusal"]))
+            XCTAssertFalse(scenario.proves.isEmpty, scenario.proposalReference)
+        }
+    }
+
     func testNoSemanticJudgementScenarioAllowsAutomaticAssessment() {
         let semantic = EngineeringScenarioCatalog.builtIn.descriptors.filter {
             $0.transformationClass == .semanticJudgement
@@ -73,7 +91,7 @@ final class ScenarioCatalogTests: XCTestCase {
         )
     }
 
-    func testAcceptanceCatalogExactlyCoversAllTwentyOneDescriptors() throws {
+    func testAcceptanceCatalogExactlyCoversAllDescriptors() throws {
         let catalogURL = repositoryRoot().appendingPathComponent(
             "Acceptance/Scenarios/catalog.yml"
         )
@@ -82,10 +100,10 @@ final class ScenarioCatalogTests: XCTestCase {
             catalogURL: catalogURL,
             against: .builtIn
         )
-        XCTAssertEqual(scenarios.count, 21)
+        XCTAssertEqual(scenarios.count, 41)
         XCTAssertEqual(
-            scenarios.map(\.proposalReference),
-            (1...21).map { String(format: "SA-SCENARIO-%02d", $0) }
+            Set(scenarios.map(\.proposalReference)),
+            Set(EngineeringScenarioCatalog.builtIn.descriptors.map(\.proposalReference))
         )
         let acceptanceRoot = catalogURL.deletingLastPathComponent()
         XCTAssertTrue(

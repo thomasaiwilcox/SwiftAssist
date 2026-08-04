@@ -17,7 +17,7 @@ struct OwnershipGraphASCIIExporter: Sendable {
         + """
         ╚══════════════════════════════════════════════════════════════╝
 
-        Legend: 🔄 = In retain cycle  ⚠️ = Potential leak
+        Legend: 🔄 = Lexical strong-cycle candidate
                 REF = Reference type  VAL = Value type
         """
     }
@@ -29,8 +29,7 @@ struct OwnershipGraphASCIIExporter: Sendable {
         ║  Nodes:              \(String(format: "%-10d", statistics.nodeCount))                           ║
         ║  References:         \(String(format: "%-10d", statistics.referenceCount))                           ║
         ║  Escaping Refs:      \(String(format: "%-10d", statistics.escapingReferenceCount))                           ║
-        ║  Retain Cycles:      \(String(format: "%-10d", statistics.retainCycleCount))                           ║
-        ║  Potential Leaks:    \(String(format: "%-10d", statistics.memoryLeakCount))                           ║
+        ║  Lexical Cycles:     \(String(format: "%-10d", statistics.lexicalStrongCycleCandidateCount))                           ║
         ╠══════════════════════════════════════════════════════════════╣
 
         """
@@ -92,7 +91,7 @@ struct OwnershipGraphASCIIExporter: Sendable {
             return output + "║ ✅ No issues detected                                        ║\n"
         }
         if !snapshot.cycles.isEmpty {
-            output += "║ 🔄 RETAIN CYCLES DETECTED: \(snapshot.cycles.count)                              ║\n"
+            output += "║ 🔄 LEXICAL STRONG-CYCLE CANDIDATES: \(snapshot.cycles.count)                     ║\n"
             for (index, cycle) in snapshot.cycles.prefix(3).enumerated() {
                 let cycleDescription = cycle.map(\.from).joined(separator: " → ")
                 output += "║    Cycle \(index + 1): \(truncate(cycleDescription, to: 43)) ║\n"
@@ -107,7 +106,7 @@ struct OwnershipGraphASCIIExporter: Sendable {
         if snapshot.omittedCycleCount > 0 || snapshot.omittedLeakCount > 0 {
             output += "║ ⚠️ Additional issues exist in omitted nodes                  ║\n"
             if snapshot.omittedCycleCount > 0 {
-                output += "║    Retain cycles not displayed: \(snapshot.omittedCycleCount)                         ║\n"
+                output += "║    Lexical cycles not displayed: \(snapshot.omittedCycleCount)                        ║\n"
             }
             if snapshot.omittedLeakCount > 0 {
                 output += "║    Potential leaks not displayed: \(snapshot.omittedLeakCount)                        ║\n"

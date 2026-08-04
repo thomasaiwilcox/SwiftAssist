@@ -143,6 +143,7 @@ public enum ProjectEvidenceFactKind: String, Codable, CaseIterable, Sendable {
     case bundleResource = "bundle-resource"
     case buildConfiguration = "build-configuration"
     case persistenceConfiguration = "persistence-configuration"
+    case strictMemorySafety = "strict-memory-safety"
 }
 
 /// One finding emitted by an authoritative project adapter. The anchor must be
@@ -255,6 +256,9 @@ public struct ProjectEvidenceStore: Sendable {
     private let findingsByRuleAndPath: [String: [String: [ProjectDiagnosticEvidence]]]
     private let anchorPathByTargetId: [String: String]
     public let manifestSHA256: String
+    /// Completely validated target/configuration facts exposed read-only for
+    /// repository policies such as strict memory safety.
+    public let targets: [ProjectTargetEvidence]
 
     public static func load(
         from url: URL,
@@ -304,6 +308,11 @@ public struct ProjectEvidenceStore: Sendable {
                 covers(ruleId: ruleId, sourceFile: $0)
             }
         }
+    }
+
+    public func target(named name: String) -> ProjectTargetEvidence? {
+        let matches = targets.filter { $0.name == name }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     /// Returns one validated target name only when project evidence assigns
@@ -401,6 +410,9 @@ public struct ProjectEvidenceStore: Sendable {
         self.findingsByRuleAndPath = findings
         self.anchorPathByTargetId = targetState.anchorPathByTargetId
         self.manifestSHA256 = manifestSHA256
+        self.targets = manifest.targets.sorted {
+            ($0.name, $0.configuration, $0.id) < ($1.name, $1.configuration, $1.id)
+        }
     }
 
     private static func validateManifestHeader(_ manifest: ProjectEvidenceManifest) throws {
@@ -716,6 +728,7 @@ public struct ProjectEvidenceStore: Sendable {
         case "apple-bundle-resource": return .bundleResource
         case "apple-build-configuration": return .buildConfiguration
         case "apple-persistence-configuration": return .persistenceConfiguration
+        case "strict-memory-safety-disabled": return .strictMemorySafety
         default: return nil
         }
     }

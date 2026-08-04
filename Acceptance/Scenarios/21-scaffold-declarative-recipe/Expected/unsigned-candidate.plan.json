@@ -101,7 +101,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "scaffold-declarative-recipe@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "682e8f484a9bf7691d8e489453a1ae182f5f0b6be4bdd4bb2e2b30656741ebdd",
   "topologySHA256" : "6e741525f5999d3ea611860c584b79683340488e7043afedf5e2456931e59825",

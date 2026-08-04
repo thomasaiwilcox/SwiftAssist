@@ -89,3 +89,27 @@ deterministic-ordering, rollback, recovery, and output-schema contract tests.
 Every built-in recipe additionally requires positive, ambiguity/abstention,
 determinism, idempotence, ownership, and change-contract coverage before an
 automatic subcase is admitted.
+
+## Ownership and memory recipes
+
+Ownership and memory recipes obey the same plan/apply boundary and add
+recipe-specific lifecycle, compiler, runtime, unsafe-surface, or policy
+verification where their claim requires it. Compilation alone never proves a
+memory improvement.
+
+The currently applying entries are narrow explicit-policy or constrained task
+ownership operations. Modern ownership modifiers, noncopyable resources,
+`Span`, `InlineArray`, custom COW, reusable buffers, collection-pipeline
+rewrites, autorelease boundaries, and unsafe-boundary isolation remain typed
+read-only admission milestones until their semantic decisions, evidence, and
+verifier are complete.
+
+Discover the current executable contract through:
+
+```bash
+swiftassist transform recipes --domain ownership-memory --format markdown
+swiftassist scenarios list --domain ownership-memory --format markdown
+```
+
+See [OwnershipMemory.md](OwnershipMemory.md) for the authority model and
+[MemoryPolicy.md](MemoryPolicy.md) for policy-backed verification.

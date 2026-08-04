@@ -155,6 +155,14 @@ public struct TransformationRegistry: Sendable {
     }
 
     public var markdownReference: String {
+        markdownReference(for: descriptors)
+    }
+
+    public func markdownReference(only versionedIDs: Set<String>) -> String {
+        markdownReference(for: descriptors.filter { versionedIDs.contains($0.versionedID) })
+    }
+
+    private func markdownReference(for descriptors: [TransformationDescriptor]) -> String {
         var lines = [
             "# SwiftAssist Transformation Recipe Registry",
             "",
@@ -181,6 +189,25 @@ public struct TransformationRegistry: Sendable {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    public static let ownershipMemoryRecipeIDs: Set<String> = [
+        "enable-strict-memory-safety@1",
+        "reserve-collection-capacity@1",
+        "clear-transient-storage-at-lifecycle@1",
+        "bound-cache-storage@1",
+        "establish-task-ownership@1",
+        "establish-task-ownership@2",
+        "capture-required-values@1",
+        "introduce-autorelease-boundary@1",
+        "adopt-ownership-parameter-contract@1",
+        "adopt-noncopyable-resource@1",
+        "replace-pointer-count-with-span@1",
+        "replace-fixed-buffer-with-inline-array@1",
+        "introduce-copy-on-write-storage@1",
+        "reuse-working-buffer@1",
+        "eliminate-intermediate-collections@1",
+        "isolate-unsafe-memory-boundary@1",
+    ]
+
     public static let builtIn = TransformationRegistry(
         knownValidRecipes: [
             RecompositionTransformationRecipe(),
@@ -195,6 +222,21 @@ public struct TransformationRegistry: Sendable {
             EvolveCodableModelRecipe(),
             AddAppIntentRecipe(),
             AddNavigationDestinationRecipe(),
+            BoundedOwnershipMemoryRecipe.strictMemorySafety,
+            BoundedOwnershipMemoryRecipe.reserveCapacity,
+            BoundedOwnershipMemoryRecipe.clearTransientStorage,
+            BoundedOwnershipMemoryRecipe.boundCacheStorage,
+            EstablishTaskOwnershipRecipe(),
+            OwnershipMemoryMilestoneRecipe.captureRequiredValues,
+            OwnershipMemoryMilestoneRecipe.autoreleaseBoundary,
+            OwnershipMemoryMilestoneRecipe.ownershipParameter,
+            OwnershipMemoryMilestoneRecipe.noncopyableResource,
+            OwnershipMemoryMilestoneRecipe.span,
+            OwnershipMemoryMilestoneRecipe.inlineArray,
+            OwnershipMemoryMilestoneRecipe.cowStorage,
+            OwnershipMemoryMilestoneRecipe.workingBuffer,
+            OwnershipMemoryMilestoneRecipe.intermediateCollections,
+            OwnershipMemoryMilestoneRecipe.unsafeBoundary,
             ScaffoldDeclarativeRecipeRecipe(),
             SemanticEvidenceMilestoneRecipe.callbackToAsync,
             SemanticEvidenceMilestoneRecipe.taskOwnership,

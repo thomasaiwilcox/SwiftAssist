@@ -1,0 +1,78 @@
+{
+  "approvals" : [
+
+  ],
+  "assessment" : "blocked",
+  "blockers" : [
+    "Observed task capture does not match the explicit 'weak' decision; capture rewrites require separate result-loss and optional-access verification."
+  ],
+  "budgets" : {
+    "maximumFilesCreated" : 0,
+    "maximumGeneratedBytes" : 2048,
+    "maximumGeneratedLines" : 24,
+    "maximumProtocolsIntroduced" : 0,
+    "maximumPublicAPIGrowth" : 0,
+    "maximumTypesIntroduced" : 0
+  },
+  "changeContract" : "refactor",
+  "decisions" : [
+
+  ],
+  "format" : "swiftassist-scenario-plan-expectation",
+  "gaps" : [
+    {
+      "category" : "unsupported-source-shape",
+      "id" : "task-ownership-source-shape",
+      "missingEvidence" : [
+
+      ],
+      "potentiallyRecipeAddressable" : false,
+      "recommendedAction" : "remain-semantic",
+      "relatedDecisionIDs" : [
+
+      ],
+      "relatedPaths" : [
+
+      ],
+      "semanticInputsRequired" : [
+
+      ],
+      "source" : "recipe",
+      "summary" : "Observed task capture does not match the explicit 'weak' decision; capture rewrites require separate result-loss and optional-access verification.",
+      "supported" : [
+
+      ],
+      "unsupported" : [
+
+      ]
+    }
+  ],
+  "intentID" : "scenario-10-capture-mismatch",
+  "intentSHA256" : "af3aaa843d947cf980e6390d34e8f946c186f1e559dc1937e6a97ffd550a604f",
+  "manualExtensionPoints" : [
+
+  ],
+  "metrics" : {
+    "filesCreated" : 0,
+    "filesDeleted" : 0,
+    "filesReplaced" : 0,
+    "generatedBytes" : 0,
+    "generatedLines" : 0,
+    "intentBytes" : 684,
+    "mechanicalExpansionRatio" : 0,
+    "protocolsIntroduced" : 0,
+    "typesIntroduced" : 0
+  },
+  "operations" : [
+
+  ],
+  "ownership" : "in-place",
+  "recipe" : "establish-task-ownership@2",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
+  "schema" : 2,
+  "sourceSnapshotSHA256" : "2d4cc2728f58ed5118b85aa02af5e7630336dba5714592b47ac8697a3021c879",
+  "topologySHA256" : "a986508f6343d60475693a75edb3289d038f291bb049a5154b1e8fe0c8801db9",
+  "warnings" : [
+
+  ]
+}
