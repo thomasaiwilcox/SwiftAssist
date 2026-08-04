@@ -204,3 +204,28 @@ Real-product acceptance must use a pinned commit in a disposable export/worktree
 recorded hashes, workload limits, and retained adjudication. Read-only review comes
 first. A real-product mutation campaign requires separate user authorization and must
 never target the active product checkout.
+
+## Ownership and memory review
+
+`swiftassist review memory` is a first-class sibling of change review. It uses
+the same immutable-baseline and active-workspace protections but evaluates the
+separate `.swiftassist/memory.yml` contract, source ownership-edge deltas,
+compiler-ownership evidence, runtime-memory scenarios, unsafe boundaries, and
+strict-memory-safety project evidence.
+
+```bash
+swiftassist review memory \
+  --base main \
+  --policy .swiftassist/memory.yml \
+  --baseline-compiler-ownership-evidence baseline-ownership.json \
+  --compiler-ownership-evidence candidate-ownership.json \
+  --baseline-runtime-memory-evidence baseline-runtime.json \
+  --runtime-memory-evidence candidate-runtime.json \
+  --output .swiftassist/reviews/memory \
+  --format agent
+```
+
+Memory review is not folded into `health.json` and produces no aggregate score.
+Its missing or incomparable evidence becomes a gate only when the memory policy
+requires that evidence for a changed protected scope. See
+[OwnershipMemory.md](OwnershipMemory.md) and [MemoryPolicy.md](MemoryPolicy.md).

@@ -76,7 +76,7 @@
   ],
   "ownership" : "managed",
   "recipe" : "derive-representation-adapter@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "fd78c36d59194e60e31ea0856937f83b8f5240b829e1a9b2b24dc693d1a7ba36",
   "topologySHA256" : "4fcfaf1ce33d176c7199752d5e5c9c432ab419b7be2c3adcbc2471d5c5596a6d",

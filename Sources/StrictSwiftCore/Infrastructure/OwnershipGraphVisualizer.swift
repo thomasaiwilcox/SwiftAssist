@@ -21,7 +21,7 @@ public struct OwnershipGraphVisualizer: Sendable {
         /// Include reference details (type, escaping, etc.)
         public var includeReferenceDetails: Bool = true
         
-        /// Highlight problematic patterns (cycles, leaks, etc.)
+        /// Highlight advisory lexical cycle and escaping-reference leads.
         public var highlightProblems: Bool = true
         
         /// Maximum nodes to display (for large graphs)
@@ -195,15 +195,13 @@ public struct OwnershipGraphVisualizer: Sendable {
                 ["from": reference.from, "to": reference.to]
             }
         }
-        let leakJSON: [String] = snapshot.leaks.map(\.id)
-        
         let jsonObject: [String: Any] = [
             "statistics": [
                 "nodeCount": snapshot.statistics.nodeCount,
                 "referenceCount": snapshot.statistics.referenceCount,
                 "escapingReferenceCount": snapshot.statistics.escapingReferenceCount,
-                "retainCycleCount": snapshot.statistics.retainCycleCount,
-                "memoryLeakCount": snapshot.statistics.memoryLeakCount
+                "lexicalStrongCycleCandidateCount": snapshot.statistics.lexicalStrongCycleCandidateCount,
+                "runtimeLeakCount": NSNull()
             ],
             "nodes": snapshot.nodes.map { node in
                 [
@@ -234,10 +232,11 @@ public struct OwnershipGraphVisualizer: Sendable {
                 ] as [String: Any]
             },
             "issues": [
-                "retainCycles": cycleJSON,
-                "potentialLeaks": leakJSON,
-                "omittedRetainCycleCount": snapshot.omittedCycleCount,
-                "omittedPotentialLeakCount": snapshot.omittedLeakCount
+                "lexicalStrongCycleCandidates": cycleJSON,
+                "runtimeLeaks": NSNull(),
+                "omittedLexicalStrongCycleCandidateCount": snapshot.omittedCycleCount,
+                "authority": "advisory",
+                "limitation": "The lexical graph cannot establish runtime roots, leaks, use-after-free, or exclusive-access overlap."
             ] as [String: Any],
             "truncation": [
                 "omittedNodeCount": snapshot.omittedNodeCount,
@@ -338,8 +337,7 @@ public struct OwnershipGraphVisualizer: Sendable {
                 fillcolor=lightgrey;
 
                 legend_normal [label="Normal Node", fillcolor="\(palette.normal)"];
-                legend_cycle [label="In Retain Cycle", fillcolor="\(palette.cycle)"];
-                legend_leak [label="Potential Leak", fillcolor="\(palette.leak)"];
+                legend_cycle [label="Lexical Strong-Cycle Candidate", fillcolor="\(palette.cycle)"];
                 legend_escaping [label="Escaping", fillcolor="\(palette.escaping)"];
             }
 

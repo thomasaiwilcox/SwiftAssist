@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-stored-closure-retention
+proposalReference: SA-MEM-01
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: []

@@ -321,8 +321,15 @@ public struct EngineeringScenarioCatalog: Sendable {
     }
 
     private static func isProposalReference(_ value: String) -> Bool {
-        guard value.count == "SA-SCENARIO-00".count,
-              value.hasPrefix("SA-SCENARIO-"),
+        let prefix: String
+        if value.hasPrefix("SA-SCENARIO-") {
+            prefix = "SA-SCENARIO-"
+        } else if value.hasPrefix("SA-MEM-") {
+            prefix = "SA-MEM-"
+        } else {
+            return false
+        }
+        guard value.count == prefix.count + 2,
               let number = Int(value.suffix(2)) else { return false }
         return (1...99).contains(number)
     }
@@ -799,12 +806,22 @@ private enum BuiltInEngineeringScenarios {
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier, .cancellation],
             summary: "Records continuation, cancellation, isolation, compatibility, and error-mapping decisions before any callback migration can write source."
         ),
-        proposed(
-            number: 10, id: "establish-task-ownership", recipe: "establish-task-ownership@1",
-            title: "Establish explicit task ownership", class: .semanticJudgement,
-            contract: .refactor, ownership: [.inPlace], availability: .evidenceMilestone,
-            gates: [.strictIntent, .compilerIdentity, .recipeVerifier, .cancellation],
-            summary: "Requires an explicit lifecycle owner, cancellation point, and result consumer for unstructured task candidates."
+        EngineeringScenarioDescriptor(
+            id: "establish-task-ownership", proposalReference: "SA-SCENARIO-10",
+            title: "Establish explicit task ownership",
+            summary: "Verifies explicitly supplied task ownership, cancellation, clearing, replacement, result/error, inheritance, detached-execution, and capture decisions without inventing lifecycle semantics.",
+            availability: .implemented, execution: .planApply, kind: .recipe,
+            recipe: "establish-task-ownership@2", transformationClass: .constrainedSynthesis,
+            changeContract: .refactor, ownership: [.inPlace],
+            allowedAssessments: [.review, .decisionsRequired, .blocked, .protected],
+            admissionGates: [.strictIntent, .compilerIdentity, .recipeVerifier, .cancellation],
+            variants: [
+                variant("capture-mismatch", "Refuse a source capture that contradicts the supplied ownership decision", .planStatus, "blocked"),
+                variant("decision-packet", "Return every missing task-lifecycle decision", .planStatus, "decisions-required"),
+                variant("lifecycle-success", "Apply only the supplied cancellation and clearing policy", .proofStatus, "passed"),
+            ],
+            proves: ["Capture strength remains an explicit decision", "Declared task lifecycle statements pass the recipe-specific verifier"],
+            limitations: ["Does not redesign task hierarchy or infer whether work should keep its owner alive"]
         ),
         proposed(
             number: 11, id: "harden-actor-reentrancy", recipe: "harden-actor-reentrancy@1",
@@ -901,7 +918,115 @@ private enum BuiltInEngineeringScenarios {
             proves: ["Scaffold planning refuses unsigned candidate meaning", "Any later source publication remains inside the generic transformation boundary"],
             limitations: ["Does not infer recipe operations, approve a candidate, admit a recipe, or publish registry authority"]
         ),
+    ] + memoryDescriptors
+
+    private static let memoryDescriptors: [EngineeringScenarioDescriptor] = [
+        memory(1, "memory-stored-closure-retention", "Stored closure retention chain",
+               "Binds exact owner, storage, closure, and capture edges while refusing a leak claim without runtime roots.",
+               ["Exact static retention edges", "No cycle when the closure is externally owned", "Semantic-identity abstention"]),
+        memory(2, "memory-explicit-task-ownership", "Explicit task ownership",
+               "Exercises the v2 task owner, creation, cancellation, clearing, replacement, result, capture, and inheritance contract.",
+               ["Strong and weak capture policies remain explicit", "Incomplete decisions cannot emit operations", "Required result consumers are retained"],
+               gates: [.strictIntent, .recipeVerifier, .cancellation]),
+        memory(3, "memory-combine-cancellable-cycle", "Combine cancellable cycle",
+               "Binds owner, cancellable storage, sink context, capture, and source-visible cancellation without assuming framework roots.",
+               ["Exact owner-stored subscription path", "External storage refusal", "No blanket weak-self fix"]),
+        memory(4, "memory-observer-lifecycle", "Observer lifecycle",
+               "Records registration, token ownership, repeated registration, and removal coverage with framework limitations.",
+               ["Token and selector variants are distinct", "Repeated registration is visible", "Unknown framework ownership remains advisory"]),
+        memory(5, "memory-unique-transaction-resource", "Unique transaction resource",
+               "Requires repository-declared terminal operations before a noncopyable transaction can become a transformation candidate.",
+               ["Commit, rollback, error, and destruction decisions", "Copyable-resource refusal", "No inferred uniqueness"],
+               gates: [.strictIntent, .compilerIdentity]),
+        memory(6, "memory-borrowing-consuming-chain", "Borrowing and consuming forwarding chain",
+               "Represents explicit parameter ownership and requires complete call sites plus matched compiler evidence before propagation.",
+               ["Borrow and consume edges", "Public API protection", "Explicit-copy consequences"],
+               gates: [.compilerIdentity, .recipeVerifier]),
+        memory(7, "memory-cow-alias-mutate", "Copy-on-write alias then mutate",
+               "Finds bounded alias-then-mutate flow without warning on unique mutation or claiming a runtime detach.",
+               ["Alias identity and later mutation", "Unique-mutation negative fixture", "Compiler/runtime evidence remains separate"]),
+        memory(8, "memory-exact-collection-capacity", "Exact collection capacity",
+               "Exposes a mechanically visible bound while keeping eager reservation and retained capacity as explicit policy.",
+               ["Exact insertion anchor", "Expression-injection refusal", "No unmeasured allocation claim"],
+               gates: [.strictIntent, .recipeVerifier, .runtimeMeasurement]),
+        memory(9, "memory-reusable-working-buffer", "Reusable working buffer",
+               "Requires isolated ownership, reset semantics, concurrency policy, and retained-capacity bounds before buffer reuse.",
+               ["State-reset contract", "Concurrency refusal", "Peak-capacity policy"],
+               gates: [.runtimeMeasurement, .recipeVerifier]),
+        memory(10, "memory-pointer-count-span", "Pointer-count to Span",
+               "Requires exact backing lifetime, nonescape, bounds semantics, and consumer toolchain capability.",
+               ["Lifetime-view representation", "Unsupported-toolchain refusal", "Unsafe-surface delta"],
+               gates: [.compilerIdentity, .recipeVerifier]),
+        memory(11, "memory-fixed-buffer-inline-array", "Fixed-size buffer to InlineArray",
+               "Requires a compile-time count invariant and refuses runtime-variable buffer shapes.",
+               ["Fixed-count decision", "Initialization semantics", "Runtime-size refusal"],
+               gates: [.compilerIdentity, .recipeVerifier]),
+        memory(12, "memory-strict-memory-safety-target", "Strict memory safety target",
+               "Validates an exact target setting and accepted unsafe boundaries from fresh project and compiler evidence.",
+               ["Exact target configuration", "Partial/stale evidence refusal", "Undeclared unsafe-site gate"],
+               gates: [.compilerIdentity, .strictIntent]),
+        memory(13, "memory-compiler-arc-regression", "Compiler ARC regression",
+               "Compares normalized ARC sites only across byte-comparable toolchain and invocation identities.",
+               ["Matched budget pass/fail", "Toolchain mismatch refusal", "Normalized site identity"],
+               gates: [.compilerIdentity]),
+        memory(14, "memory-runtime-peak-regression", "Runtime peak-memory regression",
+               "Compares raw samples only for an exact build, fixture, environment, statistic, and repository-declared tolerance.",
+               ["Minimum sample enforcement", "Environment mismatch refusal", "No default tolerance"],
+               gates: [.runtimeMeasurement]),
+        memory(15, "memory-intentional-strong-capture", "Intentional strong capture",
+               "Proves abstention where work intentionally keeps an owner alive or no owner-storage cycle exists.",
+               ["Required-work policy", "Acyclic strong-capture negative fixture", "Weak-self recommendation suppression"]),
+        memory(16, "memory-unsafe-boundary-isolation", "Unsafe boundary isolation",
+               "Requires safe preconditions, strict-memory-safety evidence, and no growth in public unsafe surface.",
+               ["Unsafe scope inventory", "Safe contract", "No new public unsafe surface"],
+               gates: [.compilerIdentity, .recipeVerifier]),
+        memory(17, "memory-cache-bound-pressure", "Cache bound and memory pressure",
+               "Requires explicit count or cost limits, eviction behavior, memory-pressure reaction, and correctness after eviction.",
+               ["Bound policy", "Eviction correctness", "Missing-product-policy refusal"],
+               gates: [.runtimeMeasurement, .recipeVerifier]),
+        memory(18, "memory-autorelease-batch", "Autorelease batch boundary",
+               "Requires observed Objective-C autorelease accumulation and exact surviving-object semantics.",
+               ["Runtime accumulation evidence", "Scoped pool", "Pure-Swift generic recommendation refusal"],
+               gates: [.runtimeMeasurement, .recipeVerifier]),
+        memory(19, "memory-public-ownership-api", "Public ownership API change",
+               "Challenges ownership-modifier and noncopyable public API changes against exact consumer fixtures.",
+               ["Public surface delta", "Consumer build challenge", "No automatic publication"],
+               gates: [.compilerIdentity, .historicalFixtures, .recipeVerifier]),
+        memory(20, "memory-swiftassist-graph-dogfood", "SwiftAssist ownership-graph dogfood",
+               "Proves indexed, batched graph construction and async access against a large fixture without claiming neutral measurements as wins.",
+               ["Result equivalence", "No semaphore bridge", "Compiler/runtime measurements disclose neutral outcomes"],
+               gates: [.runtimeMeasurement]),
     ]
+
+    private static func memory(
+        _ number: Int,
+        _ id: String,
+        _ title: String,
+        _ summary: String,
+        _ proves: [String],
+        gates: [ScenarioAdmissionGate] = []
+    ) -> EngineeringScenarioDescriptor {
+        EngineeringScenarioDescriptor(
+            id: id,
+            proposalReference: String(format: "SA-MEM-%02d", number),
+            title: title,
+            summary: summary,
+            availability: .implemented,
+            execution: .platform,
+            kind: .platform,
+            allowedAssessments: [.review, .decisionsRequired, .blocked],
+            admissionGates: gates,
+            variants: [
+                variant("negative", "Exercise the nearest non-finding or non-regression case", .planStatus, "advisory"),
+                variant("positive", "Exercise the exact supported evidence contract", .proofStatus, "passed"),
+                variant("refusal", "Refuse stale, ambiguous, unsupported, or incomplete evidence", .planStatus, "unassessable"),
+            ],
+            proves: proves,
+            limitations: [
+                "Platform scenario authority is exercised by focused tests; it grants no source mutation authority."
+            ]
+        )
+    }
 
     private static func proposed(
         number: Int,

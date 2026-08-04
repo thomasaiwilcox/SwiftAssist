@@ -103,13 +103,7 @@ public final class OwnershipAnalyzer: Sendable {
             allReferences.append(contentsOf: analyzer.collectedReferences)
         }
 
-        // Batch add all nodes and references to the analysis graph
-        for node in allNodes {
-            await analysisGraph.addNodeSync(node)
-        }
-        for reference in allReferences {
-            await analysisGraph.addReferenceSync(reference)
-        }
+        await analysisGraph.add(nodes: allNodes, references: allReferences)
 
         let issues = await findMemorySafetyIssues(graph: analysisGraph)
         return OwnershipAnalysisResult(
@@ -134,40 +128,20 @@ public final class OwnershipAnalyzer: Sendable {
         var issues: [MemorySafetyIssue] = []
         let targetGraph = graph ?? self.graph
 
-        // Find use-after-free scenarios
-        for (node, reference) in await targetGraph.findUseAfterFree() {
-            issues.append(MemorySafetyIssue(
-                type: .useAfterFree,
-                location: reference.location,
-                message: "Potential use-after-free: weak/unowned reference to '\(node.type)' at \(reference.location.line):\(reference.location.column)",
-                severity: .error,
-                nodeId: node.id,
-                referenceId: "\(reference.from)->\(reference.to)"
-            ))
-        }
-
-        // Find memory leaks
-        for leakedNode in await targetGraph.findMemoryLeaks() {
-            issues.append(MemorySafetyIssue(
-                type: .memoryLeak,
-                location: leakedNode.location,
-                message: "Potential memory leak: reference type '\(leakedNode.type)' with no outgoing references",
-                severity: .warning,
-                nodeId: leakedNode.id,
-                referenceId: nil
-            ))
-        }
-
-        // Find retain cycles
-        for cycle in await targetGraph.findRetainCycles() {
+        // This legacy graph has no runtime roots or release-path coverage. Its
+        // only issue output is therefore an advisory lexical cycle candidate.
+        for cycle in await targetGraph.findLexicalStrongCycleCandidates() {
             if let firstRef = cycle.first {
                 issues.append(MemorySafetyIssue(
                     type: .retainCycle,
                     location: firstRef.location,
-                    message: "Potential retain cycle detected: \(cycle.map { "\($0.from) -> \($0.to)" }.joined(separator: " -> "))",
-                    severity: .error,
+                    message: "Lexical strong-reference cycle candidate: \(cycle.map { "\($0.from) -> \($0.to)" }.joined(separator: " -> ")). Runtime root and release-path coverage are unavailable.",
+                    severity: .warning,
                     nodeId: firstRef.from,
-                    referenceId: cycle.map { "\($0.from)->\($0.to)" }.joined(separator: ", ")
+                    referenceId: cycle.map { "\($0.from)->\($0.to)" }.joined(separator: ", "),
+                    evidence: .advisory,
+                    provenance: .syntax,
+                    gateable: false
                 ))
             }
         }
@@ -176,18 +150,6 @@ public final class OwnershipAnalyzer: Sendable {
         // query `findEscapingReferences()` and combine it with stronger lifetime
         // evidence; this issue stream must not promote an ordinary returned
         // closure into a memory-safety warning.
-
-        // Find exclusive access violations
-        for (access1, access2) in await targetGraph.findExclusiveAccessViolations() {
-            issues.append(MemorySafetyIssue(
-                type: .exclusiveAccessViolation,
-                location: access1.location,
-                message: "Potential exclusive access violation: multiple mutable accesses to '\(access1.to)'",
-                severity: .error,
-                nodeId: access1.to,
-                referenceId: "\(access1.from)->\(access1.to), \(access2.from)->\(access2.to)"
-            ))
-        }
 
         return issues.sorted { $0.location.line < $1.location.line }
     }
@@ -537,14 +499,30 @@ public struct MemorySafetyIssue: Codable, Sendable {
     public let severity: DiagnosticSeverity
     public let nodeId: String
     public let referenceId: String?
+    public let evidence: EvidenceTier
+    public let provenance: FindingProvenance
+    public let gateable: Bool
 
-    public init(type: MemorySafetyIssueType, location: Location, message: String, severity: DiagnosticSeverity, nodeId: String, referenceId: String? = nil) {
+    public init(
+        type: MemorySafetyIssueType,
+        location: Location,
+        message: String,
+        severity: DiagnosticSeverity,
+        nodeId: String,
+        referenceId: String? = nil,
+        evidence: EvidenceTier = .advisory,
+        provenance: FindingProvenance = .syntax,
+        gateable: Bool = false
+    ) {
         self.type = type
         self.location = location
         self.message = message
         self.severity = severity
         self.nodeId = nodeId
         self.referenceId = referenceId
+        self.evidence = evidence
+        self.provenance = provenance
+        self.gateable = gateable
     }
 }
 

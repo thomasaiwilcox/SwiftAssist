@@ -1,140 +1,168 @@
 import Foundation
 import SwiftSyntax
 
-/// Rule that identifies mutation of value types containing several COW buffers.
+/// Reports a source-visible alias of a standard-library copy-on-write value
+/// followed by mutation of that alias. This is an advisory detach candidate,
+/// not proof that a buffer copy survives compilation or occurs at runtime.
 public final class CopyOnWriteRule: Rule, @unchecked Sendable {
-    public var id: String { "copy-on-write" }
-    public var name: String { "Copy-on-Write Optimization" }
-    public var description: String { "Identifies value types whose mutations may detach several copy-on-write buffers" }
-    public var category: RuleCategory { .performance }
-    public var defaultSeverity: DiagnosticSeverity { .info }
-    public var enabledByDefault: Bool { true }
-    
+    public let id = "copy-on-write"
+    public let name = "Copy-on-Write Alias and Mutation"
+    public let description = "Reports copy-on-write collection aliases that are subsequently mutated within one covered function"
+    public let category = RuleCategory.performance
+    public let defaultSeverity = DiagnosticSeverity.info
+    public let enabledByDefault = true
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
-        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
-        guard ruleConfig.enabled else { return [] }
-        
-        let source = sourceFile.source()
-        
-        let analyzer = CopyOnWriteAnalyzer(sourceFile: sourceFile, source: source)
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              configuration.enabled else { return [] }
+        let analyzer = CopyOnWriteFlowAnalyzer(
+            sourceFile: sourceFile,
+            severity: configuration.severity
+        )
         analyzer.walk(sourceFile.tree)
-        
         return analyzer.violations
-    }
-    
-    public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
     }
 }
 
-/// Analyzes structs for copy-on-write optimization opportunities
-private class CopyOnWriteAnalyzer: SyntaxAnyVisitor {
+private final class CopyOnWriteFlowAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
-    private let source: String
-    var violations: [Violation] = []
-    
-    init(sourceFile: SourceFile, source: String) {
+    private let severity: DiagnosticSeverity
+    private(set) var violations: [Violation] = []
+
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity) {
         self.sourceFile = sourceFile
-        self.source = source
+        self.severity = severity
         super.init(viewMode: .sourceAccurate)
     }
-    
-    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        let structName = node.name.text
-        
-        // Analyze the struct for COW optimization opportunity
-        let analysis = analyzeStruct(node)
-        
-        // Check if COW optimization should be suggested
-        if analysis.shouldSuggestCOW {
-            let location = sourceFile.location(of: node)
-            
-            let violation = ViolationBuilder(
-                ruleId: "copy-on-write",
-                category: .performance,
-                location: location
+
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard let body = node.body else { return .skipChildren }
+        let collector = COWFunctionFlowCollector(
+            sourceFile: sourceFile,
+            severity: severity,
+            parameters: node.signature.parameterClause.parameters
+        )
+        collector.walk(body)
+        violations.append(contentsOf: collector.violations)
+        return .skipChildren
+    }
+}
+
+private final class COWFunctionFlowCollector: SyntaxAnyVisitor {
+    private struct Alias {
+        let original: String
+        let location: Location
+        let position: AbsolutePosition
+    }
+
+    private static let mutatingMethods: Set<String> = [
+        "append", "appendContentsOf", "insert", "remove", "removeAll",
+        "removeFirst", "removeLast", "replaceSubrange", "reserveCapacity",
+        "sort", "shuffle", "swapAt", "updateValue", "merge",
+    ]
+
+    private let sourceFile: SourceFile
+    private let severity: DiagnosticSeverity
+    private var knownCOWValues: Set<String>
+    private var aliases: [String: Alias] = [:]
+    private var reportedAliases = Set<String>()
+    private(set) var violations: [Violation] = []
+
+    init(
+        sourceFile: SourceFile,
+        severity: DiagnosticSeverity,
+        parameters: FunctionParameterListSyntax
+    ) {
+        self.sourceFile = sourceFile
+        self.severity = severity
+        self.knownCOWValues = Set(parameters.compactMap { parameter in
+            Self.isCOWType(parameter.type) ? parameter.secondName?.text ?? parameter.firstName.text : nil
+        })
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+        // An escaping or concurrently executed closure is a different flow
+        // region; syntax alone cannot order its mutation against this scope.
+        .skipChildren
+    }
+
+    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        for binding in node.bindings {
+            guard let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
+                continue
+            }
+            if binding.typeAnnotation.map({ Self.isCOWType($0.type) }) == true ||
+                binding.initializer.map({ Self.isCOWExpression($0.value) }) == true {
+                knownCOWValues.insert(name)
+            }
+            guard let initializer = binding.initializer?.value,
+                  let original = Self.rootIdentifier(initializer),
+                  knownCOWValues.contains(original) else { continue }
+            aliases[name] = Alias(
+                original: original,
+                location: sourceFile.location(of: binding),
+                position: binding.positionAfterSkippingLeadingTrivia
             )
-            .message("Value type '\(structName)' mutates \(analysis.cowBackedPropertyCount) copy-on-write collections; profile for buffer detachment after copies")
-            .severity(.info)
-            .addContext(key: "struct_name", value: structName)
-            .addContext(key: "property_count", value: String(analysis.propertyCount))
-            .addContext(key: "mutating_method_count", value: String(analysis.mutatingMethodCount))
-            .addContext(key: "cow_backed_property_count", value: String(analysis.cowBackedPropertyCount))
-            .build()
-            
-            violations.append(violation)
+            knownCOWValues.insert(name)
         }
-        
         return .visitChildren
     }
-    
-    // MARK: - Analysis
-    
-    private struct StructAnalysis {
-        let propertyCount: Int
-        let mutatingMethodCount: Int
-        let cowBackedPropertyCount: Int
-        let hasExistingCOW: Bool
-        
-        var shouldSuggestCOW: Bool {
-            return propertyCount >= 3 &&
-                   mutatingMethodCount > 0 &&
-                   cowBackedPropertyCount >= 2 &&
-                   !hasExistingCOW
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        guard let member = node.calledExpression.as(MemberAccessExprSyntax.self),
+              Self.mutatingMethods.contains(member.declName.baseName.text),
+              let base = member.base,
+              let aliasName = Self.rootIdentifier(base),
+              let alias = aliases[aliasName],
+              alias.position < node.positionAfterSkippingLeadingTrivia,
+              reportedAliases.insert(aliasName).inserted else {
+            return .visitChildren
         }
-    }
-    
-    private func analyzeStruct(_ node: StructDeclSyntax) -> StructAnalysis {
-        var propertyCount = 0
-        var mutatingMethodCount = 0
-        var cowBackedPropertyCount = 0
-        
-        // Check if struct already implements COW
-        let hasExistingCOW = source.contains("isKnownUniquelyReferenced")
-        
-        // Analyze members
-        for member in node.memberBlock.members {
-            // Count stored properties
-            if let varDecl = member.decl.as(VariableDeclSyntax.self),
-               !varDecl.modifiers.contains(where: { $0.name.tokenKind == .keyword(.static) }) {
-                propertyCount += 1
-                
-                // Standard-library collections already implement COW. Several
-                // such buffers in one mutating aggregate can detach together
-                // after a copy; one buffer alone is not useful advice.
-                if let type = varDecl.bindings.first?.typeAnnotation?.type {
-                    if isCopyOnWriteCollection(type) {
-                        cowBackedPropertyCount += 1
-                    }
-                }
-            }
-            
-            // Count mutating methods
-            if let funcDecl = member.decl.as(FunctionDeclSyntax.self) {
-                if funcDecl.modifiers.contains(where: { $0.name.tokenKind == .keyword(.mutating) }) {
-                    mutatingMethodCount += 1
-                }
-            }
-        }
-        
-        return StructAnalysis(
-            propertyCount: propertyCount,
-            mutatingMethodCount: mutatingMethodCount,
-            cowBackedPropertyCount: cowBackedPropertyCount,
-            hasExistingCOW: hasExistingCOW
+        violations.append(
+            ViolationBuilder(ruleId: "copy-on-write", category: .performance, location: sourceFile.location(of: node))
+                .message("Copy-on-write value '\(alias.original)' is aliased as '\(aliasName)' and then mutated; this may detach storage, but no compiled copy or runtime allocation is established")
+                .suggestFix("Measure the path and review whether unique in-place mutation, consuming transfer, or a different data flow preserves the intended value semantics")
+                .severity(severity)
+                .addRelatedLocation(alias.location)
+                .addContext(key: "original", value: alias.original)
+                .addContext(key: "alias", value: aliasName)
+                .addContext(key: "compiled_copy", value: "unavailable")
+                .stableIdentityKey("\(alias.original)|\(aliasName)|\(alias.location.line)")
+                .build()
         )
+        return .visitChildren
     }
-    
-    private func isCopyOnWriteCollection(_ type: TypeSyntax) -> Bool {
-        let typeString = type.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        
-        return typeString.starts(with: "Array") ||
-               typeString.starts(with: "[") ||
-               typeString.starts(with: "Dictionary") ||
-               typeString.starts(with: "Set") ||
-               typeString == "String"
+
+    private static func isCOWType(_ type: TypeSyntax) -> Bool {
+        let value = type.trimmedDescription
+        return value.hasPrefix("[") || value.hasPrefix("Array<") ||
+            value.hasPrefix("Dictionary<") || value.hasPrefix("Set<") ||
+            value == "String" || value.hasPrefix("ContiguousArray<")
+    }
+
+    private static func isCOWExpression(_ expression: ExprSyntax) -> Bool {
+        if expression.is(ArrayExprSyntax.self) || expression.is(DictionaryExprSyntax.self) ||
+            expression.is(StringLiteralExprSyntax.self) {
+            return true
+        }
+        let value = expression.trimmedDescription
+        return value.hasPrefix("Array(") || value.hasPrefix("Array<") ||
+            value.hasPrefix("Dictionary(") || value.hasPrefix("Dictionary<") ||
+            value.hasPrefix("Set(") || value.hasPrefix("Set<") ||
+            value.hasPrefix("String(") || value.hasPrefix("ContiguousArray(")
+    }
+
+    private static func rootIdentifier(_ expression: ExprSyntax) -> String? {
+        if let reference = expression.as(DeclReferenceExprSyntax.self) {
+            return reference.baseName.text
+        }
+        if let member = expression.as(MemberAccessExprSyntax.self), let base = member.base {
+            return rootIdentifier(base)
+        }
+        return nil
     }
 }

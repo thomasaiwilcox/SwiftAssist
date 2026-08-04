@@ -43,6 +43,7 @@ coverage may support a covered rule/source, but it cannot promote the run-level
 | `apple-bundle-resource` | `bundle-resource` | Asset, icon, string catalog, localization, privacy, and declared resource membership |
 | `apple-build-configuration` | `build-configuration` | Explicit policy applied to resolved target/configuration settings |
 | `apple-persistence-configuration` | `persistence-configuration` | SwiftData/Core Data/CloudKit/iCloud configuration and schema-validator output |
+| `strict-memory-safety-disabled` | `strict-memory-safety` | Effective strict-memory-safety setting for an exact target/configuration |
 
 These deterministic rules are disabled until explicitly configured. The
 manifest is evidence, not permission to invent policy: a producer must emit a
@@ -171,7 +172,8 @@ The generation spec declares coverage per concrete target/configuration:
         "apple-target-capability",
         "apple-privacy-metadata",
         "apple-bundle-resource",
-        "apple-persistence-configuration"
+        "apple-persistence-configuration",
+        "strict-memory-safety-disabled"
       ],
       "buildSettings": ".swiftassist/exports/App-build-settings.json",
       "entitlements": ".swiftassist/exports/App.entitlements",
@@ -294,6 +296,12 @@ Project findings use deterministic evidence, `project-graph` provenance, and
 `gateable: true`. Supporting context includes manifest and target-facts hashes,
 target identity, product type, platform, configuration, fact kind, and check
 identifier.
+
+Strict-memory-safety findings are also consumed by `swiftassist review memory`
+when `.swiftassist/memory.yml` requires the changed target. Project evidence
+proves the effective target/configuration fact; memory policy supplies the
+repository requirement. Neither layer authorizes a source transformation. See
+[MemoryPolicy.md](MemoryPolicy.md).
 
 ## What this schema does not prove
 

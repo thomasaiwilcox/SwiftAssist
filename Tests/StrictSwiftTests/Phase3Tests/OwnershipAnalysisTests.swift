@@ -49,11 +49,55 @@ final class OwnershipAnalysisTests: XCTestCase {
         XCTAssertEqual(references.first?.to, "test2")
     }
 
-    func testOwnershipGraphFindMemoryLeaks() async throws {
+    func testLargeBatchGraphIndexedQueriesMatchFullReferenceSet() async throws {
+        let graph = OwnershipGraph()
+        let location = Location(
+            file: URL(fileURLWithPath: "/tmp/ownership-graph-dogfood.swift"),
+            line: 1,
+            column: 1
+        )
+        let count = 5_000
+        let nodes = (0 ..< count).map {
+            OwnershipGraph.Node(
+                id: "node-\($0)",
+                type: "Fixture\($0)",
+                location: location,
+                isReferenceType: true
+            )
+        }
+        let references = (0 ..< count - 1).map {
+            OwnershipGraph.Reference(
+                from: "node-\($0)",
+                to: "node-\($0 + 1)",
+                type: .strong,
+                location: location
+            )
+        }
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        await graph.add(nodes: nodes, references: references)
+        let construction = started.duration(to: clock.now)
+        let allReferences = Set(await graph.allReferences)
+        for index in stride(from: 0, to: count - 1, by: 97) {
+            let indexed = Set(await graph.references(from: "node-\(index)"))
+            XCTAssertEqual(
+                indexed,
+                Set(allReferences.filter { $0.from == "node-\(index)" })
+            )
+        }
+
+        XCTAssertEqual(allReferences.count, count - 1)
+        let cycles = await graph.findLexicalStrongCycleCandidates()
+        XCTAssertTrue(cycles.isEmpty)
+        print("ownership_graph_dogfood nodes=\(count) edges=\(allReferences.count) batch_duration=\(construction)")
+    }
+
+    func testLegacyOwnershipGraphRefusesToInferMemoryLeaks() async throws {
         let graph = OwnershipGraph()
         let testFileURL = URL(fileURLWithPath: "/tmp/test.swift")
 
-        // Create a scenario that should trigger memory leak detection
+        // Incoming-without-outgoing was historically mislabeled as a leak.
         let leakedNode = OwnershipGraph.Node(
             id: "leaked",
             type: "LeakedClass",
@@ -75,12 +119,10 @@ final class OwnershipAnalysisTests: XCTestCase {
             location: Location(file: testFileURL, line: 12, column: 1)
         )
 
-        await graph.addNodeSync(leakedNode)
-        await graph.addNodeSync(referencingNode)
-        await graph.addReferenceSync(reference)
+        await graph.add(nodes: [leakedNode, referencingNode], references: [reference])
 
-        let memoryLeaks = await graph.findMemoryLeaks()
-        XCTAssertFalse(memoryLeaks.isEmpty, "Should detect memory leak scenario")
+        let issues = await OwnershipAnalyzer(graph: graph).findMemorySafetyIssues()
+        XCTAssertFalse(issues.contains { $0.type == .memoryLeak })
     }
 
     // MARK: - OwnershipAnalyzer Tests
@@ -114,6 +156,39 @@ final class OwnershipAnalysisTests: XCTestCase {
         // Note: This simple code doesn't have ownership issues like retain cycles,
         // use-after-free, or escaping references - it's just basic assignments.
         // The analysis should complete successfully without errors.
+    }
+
+    func testLexicalCycleIssueIsAdvisoryAndNeverGateable() async throws {
+        let graph = OwnershipGraph()
+        let location = Location(
+            file: URL(fileURLWithPath: "/tmp/Cycle.swift"),
+            line: 1,
+            column: 1
+        )
+        await graph.add(
+            nodes: [
+                OwnershipGraph.Node(
+                    id: "A", type: "A", location: location, isReferenceType: true
+                ),
+                OwnershipGraph.Node(
+                    id: "B", type: "B", location: location, isReferenceType: true
+                ),
+            ],
+            references: [
+                OwnershipGraph.Reference(from: "A", to: "B", type: .strong, location: location),
+                OwnershipGraph.Reference(from: "B", to: "A", type: .strong, location: location),
+            ]
+        )
+
+        let issues = await OwnershipAnalyzer(graph: graph).findMemorySafetyIssues()
+
+        XCTAssertEqual(issues.count, 1)
+        XCTAssertEqual(issues[0].type, .retainCycle)
+        XCTAssertEqual(issues[0].evidence, .advisory)
+        XCTAssertEqual(issues[0].provenance, .syntax)
+        XCTAssertFalse(issues[0].gateable)
+        XCTAssertEqual(issues[0].severity, .warning)
+        XCTAssertTrue(issues[0].message.contains("Runtime root and release-path coverage are unavailable"))
     }
 
     func testOwnershipAnalyzerRecordsClosureEscapeWithoutPromotingItToAnIssue() async throws {

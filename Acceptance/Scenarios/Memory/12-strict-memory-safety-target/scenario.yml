@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-strict-memory-safety-target
+proposalReference: SA-MEM-12
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: [SA-GATE-COMPILER-IDENTITY, SA-GATE-STRICT-INTENT]

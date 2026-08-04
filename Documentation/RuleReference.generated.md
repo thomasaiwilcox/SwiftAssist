@@ -18,6 +18,7 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `async-test-timeout` | testing | test | deterministic | syntax | syntax | none |
 | `circular-dependency` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
 | `code-duplication` | duplication | production, test | advisory | project-graph | project-graph, syntax | none |
+| `collection-capacity-opportunity` | performance | production, test | advisory | syntax | syntax | none |
 | `combine-retain-cycle` | memory | production, test | advisory | syntax | syntax | review-only |
 | `concealed-error` | safety | production, test | advisory | syntax | syntax | none |
 | `container-in-loop` | performance | production, test | advisory | syntax | syntax | none |
@@ -64,21 +65,27 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `resource-leak` | safety | production, test | advisory | syntax | syntax | review-only |
 | `sensitive-logging` | security | production, test | advisory | syntax | syntax | none |
 | `sql-injection-pattern` | security | production, test | advisory | syntax | syntax | none |
+| `stored-closure-owner-cycle` | memory | production, test | advisory | syntax | syntax | none |
+| `stored-task-retention-chain` | memory | production, test | advisory | syntax | syntax | none |
+| `strict-memory-safety-disabled` | safety | production, test | deterministic | project-graph | project-evidence | none |
 | `string-concatenation-loop` | performance | production, test | advisory | syntax | syntax | none |
+| `subscription-owner-cycle` | memory | production, test | advisory | syntax | syntax | none |
 | `swallowed-error` | safety | production, test | advisory | syntax | syntax | review-only |
 | `swiftui-view-body-complexity` | complexity | production, test | advisory | syntax | syntax | none |
 | `task-detached` | concurrency | production, test | advisory | syntax | syntax | none |
+| `task-lifecycle-undeclared` | memory | production, test | advisory | syntax | syntax | none |
 | `test-isolation` | testing | test | advisory | syntax | syntax | none |
 | `try-optional-usage` | safety | production, test | advisory | syntax | syntax | none |
 | `unimplemented-code` | safety | production, test | deterministic | syntax | syntax | none |
 | `unowned-async` | concurrency | production, test | advisory | syntax | syntax | review-only |
 | `unowned-capture` | safety | production, test | advisory | syntax | syntax | none |
+| `unowned-lifetime-unproven` | memory | production, test | advisory | syntax | syntax | none |
 | `unsafe-documentation` | safety | production, test | deterministic | syntax | syntax | none |
 | `unstructured-task` | concurrency | production, test | advisory | syntax | syntax | none |
 | `weak-delegate` | memory | production, test | advisory | syntax | syntax | review-only |
 | `weak-self-capture` | memory | production, test | advisory | syntax | syntax | none |
 
-Total registered rules: 73
+Total registered rules: 80
 
 ## `actor-isolation`
 
@@ -304,9 +311,21 @@ Finds repeated implementation regions that may benefit from a shared abstraction
 | `minimumStructuralSimilarity` | `double` | 0.82 | — |
 | `minimumTokens` | `integer` | 50 | — |
 
+## `collection-capacity-opportunity`
+
+Reports empty local collections populated from a visible sequence without an explicit capacity decision
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `info` severity
+- Fix policy: `none`
+
 ## `combine-retain-cycle`
 
-Detects potential retain cycles in Combine publisher subscriptions
+Reports owner-stored Combine subscription chains whose sink closure strongly captures that owner
 
 - Category: `memory`
 - Evidence: `advisory`
@@ -342,7 +361,7 @@ Detects array, dictionary, or set initialization inside loops that can cause rep
 
 ## `copy-on-write`
 
-Identifies value types whose mutations may detach several copy-on-write buffers
+Reports copy-on-write collection aliases that are subsequently mutated within one covered function
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -969,11 +988,59 @@ Detects string interpolation in SQL queries. Requires SQL structure (keyword + c
 - Default: disabled at `error` severity
 - Fix policy: `none`
 
+## `stored-closure-owner-cycle`
+
+Reports a closed static owner-to-stored-closure-to-owner retaining path
+
+- Category: `memory`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `stored-task-retention-chain`
+
+Reports a closed static owner-to-stored-task-to-closure-to-owner retaining path
+
+- Category: `memory`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `strict-memory-safety-disabled`
+
+Validates strict memory safety enablement for an exact target and build configuration from authoritative project evidence
+
+- Category: `safety`
+- Evidence: `deterministic`
+- Provenance: `project-graph`
+- Required capabilities: `project-evidence`
+- Source roles: `production`, `test`
+- Default: disabled at `error` severity
+- Fix policy: `none`
+
 ## `string-concatenation-loop`
 
 Detects syntactically proven String values rebuilt from their prior value inside potentially unbounded loops
 
 - Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `subscription-owner-cycle`
+
+Reports a closed static owner-to-subscription-to-callback-to-owner retaining path
+
+- Category: `memory`
 - Evidence: `advisory`
 - Provenance: `syntax`
 - Required capabilities: `syntax`
@@ -1014,6 +1081,18 @@ Detects overly complex SwiftUI View body properties that should be extracted
 Discourages Task.detached unless explicitly documented; prefer structured concurrency
 
 - Category: `concurrency`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `task-lifecycle-undeclared`
+
+Reports stored task handles with no source-visible cancellation or clearing path
+
+- Category: `memory`
 - Evidence: `advisory`
 - Provenance: `syntax`
 - Required capabilities: `syntax`
@@ -1074,6 +1153,18 @@ Detects dangerous use of [unowned self] in async closures that may outlive the o
 Flags [unowned self] in escaping closures as potentially unsafe; prefer [weak self]
 
 - Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `unowned-lifetime-unproven`
+
+Reports unowned ownership edges for which source syntax cannot establish lifetime dominance
+
+- Category: `memory`
 - Evidence: `advisory`
 - Provenance: `syntax`
 - Required capabilities: `syntax`

@@ -241,8 +241,12 @@ final class OwnershipGraphVisualizerTests: XCTestCase {
         let json = await graph.exportToJSON()
         
         XCTAssertTrue(json.contains("\"issues\""), "Should have issues section")
-        XCTAssertTrue(json.contains("\"retainCycles\""), "Should track retain cycles")
-        XCTAssertTrue(json.contains("\"potentialLeaks\""), "Should track potential leaks")
+        XCTAssertTrue(
+            json.contains("\"lexicalStrongCycleCandidates\""),
+            "Should label syntax-derived cycle candidates"
+        )
+        XCTAssertTrue(json.contains("\"runtimeLeaks\" : null"), "Should abstain from leak inference")
+        XCTAssertTrue(json.contains("\"authority\" : \"advisory\""))
     }
     
     // MARK: - Mermaid Format Tests
@@ -397,15 +401,14 @@ final class OwnershipGraphVisualizerTests: XCTestCase {
         let ascii = await visualizer.export(format: .ascii)
         XCTAssertFalse(ascii.contains("No issues detected"))
         XCTAssertTrue(ascii.contains("Additional issues exist in omitted nodes"))
-        XCTAssertTrue(ascii.contains("Retain cycles not displayed: 1"))
+        XCTAssertTrue(ascii.contains("Lexical cycles not displayed: 1"))
 
         let json = await visualizer.export(format: .json)
         let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
         )
         let issues = try XCTUnwrap(object["issues"] as? [String: Any])
-        XCTAssertEqual(issues["omittedRetainCycleCount"] as? Int, 1)
-        XCTAssertEqual(issues["omittedPotentialLeakCount"] as? Int, 0)
+        XCTAssertEqual(issues["omittedLexicalStrongCycleCandidateCount"] as? Int, 1)
         let truncation = try XCTUnwrap(object["truncation"] as? [String: Any])
         XCTAssertEqual(truncation["omittedNodeCount"] as? Int, 2)
         XCTAssertEqual(truncation["issuesOmitted"] as? Bool, true)

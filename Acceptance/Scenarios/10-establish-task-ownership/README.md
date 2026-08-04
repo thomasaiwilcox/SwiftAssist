@@ -1,13 +1,14 @@
 # SA-SCENARIO-10 — Establish explicit task ownership
 
-Status: executable evidence milestone. Backing recipe: `establish-task-ownership@1`.
+Status: executable governed transformation. Backing recipe: `establish-task-ownership@2`.
 
-The registered recipe is read-only and cannot emit operations. The agent must choose the lifecycle owner,
-cancellation point, result/error consumer, inheritance behavior, and whether
-detached execution is intentional.
+The agent must choose the lifecycle owner, cancellation and clearing points,
+replacement policy, result/error consumers, inheritance behavior, detached
+intent, and capture strength. The recipe verifies those choices and only adds
+the declared cancellation/clearing statements; it never rewrites capture
+strength.
 
-Syntax can locate candidates but cannot infer ownership. Admission requires
-exact identity, lifecycle and cancellation fixtures, and a verifier that proves
-required results are not silently lost.
+The variants prove missing-decision output, capture-mismatch refusal, and a
+reviewed lifecycle application with its recipe-specific verifier.
 
 Normative contract: [SA-SCENARIO-10](../../../swiftassist-executable-scenario-library-proposal-v0.1.md#sa-scenario-10--establish-explicit-task-ownership).

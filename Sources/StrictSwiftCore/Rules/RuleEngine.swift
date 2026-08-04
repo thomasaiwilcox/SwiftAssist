@@ -132,6 +132,7 @@ public actor RuleEngine: Sendable {
             AppleBundleResourceRule(),
             AppleBuildConfigurationRule(),
             ApplePersistenceConfigurationRule(),
+            StrictMemorySafetyRule(),
 
             // Configured project-graph policy. One implementation per family.
             CircularDependencyGraphRule(),
@@ -165,6 +166,11 @@ public actor RuleEngine: Sendable {
             CombineRetainCycleRule(),
             WeakDelegateRule(),
             WeakSelfCaptureRule(),
+            StoredTaskRetentionChainRule(),
+            TaskLifecycleUndeclaredRule(),
+            SubscriptionOwnerCycleRule(),
+            StoredClosureOwnerCycleRule(),
+            UnownedLifetimeUnprovenRule(),
 
             // Performance review leads.
             RepeatedAllocationRule(),
@@ -174,6 +180,7 @@ public actor RuleEngine: Sendable {
             RegexCompilationInLoopRule(),
             ContainerInLoopRule(),
             CopyOnWriteRule(),
+            CollectionCapacityOpportunityRule(),
             LargeValueTypeRule(),
             ProtocolExistentialRule(),
 

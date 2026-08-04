@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-unique-transaction-resource
+proposalReference: SA-MEM-05
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: [SA-GATE-STRICT-INTENT, SA-GATE-COMPILER-IDENTITY]

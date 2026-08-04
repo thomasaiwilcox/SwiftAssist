@@ -9,8 +9,122 @@ struct ReviewCommand: AsyncParsableCommand {
         subcommands: [
             ReviewChangeCommand.self, ReviewChallengeCommand.self,
             ReviewCompareCommand.self, ReviewOperatorsCommand.self,
+            ReviewMemoryCommand.self,
         ]
     )
+}
+
+private struct ReviewMemoryCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "memory",
+        abstract: "Review ownership, compiled-memory, runtime-memory, unsafe-surface, and policy deltas"
+    )
+
+    @Option(name: .long, help: "Git revision used as the immutable baseline")
+    var base: String?
+    @Option(name: .long, help: "Directory used as the baseline instead of a Git revision")
+    var before: String?
+    @Option(name: .long, help: "Explicit swiftassist-memory-policy file")
+    var policy: String?
+    @Option(name: .long) var baselineCompilerOwnershipEvidence: String?
+    @Option(name: .long) var compilerOwnershipEvidence: String?
+    @Option(name: .long) var baselineRuntimeMemoryEvidence: String?
+    @Option(name: .long) var runtimeMemoryEvidence: String?
+    @Option(name: .long, help: "Validated project evidence for strict-memory-safety target settings")
+    var projectEvidence: String?
+    @Option(name: .long) var evaluationDate = ReviewEvaluationClock.todayUTC()
+    @Option(name: .long, help: "Write memory-review.json beneath this directory")
+    var output: String?
+    @Option(name: .long) var format = "agent"
+    @Option(name: .long) var budgetBytes = 16_000
+
+    func validate() throws {
+        if base != nil && before != nil {
+            throw ValidationError("--base and --before are mutually exclusive.")
+        }
+        guard budgetBytes >= 256 else {
+            throw ValidationError("--budget-bytes must be at least 256.")
+        }
+        guard ["human", "json", "agent"].contains(format.lowercased()) else {
+            throw ValidationError("--format must be human, json, or agent.")
+        }
+        guard (baselineCompilerOwnershipEvidence == nil) ==
+                (compilerOwnershipEvidence == nil) else {
+            throw ValidationError(
+                "--baseline-compiler-ownership-evidence and --compiler-ownership-evidence must be supplied together."
+            )
+        }
+        guard (baselineRuntimeMemoryEvidence == nil) == (runtimeMemoryEvidence == nil) else {
+            throw ValidationError(
+                "--baseline-runtime-memory-evidence and --runtime-memory-evidence must be supplied together."
+            )
+        }
+    }
+
+    func run() async throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: root,
+            baseRevision: before == nil ? (base ?? "HEAD") : nil,
+            beforeDirectory: before.map { resolve($0, root: root) },
+            policyURL: policy.map { resolve($0, root: root) },
+            baselineCompilerOwnershipEvidenceURL: baselineCompilerOwnershipEvidence.map {
+                resolve($0, root: root)
+            },
+            candidateCompilerOwnershipEvidenceURL: compilerOwnershipEvidence.map {
+                resolve($0, root: root)
+            },
+            baselineRuntimeMemoryEvidenceURL: baselineRuntimeMemoryEvidence.map {
+                resolve($0, root: root)
+            },
+            candidateRuntimeMemoryEvidenceURL: runtimeMemoryEvidence.map {
+                resolve($0, root: root)
+            },
+            candidateProjectEvidenceURL: projectEvidence.map { resolve($0, root: root) },
+            evaluationDate: evaluationDate
+        ))
+        if let output {
+            let directory = resolve(output, root: root)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try encode(report).write(
+                to: directory.appendingPathComponent("memory-review.json"),
+                options: .atomic
+            )
+        }
+        switch format.lowercased() {
+        case "json":
+            print(try BoundedReportWriter().render(
+                report, budgetBytes: budgetBytes, projectRoot: root
+            ), terminator: "")
+        case "agent":
+            let writer = BoundedReportWriter()
+            let packet = MemoryReviewAgentPacket(
+                report: report,
+                artifact: try writer.persist(report, projectRoot: root)
+            )
+            print(try writer.render(
+                packet, budgetBytes: budgetBytes, projectRoot: root
+            ), terminator: "")
+        case "human":
+            let lines = [
+                "Memory review: \(report.passed ? "passed" : "failed")",
+                "Changed paths: \(report.changedPaths.count)",
+                "Ownership edges: +\(report.dimensions.ownershipEdgesAdded) -\(report.dimensions.ownershipEdgesRemoved)",
+                "Static cycle candidate delta: \(report.dimensions.staticCycleCandidateDelta)",
+            ] + report.findings.map {
+                "\($0.outcome.rawValue): \($0.id) — \($0.detail)"
+            }
+            print(try boundedHuman(
+                lines.joined(separator: "\n"),
+                artifact: report,
+                budgetBytes: budgetBytes,
+                projectRoot: root
+            ), terminator: "")
+        default:
+            throw ValidationError("Unknown format '\(format)'. Expected human, json, or agent.")
+        }
+        if !report.passed { throw ExitCode.failure }
+    }
 }
 
 private struct ReviewChallengeCommand: ParsableCommand {
@@ -329,6 +443,40 @@ private func boundedHuman<T: Encodable>(
 private struct AgentRequirementSummary: Encodable {
     let id: String
     let outcome: ReviewRequirementResult.Outcome
+}
+
+private struct MemoryReviewAgentPacket: Encodable {
+    let schemaVersion = 1
+    let format = "agent-memory-review"
+    let proposalReference: ReviewProposalReference
+    let baseSourceSnapshotSHA256: String
+    let candidateSourceSnapshotSHA256: String
+    let passed: Bool
+    let changedPaths: [String]
+    let changedSymbols: [String]
+    let dimensions: MemoryReviewDimensions
+    let failures: [String]
+    let advisory: [String]
+    let limitationCount: Int
+    let artifact: AgentArtifactReference
+
+    init(report: MemoryReviewReport, artifact: AgentArtifactReference) {
+        proposalReference = report.proposalReference
+        baseSourceSnapshotSHA256 = report.baseSourceSnapshotSHA256
+        candidateSourceSnapshotSHA256 = report.candidateSourceSnapshotSHA256
+        passed = report.passed
+        changedPaths = report.changedPaths
+        changedSymbols = report.changedSymbols
+        dimensions = report.dimensions
+        failures = report.findings.filter {
+            $0.gateable && $0.outcome == .failed
+        }.map(\.id).sorted()
+        advisory = report.findings.filter {
+            !$0.gateable
+        }.map(\.id).sorted()
+        limitationCount = report.limitations.count
+        self.artifact = artifact
+    }
 }
 
 private struct ChangeReviewAgentPacket: Encodable {

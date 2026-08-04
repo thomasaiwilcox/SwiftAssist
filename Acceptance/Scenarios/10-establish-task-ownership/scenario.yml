@@ -2,12 +2,16 @@ schema: 1
 format: swiftassist-acceptance-scenario
 id: establish-task-ownership
 proposalReference: SA-SCENARIO-10
-availability: evidence-milestone
-execution: plan-only
+availability: implemented
+execution: plan-apply
 kind: recipe
-recipe: establish-task-ownership@1
+recipe: establish-task-ownership@2
 fixture: Fixture
 admissionGates: [SA-GATE-CANCELLATION, SA-GATE-COMPILER-IDENTITY, SA-GATE-RECIPE-VERIFIER, SA-GATE-STRICT-INTENT]
 variants:
-  - { id: complete-packet, intent: Intent/complete-packet.yml, expected: Expected/complete-packet.plan.json }
+  - { id: capture-mismatch, intent: Intent/capture-mismatch.yml, expected: Expected/capture-mismatch.plan.json }
   - { id: decision-packet, intent: Intent/decision-packet.yml, expected: Expected/decision-packet.plan.json }
+  - id: lifecycle-success
+    intent: Intent/lifecycle-success.yml
+    expected: Expected/lifecycle-success.proof.json
+    approvals: { task-ownership-policy: scenario-fixture }

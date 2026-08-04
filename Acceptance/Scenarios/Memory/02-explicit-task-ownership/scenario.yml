@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-explicit-task-ownership
+proposalReference: SA-MEM-02
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: [SA-GATE-STRICT-INTENT, SA-GATE-RECIPE-VERIFIER, SA-GATE-CANCELLATION]

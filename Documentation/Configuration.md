@@ -2,6 +2,12 @@
 
 Every persisted configuration must declare `schema: 2`. Missing and older schemas are rejected; SwiftAssist does not silently translate v1 files.
 
+Analysis configuration does not contain ownership-memory lifecycle or
+performance budgets. Those explicit repository contracts use the independent
+schema-1 `.swiftassist/memory.yml` format documented in
+[MemoryPolicy.md](MemoryPolicy.md). Transformation and review policies are also
+separate authority boundaries.
+
 ## Minimal configuration
 
 ```yaml

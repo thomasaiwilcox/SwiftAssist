@@ -219,6 +219,20 @@ public struct WorkspaceLoader: Sendable {
                 provenance: .compiler,
                 authoritative: false,
                 detail: "No hash-bound compiler evidence manifest was supplied to the workspace query."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .compilerOwnership,
+                availability: .unavailable,
+                provenance: .compilerOwnership,
+                authoritative: false,
+                detail: "No hash-bound compiler-ownership evidence manifest was supplied to the workspace query."
+            ),
+            WorkspaceCapabilityStatus(
+                capability: .runtimeMemory,
+                availability: .unavailable,
+                provenance: .runtimeMemory,
+                authoritative: false,
+                detail: "No hash-bound runtime-memory evidence manifest was supplied to the workspace query."
             )
         ]
     }

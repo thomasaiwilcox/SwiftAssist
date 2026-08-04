@@ -65,7 +65,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "recompose-source-family@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "4b362d1c348b6c908ae1e80d349b2a551652d19c0143f6d1301435cae315cf29",
   "topologySHA256" : "f99ee4964ce1c59c3447d449647cb3540223069db05b000f3e84ab7a813247e0",

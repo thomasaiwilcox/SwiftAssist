@@ -188,3 +188,16 @@ Compiler-derived findings use the configured rule severity, deterministic
 evidence, compiler provenance, and `gateable: true`. Their supporting context
 contains the invocation ID, compiler version, module, diagnostic ID or
 declaration USR, and evidence-manifest SHA-256.
+
+## Relationship to ownership evidence
+
+This schema supplies the `compiler` capability for diagnostics and selected
+resolved-call facts. It does not claim coverage of lowered ownership
+conventions, copies, destroys, retains, releases, boxes, closure contexts,
+allocation sites, or unsafe-memory operations.
+
+Those facts use the separate schema-1
+`swiftassist-compiler-ownership-evidence` contract documented in
+[CompilerOwnershipEvidence.md](CompilerOwnershipEvidence.md). The two manifests
+have independent producers, validation, completeness, and comparison rules.
+Supplying one never makes the other capability available.

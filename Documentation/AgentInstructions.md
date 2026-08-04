@@ -130,6 +130,29 @@ tests, switches, conceptual overlap, and similar-pattern comparisons as
 conservative unless stronger semantic, compiler, index, project, or declared
 registry evidence proves completeness.
 
+For ownership or memory questions, begin with source-only inspection and add
+evidence only for the layer the question requires:
+
+```bash
+swiftassist inspect ownership <SUBJECT> --format agent
+swiftassist inspect retention <SUBJECT> --max-depth 12 --format agent
+swiftassist inspect memory <SUBJECT> \
+  --compiler-ownership-evidence .swiftassist/compiler-ownership.json \
+  --runtime-memory-evidence .swiftassist/runtime-memory.json \
+  --policy .swiftassist/memory.yml \
+  --format agent
+```
+
+- A source retaining path is a possible static cycle, not a runtime leak.
+- A compiler ownership site is exact for one matched build, not an execution
+  count.
+- A runtime metric is an observation for one fixture and environment, not a
+  universal product fact.
+- Never choose weak versus strong capture, class versus struct, borrowing
+  versus consuming, noncopyability, cache policy, or unsafe memory from syntax
+  alone.
+- Performance claims require matched evidence for the claimed dimension.
+
 ## Use analysis with an explicit evidence contract
 
 Choose the correct source scope and test policy:
@@ -347,6 +370,25 @@ Evaluate review output in this order:
 Do not reduce this to a quality score. Resolve concrete deterministic failures,
 then adjudicate advisory leads against the feature intent and comparable code.
 
+When `.swiftassist/memory.yml` governs a changed symbol, run a separate memory
+review with the exact evidence pairs required by policy:
+
+```bash
+swiftassist review memory \
+  --base <BASE> \
+  --policy .swiftassist/memory.yml \
+  --baseline-compiler-ownership-evidence <BASELINE_OWNERSHIP> \
+  --compiler-ownership-evidence <CANDIDATE_OWNERSHIP> \
+  --baseline-runtime-memory-evidence <BASELINE_RUNTIME> \
+  --runtime-memory-evidence <CANDIDATE_RUNTIME> \
+  --output .swiftassist/reviews/<CHANGE_ID>-memory \
+  --format agent
+```
+
+Omit an evidence pair only when the memory policy does not require that layer.
+Do not manufacture a manifest, tolerance, lifecycle, cache bound, or unsafe
+exception to make review pass.
+
 ## Challenge tests when the risk justifies it
 
 Mutation challenge is useful for changed Boolean decisions, comparison
@@ -435,6 +477,8 @@ The instruction block is most effective when the repository also supplies:
 - `.swiftassist/transform.yml` with protected paths, managed root, architecture
   budgets, and verification policy;
 - `.swiftassist/representations.yml` for authoritative representation families;
+- `.swiftassist/memory.yml` for explicit lifecycle, unique-resource, cache,
+  unsafe-boundary, protected-hot-path, and runtime-budget contracts;
 - feature specifications for non-trivial work;
 - repository-specific build, test, formatting, and performance commands;
 - explicit ownership for transformation approvals and architectural
@@ -454,6 +498,8 @@ to abstain from that policy conclusion, not invent a default.
 | Managed generated source | Change intent/input, apply or regenerate, `transform verify --managed` |
 | Architectural or migration judgement | T3 evidence packet or handwritten work; never represent plan-only output as a transform |
 | Test-strength assessment | Persist review, run bounded challenge, adjudicate survivors |
+| Ownership or memory investigation | `inspect ownership`/`retention`; add matched compiler/runtime evidence only when needed |
+| Protected memory-sensitive change | Validate evidence pairs, run `review memory`, resolve policy failures, preserve advisory limitations |
 | Parallel agent work | Plan independently, run `transform conflicts`, coordinate before apply |
 | Multiple repositories | `transform suite-plan`; verify and apply each repository independently |
 | CI adoption | `ci` with explicit capabilities and validated evidence manifests |

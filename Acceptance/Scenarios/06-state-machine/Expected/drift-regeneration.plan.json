@@ -83,7 +83,7 @@
   ],
   "ownership" : "managed",
   "recipe" : "state-machine@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "130ff96df3b8d3461cdfc48a1848d33a79362193fc021ffdb62ff07d8f0251a7",
   "topologySHA256" : "e175fc2fa477fd911659ec0ac9c30c21d08d4f4bdc658c01d197d41fc2dfe755",

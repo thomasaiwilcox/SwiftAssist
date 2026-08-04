@@ -24,22 +24,19 @@ final class CopyOnWriteRuleTests: XCTestCase {
         return await rule.analyze(sourceFile, in: context)
     }
     
-    func testDetectsMutationOfSeveralCopyOnWriteBuffers() async throws {
+    func testDetectsAliasThenMutateFlow() async throws {
         let source = """
-        struct MyBuffer {
-            var data: [Int]
-            var labels: [String]
-            var count: Int
-            
-            mutating func append(_ value: Int) {
-                data.append(value)
-            }
+        func update(_ values: [Int]) -> [Int] {
+            var result = values
+            result.append(42)
+            return result
         }
         """
         
         let violations = try await analyze(source)
         XCTAssertEqual(violations.count, 1)
-        XCTAssertTrue(violations[0].message.contains("MyBuffer"))
+        XCTAssertTrue(violations[0].message.contains("values"))
+        XCTAssertEqual(violations[0].context["compiled_copy"], "unavailable")
     }
     
     func testDoesNotFlagSmallStructs() async throws {
@@ -57,15 +54,10 @@ final class CopyOnWriteRuleTests: XCTestCase {
         XCTAssertEqual(violations.count, 0)
     }
 
-    func testDoesNotSuggestManualCopyOnWriteForOneCollection() async throws {
+    func testDoesNotReportUniqueMutationWithoutAlias() async throws {
         let source = """
-        struct Draft {
-            var values: [Int]
-            var count: Int
-
-            mutating func append(_ value: Int) {
-                values.append(value)
-            }
+        func append(_ value: Int, to values: inout [Int]) {
+            values.append(value)
         }
         """
 

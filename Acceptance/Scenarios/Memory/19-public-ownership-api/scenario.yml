@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-public-ownership-api
+proposalReference: SA-MEM-19
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: [SA-GATE-COMPILER-IDENTITY, SA-GATE-HISTORICAL-FIXTURES, SA-GATE-RECIPE-VERIFIER]

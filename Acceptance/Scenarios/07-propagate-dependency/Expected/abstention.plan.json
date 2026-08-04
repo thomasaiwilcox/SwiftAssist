@@ -75,7 +75,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "propagate-dependency@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "c4048e95a3d08ce5edb9da018fbd1700e23a718b4437580b526ecbf613b0f869",
   "topologySHA256" : "c221c97704fa16edecba1892728266a7c7c6b9f9683c0cb59056b5e4821769d1",

@@ -88,6 +88,61 @@ final class CLIInspectionContractTests: XCTestCase {
         XCTAssertEqual((context["reviewPolicy"] as? [String: Any])?["format"] as? String, "swiftassist-review-policy")
     }
 
+    func testRetentionInspectionReportsStaticCycleWithHonestAuthority() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-cli-retention-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("Sources/App"),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(".swiftassist"),
+            withIntermediateDirectories: true
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        try """
+        final class TaskOwner {
+            var task: Task<Void, Never>?
+            func start() {
+                task = Task { self.finished() }
+            }
+            func finished() { task = nil }
+        }
+        """.write(
+            to: root.appendingPathComponent("Sources/App/TaskOwner.swift"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try """
+        schema: 1
+        format: swiftassist-memory-policy
+        lifecycles:
+          - owner: TaskOwner
+            member: task
+            kind: stored-task
+        """.write(
+            to: root.appendingPathComponent(".swiftassist/memory.yml"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let report = try inspect("retention", subject: "TaskOwner", workingDirectory: root)
+
+        XCTAssertEqual(report["format"] as? String, "swiftassist-ownership-memory-inspection")
+        XCTAssertEqual(report["inspection"] as? String, "retention")
+        let authority = try XCTUnwrap(report["authority"] as? [String: Any])
+        XCTAssertEqual(authority["gateable"] as? Bool, false)
+        XCTAssertEqual(authority["runtimeScenarioCoverage"] as? String, "unavailable")
+        XCTAssertTrue(
+            (authority["statement"] as? String)?.contains("not proof of a runtime root") == true
+        )
+        let paths = try XCTUnwrap(report["retentionPaths"] as? [[String: Any]])
+        XCTAssertEqual(paths.count, 1)
+        XCTAssertEqual(paths[0]["closesCycle"] as? Bool, true)
+        XCTAssertEqual(paths[0]["beginsAtDeclaredRoot"] as? Bool, true)
+        XCTAssertEqual((report["policy"] as? [String: Any])?["path"] as? String, ".swiftassist/memory.yml")
+    }
+
     func testReviewRegistryIsAvailableThroughPrimaryAndCompatibilityExecutables() throws {
         for name in ["swiftassist", "strictswift"] {
             let process = Process()

@@ -94,7 +94,7 @@
   ],
   "ownership" : "in-place",
   "recipe" : "add-enum-case@1",
-  "recipeRegistrySHA256" : "75f0323b486aab69b6647521119e2384ab222c018abc30b4bbcc1cfc67f2b0f3",
+  "recipeRegistrySHA256" : "5be9023357134070e473fb40414c79fe25548148bcee03f1eb580af433bb2ab7",
   "schema" : 2,
   "sourceSnapshotSHA256" : "2cae443cefcbdea6a6dfa782588fe808d697c6d28c6b5add4439cc5663e1a7d9",
   "topologySHA256" : "ddf2caacf5fcdbd84c8b6f62f68356ed1f6821e4a9c9234206ddcd7b0c56cbda",

@@ -1,0 +1,12 @@
+schema: 1
+format: swiftassist-acceptance-scenario
+id: memory-unsafe-boundary-isolation
+proposalReference: SA-MEM-16
+availability: implemented
+execution: platform
+kind: platform
+variants:
+  - { id: negative }
+  - { id: positive }
+  - { id: refusal }
+admissionGates: [SA-GATE-COMPILER-IDENTITY, SA-GATE-RECIPE-VERIFIER]

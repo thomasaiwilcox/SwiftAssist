@@ -9,18 +9,33 @@ Generated from the executable registry. Do not edit by hand.
 | `add-enum-case@1` | `T1-explicit-policy` | `review` | in-place | `additive` |
 | `add-navigation-destination@1` | `T1-explicit-policy` | `review` | in-place | `additive` |
 | `add-stored-property@1` | `T1-explicit-policy` | `review` | in-place | `additive` |
+| `adopt-noncopyable-resource@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `adopt-ownership-parameter-contract@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `bound-cache-storage@1` | `T1-explicit-policy` | `review` | in-place | `refactor` |
+| `capture-required-values@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `clear-transient-storage-at-lifecycle@1` | `T1-explicit-policy` | `review` | in-place | `refactor` |
 | `correct-swiftui-state-ownership@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `refactor` |
 | `derive-representation-adapter@1` | `T2-constrained-synthesis` | `review` | managed, one-shot | `managed-generation` |
 | `derive-test-double@1` | `T2-constrained-synthesis` | `review` | managed | `managed-generation` |
+| `eliminate-intermediate-collections@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `enable-strict-memory-safety@1` | `T1-explicit-policy` | `review` | in-place | `refactor` |
 | `establish-task-ownership@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `refactor` |
+| `establish-task-ownership@2` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
 | `evolve-codable-model@1` | `T1-explicit-policy` | `review` | in-place | `migration` |
 | `evolve-persistence-schema@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `migration` |
 | `harden-actor-reentrancy@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `refactor` |
+| `introduce-autorelease-boundary@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `introduce-copy-on-write-storage@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `isolate-unsafe-memory-boundary@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
 | `migrate-callback-to-async@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `refactor` |
 | `optimize-measured-hot-path@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `refactor` |
 | `propagate-concurrency-contract@1` | `T3-semantic-judgement` | `decisions-required` | in-place | `refactor` |
 | `propagate-dependency@1` | `T1-explicit-policy` | `review` | in-place | `refactor` |
 | `recompose-source-family@1` | `T0-equivalent` | `automatic` | in-place | `equivalent` |
+| `replace-fixed-buffer-with-inline-array@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `replace-pointer-count-with-span@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
+| `reserve-collection-capacity@1` | `T1-explicit-policy` | `review` | in-place | `refactor` |
+| `reuse-working-buffer@1` | `T2-constrained-synthesis` | `decisions-required` | in-place | `refactor` |
 | `scaffold-declarative-recipe@1` | `T1-explicit-policy` | `review` | in-place | `additive` |
 | `scaffold-swiftui-feature@1` | `T2-constrained-synthesis` | `review` | managed, one-shot | `additive` |
 | `state-machine@1` | `T2-constrained-synthesis` | `review` | managed | `managed-generation` |
@@ -114,6 +129,85 @@ representations: [PersistedTask]
 ownership: in-place
 ```
 
+## `adopt-noncopyable-resource@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-adopt-noncopyable-resource
+recipe: adopt-noncopyable-resource@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `adopt-ownership-parameter-contract@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-adopt-ownership-parameter-contract
+recipe: adopt-ownership-parameter-contract@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `bound-cache-storage@1`
+
+Applies explicit NSCache count/cost bounds at one exact cache lifecycle anchor.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: bound-cache-storage-intent
+recipe: bound-cache-storage@1
+cache:
+  property: searchCache
+  maximumCount: 1000
+  maximumCostBytes: 67108864
+  eviction: cost-and-count
+  memoryPressure: clear
+site: { path: Sources/Search/Cache.swift, anchor: "init() {", indentation: "    " }
+ownership: in-place
+```
+
+## `capture-required-values@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-capture-required-values
+recipe: capture-required-values@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `clear-transient-storage-at-lifecycle@1`
+
+Clears one explicitly named optional or collection property at an explicitly anchored lifecycle point.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: clear-transient-storage-at-lifecycle-intent
+recipe: clear-transient-storage-at-lifecycle@1
+storage: { property: importBuffer, action: remove-all, capacity: release }
+lifecycle: { event: importFinished }
+site: { path: Sources/Import/Importer.swift, anchor: "func importFinished() {", indentation: "    " }
+ownership: in-place
+```
+
 ## `correct-swiftui-state-ownership@1`
 
 Produces a strict, read-only semantic decision packet and never emits source operations.
@@ -165,6 +259,38 @@ output: Tests/DomainTests/Generated/TaskRepositoryTestDouble.swift
 ownership: managed
 ```
 
+## `eliminate-intermediate-collections@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-eliminate-intermediate-collections
+recipe: eliminate-intermediate-collections@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `enable-strict-memory-safety@1`
+
+Adds the exact Xcode strict-memory-safety build setting at one explicitly anchored target configuration.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: enable-strict-memory-safety-intent
+recipe: enable-strict-memory-safety@1
+target: { name: App }
+site:
+  path: App.xcodeproj/project.pbxproj
+  anchor: "SWIFT_VERSION = 6.0;"
+  indentation: "                "
+ownership: in-place
+```
+
 ## `establish-task-ownership@1`
 
 Produces a strict, read-only semantic decision packet and never emits source operations.
@@ -177,6 +303,38 @@ recipe: establish-task-ownership@1
 target: { symbol: ExactTarget }
 decisions: {}
 evidence: []
+ownership: in-place
+```
+
+## `establish-task-ownership@2`
+
+Verifies supplied task lifecycle/capture/execution decisions and adds only missing cancellation and clearing statements at exact member methods.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: task-import-ownership
+recipe: establish-task-ownership@2
+task:
+  owner: { symbol: TaskImportViewModel }
+  property: importTask
+  creationSite: startImport
+lifecycle:
+  ownerKind: view-model
+  cancellationSites: [cancelImport, deinit]
+  clearingSites: [importFinished, importFailed]
+  replacementPolicy: cancel-before-replace
+execution:
+  detached: false
+  inheritActor: true
+  resultConsumer: importFinished
+  errorConsumer: importFailed
+capture:
+  self: strong
+  rationale: Required work keeps the owner alive until completion.
+verification:
+  tests: [TaskImportViewModelTests/importCompletes, TaskImportViewModelTests/cancelStopsImport]
+  requireRetentionChainReview: true
 ownership: in-place
 ```
 
@@ -223,6 +381,51 @@ schema: 1
 format: swiftassist-transformation-intent
 id: inspect-harden-actor-reentrancy
 recipe: harden-actor-reentrancy@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `introduce-autorelease-boundary@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-introduce-autorelease-boundary
+recipe: introduce-autorelease-boundary@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `introduce-copy-on-write-storage@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-introduce-copy-on-write-storage
+recipe: introduce-copy-on-write-storage@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `isolate-unsafe-memory-boundary@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-isolate-unsafe-memory-boundary
+recipe: isolate-unsafe-memory-boundary@1
 target: { symbol: ExactTarget }
 decisions: {}
 evidence: []
@@ -299,6 +502,66 @@ schema: 1
 format: swiftassist-transformation-intent
 id: recompose-domain-family
 recipe: recompose-source-family@1
+ownership: in-place
+```
+
+## `replace-fixed-buffer-with-inline-array@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-replace-fixed-buffer-with-inline-array
+recipe: replace-fixed-buffer-with-inline-array@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `replace-pointer-count-with-span@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-replace-pointer-count-with-span
+recipe: replace-pointer-count-with-span@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
+ownership: in-place
+```
+
+## `reserve-collection-capacity@1`
+
+Adds an explicitly bounded capacity reservation at one exact source anchor.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: reserve-collection-capacity-intent
+recipe: reserve-collection-capacity@1
+collection: { name: result, bound: values.count }
+site: { path: Sources/App/Builder.swift, anchor: "var result: [Item] = []", indentation: "    " }
+evidence: []
+ownership: in-place
+```
+
+## `reuse-working-buffer@1`
+
+Produces a strict ownership-memory admission packet and deliberately performs no source mutation.
+
+```yaml
+schema: 1
+format: swiftassist-transformation-intent
+id: inspect-reuse-working-buffer
+recipe: reuse-working-buffer@1
+target: { symbol: ExactTarget }
+decisions: {}
+evidence: []
 ownership: in-place
 ```
 

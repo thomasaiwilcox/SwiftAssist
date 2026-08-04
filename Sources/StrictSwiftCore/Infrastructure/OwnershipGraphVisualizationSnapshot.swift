@@ -19,8 +19,10 @@ struct OwnershipGraphVisualizationSnapshot: Sendable {
     ) async -> OwnershipGraphVisualizationSnapshot {
         let allNodes = (await graph.allNodes).sorted(by: nodePrecedes)
         let allReferences = (await graph.allReferences).sorted(by: referencePrecedes)
-        let allCycles = canonicalCycles(await graph.findRetainCycles())
-        let allLeaks = (await graph.findMemoryLeaks()).sorted(by: nodePrecedes)
+        let allCycles = canonicalCycles(await graph.findLexicalStrongCycleCandidates())
+        // The lexical graph has no runtime roots or release-path coverage and
+        // therefore intentionally emits no leak set.
+        let allLeaks: [OwnershipGraph.Node] = []
         let escapingReferences = await graph.allEscapingReferences
 
         let limit = max(0, maximumNodeCount)
@@ -45,8 +47,7 @@ struct OwnershipGraphVisualizationSnapshot: Sendable {
             referenceCount: allReferences.count,
             escapingReferenceCount: escapingReferences.count,
             referenceTypeCount: referenceTypeCount,
-            retainCycleCount: allCycles.count,
-            memoryLeakCount: allLeaks.count
+            lexicalStrongCycleCandidateCount: allCycles.count
         )
 
         return OwnershipGraphVisualizationSnapshot(
