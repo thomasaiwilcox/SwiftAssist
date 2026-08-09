@@ -23,7 +23,7 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `unowned-async` | concurrency | production, test | advisory | syntax | syntax | review-only |
 | `unowned-capture` | safety | production, test | advisory | syntax | syntax | none |
 | `unowned-lifetime-unproven` | memory | production, test | advisory | syntax | syntax | none |
-| `weak-delegate` | memory | production, test | advisory | syntax | syntax | review-only |
+| `weak-delegate` | memory | production, test | advisory | syntax | syntax | none |
 | `weak-self-capture` | memory | production, test | advisory | syntax | syntax | none |
 
 Total registered rules: 21
@@ -77,7 +77,7 @@ Reports owner-stored Combine subscription chains whose sink closure strongly cap
 
 ## `container-in-loop`
 
-Detects array, dictionary, or set initialization inside loops that can cause repeated allocations
+Reports non-empty standard-library container construction inside explicitly performance-critical loops
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -87,9 +87,13 @@ Detects array, dictionary, or set initialization inside loops that can cause rep
 - Default: disabled at `warning` severity
 - Fix policy: `none`
 
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requireHotPathAnnotation` | `boolean` | true | — |
+
 ## `copy-on-write`
 
-Reports copy-on-write collection aliases that are subsequently mutated within one covered function
+Reports undocumented copy-on-write collection aliases that are subsequently mutated within one covered function
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -119,7 +123,7 @@ Identifies syntax-proven escaping closures whose captures may extend object life
 
 ## `exclusive-access`
 
-Detects overlapping mutable accesses to stored properties and variables that could cause data races. Only flags true concurrent access patterns, not sequential mutations.
+Reports compiler-diagnosed overlapping accesses that violate Swift's exclusivity law
 
 - Category: `memory`
 - Evidence: `deterministic`
@@ -129,15 +133,9 @@ Detects overlapping mutable accesses to stored properties and variables that cou
 - Default: enabled at `error` severity
 - Fix policy: `none`
 
-| Option | Type | Default | Allowed values |
-| --- | --- | --- | --- |
-| `checkInOutParameters` | `boolean` | true | — |
-| `checkMutableGlobalState` | `boolean` | true | — |
-| `maxConcurrentAccess` | `integer` | 1 | — |
-
 ## `large-value-type`
 
-Estimates stored value-type layout and identifies large values passed or returned by value for measurement
+Reports duplicate bindings of large local value types inside explicitly performance-critical callables
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -150,10 +148,11 @@ Estimates stored value-type layout and identifies large values passed or returne
 | Option | Type | Default | Allowed values |
 | --- | --- | --- | --- |
 | `maxStructSize` | `integer` | 256 | — |
+| `requireHotPathAnnotation` | `boolean` | true | — |
 
 ## `protocol-existential`
 
-Flags existential types (any Protocol) that can impact performance; suggests using generics when possible
+Reports explicit existential types in declared hot paths where dispatch or boxing cost is unmeasured
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -162,6 +161,10 @@ Flags existential types (any Protocol) that can impact performance; suggests usi
 - Source roles: `production`, `test`
 - Default: disabled at `info` severity
 - Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requireHotPathAnnotation` | `boolean` | true | — |
 
 ## `repeated-allocation`
 
@@ -293,7 +296,7 @@ Reports unowned ownership edges for which source syntax cannot establish lifetim
 
 ## `weak-delegate`
 
-Detects delegate properties that should be weak to avoid retain cycles
+Reports strong stored instance properties with delegate-like names or types for ownership review
 
 - Category: `memory`
 - Evidence: `advisory`
@@ -301,7 +304,7 @@ Detects delegate properties that should be weak to avoid retain cycles
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `warning` severity
-- Fix policy: `review-only`
+- Fix policy: `none`
 
 ## `weak-self-capture`
 

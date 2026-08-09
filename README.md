@@ -127,6 +127,14 @@ swiftassist check Sources Tests --scope all --only-changed --base main
 swiftassist ci Sources --format sarif
 ```
 
+When SwiftPM builds into an isolated scratch directory, pass that directory to
+semantic analysis instead of copying build artifacts into the repository:
+
+```bash
+swiftassist check Sources --semantic full --semantic-strict \
+  --semantic-build-path /tmp/swiftassist-build
+```
+
 Inspect the executable registries rather than hard-coding rule or recipe
 counts:
 
@@ -168,6 +176,31 @@ swiftassist ci Sources \
   --compiler-evidence .swiftassist/compiler-evidence.json \
   --format sarif
 
+# Capture stable SwiftPM diagnostics from a current build description
+# (non-Sendable coverage requires Swift 6 or complete Swift 5 concurrency diagnostics)
+swiftassist evidence capture-swiftpm-diagnostics Sources \
+  --semantic-build-path /absolute/path/to/swiftpm-build \
+  --output .swiftassist/compiler-diagnostics.json
+
+# Export and directly consume SourceKit-resolved blocking and critical-section evidence
+swiftassist evidence export-resolved-calls Sources \
+  --semantic-build-path /absolute/path/to/swiftpm-build \
+  --output .swiftassist/resolved-calls.json
+swiftassist check Sources \
+  --semantic-build-path /absolute/path/to/swiftpm-build \
+  --compiler-evidence .swiftassist/resolved-calls.json
+
+# Compose captured diagnostics and direct SourceKit facts without synthetic invocations
+swiftassist evidence merge \
+  .swiftassist/compiler-diagnostics.json \
+  .swiftassist/resolved-calls.json \
+  --kind compiler \
+  --semantic-build-path /absolute/path/to/swiftpm-build \
+  --output .swiftassist/compiler-evidence-bundle.json
+swiftassist check Sources \
+  --semantic-build-path /absolute/path/to/swiftpm-build \
+  --compiler-evidence .swiftassist/compiler-evidence-bundle.json
+
 # Establish or update a known-finding baseline
 swiftassist baseline Sources Tests --scope all
 swiftassist baseline Sources Tests --scope all --update
@@ -190,8 +223,9 @@ The full contracts are documented in
 ## Evidence manifests
 
 SwiftAssist does not treat an arbitrary compiler log, project-file text match,
-or inferred target layout as authoritative. The `evidence` command family
-normalises exported facts into schema-v2 manifests bound to source and input
+or inferred target layout as authoritative. Ordinary analysis never launches a
+compiler or build. The explicit `evidence` command family captures or
+normalizes exported facts into versioned manifests bound to source and input
 hashes:
 
 ```bash
@@ -204,6 +238,7 @@ swiftassist evidence generate-project project-spec.json \
   --output .swiftassist/project-evidence.json
 
 swiftassist evidence validate .swiftassist/compiler-evidence.json \
+  --kind compiler \
   --project-root .
 
 swiftassist evidence merge \

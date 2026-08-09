@@ -28,7 +28,7 @@ Schema v2 is an intentional compatibility break. StrictSwift rejects v1 configur
 | `enhanced_god_class` | `god-class` | Consolidated |
 | `enhanced_layered_dependencies` | `layered-dependencies` | Consolidated; rewritten as explicit configured layer policy |
 | `escaping_reference` | `escaping-reference` | Renamed |
-| `exclusive_access` | `exclusive-access` | Renamed |
+| `exclusive_access` | `exclusive-access` | Renamed; compiler evidence only, with the former syntax-heuristic options removed |
 | `fatal_error` | `fatal-error` | Renamed |
 | `fire-and-forget-task` | `fire-and-forget-task` | Unchanged; advisory |
 | `flaky_test_pattern` | `flaky-test-pattern` | Renamed |
