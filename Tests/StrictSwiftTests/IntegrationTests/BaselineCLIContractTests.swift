@@ -17,12 +17,12 @@ final class BaselineCLIContractTests: XCTestCase {
                 "--format", "json",
                 "--fail-on-error", "false",
             ],
-            workingDirectory: fixture.root
+            in: fixture.root
         )
 
         XCTAssertEqual(result.status, 0, result.stderr)
         let report = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any]
+            JSONSerialization.jsonObject(with: result.stdout) as? [String: Any]
         )
         XCTAssertEqual((report["violations"] as? [[String: Any]])?.count, 0)
     }
@@ -42,7 +42,7 @@ final class BaselineCLIContractTests: XCTestCase {
         )
 
         XCTAssertEqual(result.status, 0, result.stderr)
-        XCTAssertTrue(result.stdout.contains("No violations found"))
+        XCTAssertTrue(result.stdoutText.contains("No violations found"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
     }
 
@@ -119,7 +119,7 @@ final class BaselineCLIContractTests: XCTestCase {
             .appendingPathComponent("swiftassist-baseline-cli-\(UUID().uuidString)")
         let sources = root.appendingPathComponent("Sources/App")
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { await removeTemporaryItem(at: root) }
 
         let source = sources.appendingPathComponent("Fixture.swift")
         try "func requiredValue(_ value: Int?) -> Int { value! }\n".write(
@@ -139,7 +139,7 @@ final class BaselineCLIContractTests: XCTestCase {
         output: URL,
         workingDirectory: URL,
         additionalArguments: [String] = []
-    ) throws -> (status: Int32, stdout: String, stderr: String) {
+    ) throws -> CLIProcessResult {
         try runCLI(
             [
             "baseline",
@@ -147,38 +147,7 @@ final class BaselineCLIContractTests: XCTestCase {
             "--scope", "production",
             "--output", output.path,
             ] + additionalArguments,
-            workingDirectory: workingDirectory
+            in: workingDirectory
         )
-    }
-
-    private func runCLI(
-        _ arguments: [String],
-        workingDirectory: URL
-    ) throws -> (status: Int32, stdout: String, stderr: String) {
-        let process = Process()
-        process.executableURL = try swiftAssistExecutable()
-        process.arguments = arguments
-        process.currentDirectoryURL = workingDirectory
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-        try process.run()
-        process.waitUntilExit()
-        return (
-            process.terminationStatus,
-            String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
-            String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        )
-    }
-
-    private func swiftAssistExecutable() throws -> URL {
-        let executable = Bundle(for: Self.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("swiftassist")
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        return executable
     }
 }

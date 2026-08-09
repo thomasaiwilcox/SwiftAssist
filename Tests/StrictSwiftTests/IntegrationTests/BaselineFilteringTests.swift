@@ -125,6 +125,31 @@ final class BaselineFilteringTests: XCTestCase {
         XCTAssertTrue(ViolationBaselineIndex(baseline).contains(shifted, projectRoot: projectRoot))
     }
 
+    func testStructuralBaselineAcceptsPreFileQualifiedStableId() throws {
+        let violation = createMockViolation(
+            line: 10,
+            stableIdentityKey: "callable:Subject.evaluate(Int)"
+        )
+        let projectRoot = URL(fileURLWithPath: "/")
+        let current = ViolationFingerprint(violation: violation, projectRoot: projectRoot)
+        let legacyStableId = try XCTUnwrap(violation.legacyStructuralStableId)
+        XCTAssertNotEqual(current.stableId, legacyStableId)
+        let legacyStructural = ViolationFingerprint(
+            ruleId: current.ruleId,
+            file: current.file,
+            line: current.line,
+            fingerprint: current.fingerprint,
+            stableId: legacyStableId,
+            sourceRole: current.sourceRole
+        )
+
+        XCTAssertTrue(
+            ViolationBaselineIndex(
+                BaselineConfiguration(violations: [legacyStructural])
+            ).contains(violation, projectRoot: projectRoot)
+        )
+    }
+
     func testLegacyBaselineRetainsExactLineMatching() {
         let original = createMockViolation(line: 10, stableIdentityKey: "callable:Subject.evaluate(Int)")
         let shifted = createMockViolation(line: 14, stableIdentityKey: "callable:Subject.evaluate(Int)")
@@ -229,7 +254,7 @@ final class BaselineFilteringTests: XCTestCase {
 
         // Register cleanup
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
+            await removeTemporaryItem(at: fileURL)
         }
 
         return try SourceFile(url: fileURL)

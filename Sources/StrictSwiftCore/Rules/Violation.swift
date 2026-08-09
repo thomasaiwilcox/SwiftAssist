@@ -34,7 +34,7 @@ public struct Violation: Codable, Hashable, Sendable {
     public let duplication: DuplicationDecisionPacket?
     /// Typed family evidence for physical source recomposition.
     public let recomposition: RecompositionDecisionPacket?
-    /// Optional content-derived identity used by project-scoped findings.
+    /// Optional content-derived identity that is unique within the finding's portable file.
     public let stableIdentityKey: String?
     /// Classified deployment role. Nil decodes legacy cached findings as production.
     public let sourceRole: SourceRole?
@@ -82,7 +82,7 @@ public struct Violation: Codable, Hashable, Sendable {
         self.sourceRole = sourceRole
         self.targetName = targetName
     }
-    
+
     /// Whether this violation has an edit admitted by the automatic allowlist.
     public var hasAutoFix: Bool {
         structuredFixes.contains(where: AutomaticFixPolicy.canApply)
@@ -92,18 +92,18 @@ public struct Violation: Codable, Hashable, Sendable {
     public var hasStructuredSuggestions: Bool {
         !structuredFixes.isEmpty
     }
-    
+
     /// Get the preferred structured fix, if any
     public var preferredFix: StructuredFix? {
         return structuredFixes.first(where: { $0.isPreferred }) ?? structuredFixes.first
     }
-    
+
     /// Get only edits labelled behavior-equivalent. Automatic application still
     /// requires membership in `AutomaticFixPolicy.allowlistedRuleIDs`.
     public var equivalentFixes: [StructuredFix] {
         structuredFixes.filter { $0.safety == .equivalent }
     }
-    
+
     /// Stable identifier for this violation that persists across runs.
     /// Used for tracking feedback and correlating violations over time.
     /// Format: 16-character hex string derived from hash of key properties.
@@ -113,14 +113,29 @@ public struct Violation: Codable, Hashable, Sendable {
         // beginning at a conventional source root so modular projects do not
         // collapse every `Model.swift` into one identity, while checkouts in
         // different absolute directories still agree.
+        let fileIdentity = Self.portableFileIdentity(location.file)
         let input: String
-        let roleSuffix = sourceRole == .test ? "|test" : ""
         if let stableIdentityKey {
-            input = "\(ruleId)|\(stableIdentityKey)\(roleSuffix)"
+            input = "\(ruleId)|\(fileIdentity)|\(stableIdentityKey)\(stableRoleSuffix)"
         } else {
-            let fileIdentity = Self.portableFileIdentity(location.file)
-            input = "\(ruleId)|\(fileIdentity)|\(location.line)|\(location.column)|\(message)\(roleSuffix)"
+            input = "\(ruleId)|\(fileIdentity)|\(location.line)|\(location.column)|\(message)\(stableRoleSuffix)"
         }
+        return Self.stableHash(input)
+    }
+
+    /// Schema-2 baselines written before file-qualified structural IDs can
+    /// still match their exact file through `ViolationBaselineIndex`.
+    var legacyStructuralStableId: String? {
+        stableIdentityKey.map {
+            Self.stableHash("\(ruleId)|\($0)\(stableRoleSuffix)")
+        }
+    }
+
+    private var stableRoleSuffix: String {
+        sourceRole == .test ? "|test" : ""
+    }
+
+    private static func stableHash(_ input: String) -> String {
         let offsetBasis: UInt64 = 14695981039346656037
         let prime: UInt64 = 1099511628211
         var hashValue = offsetBasis
@@ -188,14 +203,14 @@ public struct ViolationBuilder {
         builder.suggestedFixes.append(fix)
         return builder
     }
-    
+
     /// Add a structured fix that can be automatically applied
     public func addStructuredFix(_ fix: StructuredFix) -> ViolationBuilder {
         var builder = self
         builder.structuredFixes.append(fix)
         return builder
     }
-    
+
     /// Add a structured fix using a builder closure
     public func addStructuredFix(
         title: String,
@@ -219,8 +234,8 @@ public struct ViolationBuilder {
         return builder
     }
 
-    /// Attach a content-derived identity for a project-scoped finding.
-    /// The key must distinguish separate constructs without using source offsets.
+    /// Attach a content-derived identity that is stable within one portable file.
+    /// The key must distinguish separate constructs in that file without using source offsets.
     public func stableIdentityKey(_ key: String) -> ViolationBuilder {
         var builder = self
         builder.stableIdentityKey = key

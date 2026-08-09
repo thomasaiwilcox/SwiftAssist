@@ -29,13 +29,26 @@ public final class MainActorBlockingRule: Rule {
     }
 }
 
-private struct BlockingCallInfo {
+struct BlockingCallInfo {
+    enum Family: String, Sendable {
+        case threadSleep
+        case posixSleep
+        case dataContents
+        case stringContents
+        case fileManager
+        case synchronousURLSession
+        case semaphoreWait
+        case dispatchGroupWait
+        case processWait
+    }
+
+    let family: Family
     let name: String
     let suggestion: String
     let asyncAlternative: String?
 }
 
-private enum SyntaxCallPath {
+enum SyntaxCallPath {
     static func components(of expression: ExprSyntax) -> [String] {
         if let reference = expression.as(DeclReferenceExprSyntax.self) {
             return [reference.baseName.text]
@@ -162,7 +175,7 @@ private struct MainActorIsolationTracker {
     }
 }
 
-private enum BlockingCallClassifier {
+enum BlockingCallClassifier {
     private static let fileManagerOperations: Set<String> = [
         "attributesOfItem", "contents", "contentsOfDirectory", "copyItem",
         "createDirectory", "createFile", "moveItem", "removeItem", "subpathsOfDirectory"
@@ -198,6 +211,7 @@ private enum BlockingCallClassifier {
         }
         guard isThreadSleep || isQualifiedPOSIXSleep else { return nil }
         return BlockingCallInfo(
+            family: isThreadSleep ? .threadSleep : .posixSleep,
             name: path.suffix(2).joined(separator: "."),
             suggestion: "Use Task.sleep or an async delay instead of blocking the main actor",
             asyncAlternative: "try await Task.sleep(for:)"
@@ -213,6 +227,7 @@ private enum BlockingCallClassifier {
             return nil
         }
         return BlockingCallInfo(
+            family: .dataContents,
             name: "Data(contentsOf:)",
             suggestion: "Use async URLSession for network requests, or load file data off the main actor",
             asyncAlternative: "try await URLSession.shared.data(from:)"
@@ -229,6 +244,7 @@ private enum BlockingCallClassifier {
         }
         guard hasContentsLabel else { return nil }
         return BlockingCallInfo(
+            family: .stringContents,
             name: "String(contentsOf:)",
             suggestion: "Load string contents off the main actor or use asynchronous file reading",
             asyncAlternative: nil
@@ -245,6 +261,7 @@ private enum BlockingCallClassifier {
             return nil
         }
         return BlockingCallInfo(
+            family: .fileManager,
             name: node.calledExpression.trimmedDescription,
             suggestion: "Perform FileManager operations off the main actor",
             asyncAlternative: nil
@@ -254,6 +271,7 @@ private enum BlockingCallClassifier {
     private static func identifySynchronousURLSession(path: [String]) -> BlockingCallInfo? {
         guard path.contains("URLSession"), path.last == "synchronousDataTask" else { return nil }
         return BlockingCallInfo(
+            family: .synchronousURLSession,
             name: "synchronousDataTask",
             suggestion: "Use async URLSession.data(from:) instead",
             asyncAlternative: "try await URLSession.shared.data(from:)"
@@ -271,6 +289,7 @@ private enum BlockingCallClassifier {
         let base = memberAccess.base?.trimmedDescription.lowercased() ?? ""
         if member == "wait", base.contains("semaphore") {
             return BlockingCallInfo(
+                family: .semaphoreWait,
                 name: "DispatchSemaphore.wait",
                 suggestion: "Avoid semaphores on MainActor; use async/await patterns instead",
                 asyncAlternative: nil
@@ -278,6 +297,7 @@ private enum BlockingCallClassifier {
         }
         if member == "wait", base.contains("group") {
             return BlockingCallInfo(
+                family: .dispatchGroupWait,
                 name: "DispatchGroup.wait",
                 suggestion: "Use async/await or DispatchGroup.notify instead of blocking wait",
                 asyncAlternative: nil
@@ -285,6 +305,7 @@ private enum BlockingCallClassifier {
         }
         if member == "waitUntilExit", base.contains("process") || base.contains("task") {
             return BlockingCallInfo(
+                family: .processWait,
                 name: "Process.waitUntilExit",
                 suggestion: "Run process operations off the main actor",
                 asyncAlternative: nil

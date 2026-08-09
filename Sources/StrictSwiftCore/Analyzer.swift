@@ -6,7 +6,7 @@ import SystemPackage
 /// Thread-safe holder for cached RuleEngine
 private actor RuleEngineCache {
     private var engine: RuleEngine?
-    
+
     func getOrCreate() throws -> RuleEngine {
         if let engine = engine {
             return engine
@@ -50,7 +50,7 @@ public final class Analyzer: Sendable {
         self.authoritativeSourceRole = sourceRole
         self.targetName = targetName
     }
-    
+
     /// Initialize with optional caching for incremental analysis
     public init(
         configuration: Configuration,
@@ -155,7 +155,7 @@ public final class Analyzer: Sendable {
             semanticStatuses: [role: semanticStatus]
         )
     }
-    
+
     /// Analyze with incremental caching support
     /// Returns violations and statistics about cache hits/misses
     public func analyzeIncremental(paths: [String]) async throws -> IncrementalAnalysisResult {
@@ -229,10 +229,10 @@ public final class Analyzer: Sendable {
                 semanticStatuses: result.semanticStatuses
             )
         }
-        
+
         // Load cache from disk
         try await cache.load()
-        
+
         let prepared = try await prepareAnalysis(snapshot: snapshot, role: role)
         var partition = await partitionCache(
             for: prepared.includedFiles,
@@ -243,7 +243,7 @@ public final class Analyzer: Sendable {
             context: prepared.context,
             cache: cache
         )
-        
+
         // Cross-file rules are not stored in per-file cache entries. Re-run
         // only that small rule subset against the full project so a fully
         // cached run cannot silently lose project-graph findings.
@@ -254,9 +254,9 @@ public final class Analyzer: Sendable {
         let crossFileRuleIds = crossFileRuleIdentifiers
         partition.violations.removeAll { crossFileRuleIds.contains($0.ruleId) }
         newViolations.append(contentsOf: crossFileViolations)
-        
+
         let allViolations = deduplicatedAndSorted(partition.violations + newViolations)
-        
+
         // Apply baseline filtering if configured
         let finalViolations: [Violation]
         if let baseline = configuration.baseline {
@@ -264,18 +264,18 @@ public final class Analyzer: Sendable {
         } else {
             finalViolations = allViolations
         }
-        
+
         // Persist cache
         try await cache.save()
-        
+
         // Log semantic resolution statistics
         await semanticCoordinator.logStatistics(context: prepared.context)
         let semanticStatus = try await semanticCoordinator.finalize(context: prepared.context)
-        
+
         let totalFiles = prepared.includedFiles.count
         let cachedFiles = totalFiles - partition.filesToAnalyze.count
         let hitRate = totalFiles > 0 ? Double(cachedFiles) / Double(totalFiles) : 0.0
-        
+
         return IncrementalAnalysisResult(
             violations: finalViolations,
             cachedFileCount: cachedFiles,
@@ -372,7 +372,7 @@ public final class Analyzer: Sendable {
         }
         return violations
     }
-    
+
     /// Rules that require cross-file analysis and can't be cached per-file
     /// NOTE: These must match the actual rule IDs (hyphenated format for dead-code)
     private var crossFileRuleIdentifiers: Set<String> {
@@ -405,7 +405,7 @@ public final class Analyzer: Sendable {
             "apple-persistence-configuration"
         ]
     }
-    
+
     /// Analyze only cross-file rules that require full project context
     private func analyzeCrossFileRules(
         files: [SourceFile],
@@ -483,7 +483,7 @@ public final class Analyzer: Sendable {
     private func deduplicatedAndSorted(_ violations: [Violation]) -> [Violation] {
         ViolationOrdering.deduplicated(violations)
     }
-    
+
     // MARK: - Evidence Initialization
 
     private func validateRequiredCapabilities(in context: AnalysisContext) throws {
@@ -511,7 +511,12 @@ public final class Analyzer: Sendable {
             from: evidenceURL,
             projectRoot: context.projectRoot,
             sourceFiles: sourceFiles,
-            compilerRuleIds: compilerRuleIds
+            compilerRuleIds: compilerRuleIds,
+            semanticBuildPath: configuration.semanticBuildPath.map { path in
+                path.hasPrefix("/")
+                    ? URL(fileURLWithPath: path)
+                    : context.projectRoot.appendingPathComponent(path)
+            }
         )
         context.setCompilerEvidence(store)
 
@@ -569,13 +574,13 @@ public final class Analyzer: Sendable {
             ruleSources: requiredRuleSources
         )
     }
-    
+
 }
 
 /// Errors related to semantic analysis
 public enum SemanticAnalysisError: Error, LocalizedError {
     case strictModeUnsatisfied(String)
-    
+
     public var errorDescription: String? {
         switch self {
         case .strictModeUnsatisfied(let message):
@@ -642,7 +647,7 @@ public struct IncrementalAnalysisResult: Sendable {
         self.semanticStatus = semanticStatus
         self.semanticStatuses = semanticStatuses
     }
-    
+
     public var totalFileCount: Int {
         cachedFileCount + analyzedFileCount
     }

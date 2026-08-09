@@ -340,12 +340,7 @@ public final class OwnershipGraph: @unchecked Sendable {
             rhs.from, rhs.to, rhs.type.rawValue,
             rhs.location.file.path, rhs.location.line, rhs.location.column
         )
-        if left.0 != right.0 { return left.0 < right.0 }
-        if left.1 != right.1 { return left.1 < right.1 }
-        if left.2 != right.2 { return left.2 < right.2 }
-        if left.3 != right.3 { return left.3 < right.3 }
-        if left.4 != right.4 { return left.4 < right.4 }
-        return left.5 < right.5
+        return left < right
     }
 
 }

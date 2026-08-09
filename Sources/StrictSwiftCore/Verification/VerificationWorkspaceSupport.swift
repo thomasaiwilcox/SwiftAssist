@@ -183,19 +183,23 @@ private struct VerificationOutputCapture {
             .appendingPathComponent("strictswift-command-\(UUID().uuidString).log")
         guard FileManager.default.createFile(atPath: url.path, contents: nil),
               let handle = try? FileHandle(forWritingTo: url) else {
+            // best-effort: creation already failed and the UUID-scoped file is disposable
             try? FileManager.default.removeItem(at: url)
             return nil
         }
         return Self(url: url, handle: handle)
     }
 
-    func read() -> String {
-        try? handle.synchronize()
-        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    func read() throws -> String {
+        // The child has exited before this is called, so the shared file
+        // descriptor's bytes are visible without an fsync durability barrier.
+        try String(contentsOf: url, encoding: .utf8)
     }
 
     func cleanup() {
+        // best-effort: capture teardown must not replace the command result
         try? handle.close()
+        // best-effort: the UUID-scoped temporary capture is disposable
         try? FileManager.default.removeItem(at: url)
     }
 }
@@ -252,9 +256,18 @@ enum VerificationProcessRunner {
             semaphore: completion,
             timeoutSeconds: max(0, timeoutSeconds)
         )
+        let output: String
+        do {
+            output = try capture.read()
+        } catch {
+            return failure(
+                "Unable to read verification command output: \(error.localizedDescription)",
+                startedAt: start
+            )
+        }
         return VerificationProcessResult(
             exitCode: timedOut ? -2 : process.terminationStatus,
-            output: capture.read(),
+            output: output,
             durationSeconds: Date().timeIntervalSince(start),
             timedOut: timedOut
         )
@@ -404,6 +417,7 @@ final class VerificationWorkspace {
                         workingDirectory: repositoryRoot,
                         timeoutSeconds: 120
                     )
+                    // best-effort: preserve the materialization failure over temporary cleanup
                     try? FileManager.default.removeItem(at: container)
                     throw error
                 }
@@ -411,6 +425,7 @@ final class VerificationWorkspace {
         }
 
         guard overlayCurrentContent else {
+            // best-effort: preserve the unsupported-revision failure over temporary cleanup
             try? FileManager.default.removeItem(at: container)
             throw RecompositionError.transactionFailed(
                 "cannot materialise revision '\(revision)' because the project is not in a usable Git worktree"
@@ -439,6 +454,7 @@ final class VerificationWorkspace {
                 timeoutSeconds: 120
             )
         }
+        // best-effort: cleanup must not replace the verification result already produced
         try? FileManager.default.removeItem(at: container)
     }
 
@@ -447,8 +463,10 @@ final class VerificationWorkspace {
         return try Dictionary(
             uniqueKeysWithValues: entries.compactMap { relativePath, isDirectory in
                 guard !isDirectory else { return nil }
-                let data = try Data(contentsOf: root.appendingPathComponent(relativePath))
-                return (relativePath, SHA256Digest.hexDigest(data))
+                let digest = try SHA256Digest.hexDigest(
+                    contentsOf: root.appendingPathComponent(relativePath)
+                )
+                return (relativePath, digest)
             }
         )
     }
@@ -475,7 +493,7 @@ final class VerificationWorkspace {
             for relativePath in destinationEntries.keys
             where sourceEntries[relativePath] == nil {
                 let url = destination.appendingPathComponent(relativePath)
-                try? FileManager.default.removeItem(at: url)
+                try FileManager.default.removeItem(at: url)
             }
         }
 

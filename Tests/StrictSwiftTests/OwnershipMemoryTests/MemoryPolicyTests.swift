@@ -3,6 +3,23 @@ import Foundation
 import XCTest
 
 final class MemoryPolicyTests: XCTestCase {
+    func testRejectsOversizedPolicyBeforeYAMLDecoding() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policyURL = root.appendingPathComponent("memory.yml")
+        try writeSparseFile(
+            at: policyURL,
+            byteCount: StructuredDocumentLimits.control + 1
+        )
+
+        XCTAssertThrowsError(try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)) {
+            XCTAssertEqual(
+                $0 as? MemoryPolicyError,
+                .invalidDocument("policy exceeds 2 MiB")
+            )
+        }
+    }
+
     func testLoadsStrictPolicyWithDocumentedDefaultsAndLifecycleRoots() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

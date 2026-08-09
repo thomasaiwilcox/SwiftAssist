@@ -102,13 +102,17 @@ struct ScaffoldSwiftUIFeatureRecipe: TransformationRecipe {
             intent: intent,
             snapshot: snapshot,
             policy: policy,
-            output: output,
-            content: source,
-            ownership: ownership,
-            affectedSymbols: ["\(name)Model", "\(name)View"],
-            approvalID: "swiftui-feature-scaffold",
-            approvalReason: "The source-of-truth lifetime, injected domain action, title and UI action are explicit.",
-            introducedTypes: 2
+            output: ManagedSourceOutput(
+                path: output,
+                content: source,
+                ownership: ownership,
+                affectedSymbols: ["\(name)Model", "\(name)View"],
+                introducedTypes: 2
+            ),
+            approval: TransformationApprovalRequirement(
+                id: "swiftui-feature-scaffold",
+                reason: "The source-of-truth lifetime, injected domain action, title and UI action are explicit."
+            )
         )
     }
 

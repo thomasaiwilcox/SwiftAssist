@@ -16,15 +16,15 @@ private final class LoggerState: @unchecked Sendable {
     /// Using NSLock for Linux compatibility
     private let lock = NSLock()
     #endif
-    
+
     /// Backing storage for log level (can be changed at runtime)
     private var _minLevel: StrictSwiftLogger.Level?
-    
+
     /// The shared instance - this is immutable after initialization
     static let shared = LoggerState()
-    
+
     private init() {}
-    
+
     /// Get or set the current minimum level
     var minLevel: StrictSwiftLogger.Level? {
         get {
@@ -63,13 +63,13 @@ public enum StrictSwiftLogger: Sendable {
             lhs.rawValue < rhs.rawValue
         }
     }
-    
+
+    // strictswift:ignore global-state -- Intentional: logger level must be globally accessible
     /// Current minimum log level
     /// Can be set via:
     /// 1. setMinLevel() at runtime (highest priority)
     /// 2. STRICTSWIFT_LOG_LEVEL environment variable
     /// 3. Default: .warning
-    // strictswift:ignore global-state -- Intentional: logger level must be globally accessible
     public static var minLevel: Level {
         get {
             if let level = LoggerState.shared.minLevel { return level }
@@ -79,17 +79,17 @@ public enum StrictSwiftLogger: Sendable {
             LoggerState.shared.minLevel = newValue
         }
     }
-    
+
     /// Set minimum log level programmatically
     public static func setMinLevel(_ level: Level) {
         minLevel = level
     }
-    
+
     /// Enable verbose/debug logging
     public static func enableVerbose() {
         minLevel = .debug
     }
-    
+
     private static func levelFromEnvironment() -> Level {
         if let envLevel = ProcessInfo.processInfo.environment["STRICTSWIFT_LOG_LEVEL"]?.lowercased() {
             switch envLevel {

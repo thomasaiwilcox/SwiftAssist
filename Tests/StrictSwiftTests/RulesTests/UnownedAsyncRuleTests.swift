@@ -2,33 +2,27 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class UnownedAsyncRuleTests: XCTestCase {
-    
+
     private var rule: UnownedAsyncRule!
-    
+
     override func setUp() {
         super.setUp()
         rule = UnownedAsyncRule()
     }
-    
+
     // MARK: - Test Helpers
-    
+
     private func analyze(_ source: String) async throws -> [Violation] {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
+        let (tempDir, sourceFile) = try makeTemporarySourceFixture(source: source)
+        defer { removeTemporarySourceFixture(at: tempDir) }
         let config = Configuration.loadCritical()
         let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
+
         return await rule.analyze(sourceFile, in: context)
     }
-    
+
     // MARK: - Detection Tests
-    
+
     func testDetectsUnownedSelfInTask() async throws {
         let source = """
         class ViewModel {
@@ -37,18 +31,18 @@ final class UnownedAsyncRuleTests: XCTestCase {
                     self.process()
                 }
             }
-            
+
             func process() {}
         }
         """
-        
+
         let violations = try await analyze(source)
-        
+
         XCTAssertEqual(violations.count, 1)
         XCTAssertEqual(violations.first?.ruleId, "unowned-async")
         XCTAssertEqual(violations.first?.severity, .error) // Should be error severity
     }
-    
+
     func testDetectsUnownedSelfInTaskDetached() async throws {
         let source = """
         class ViewModel {
@@ -57,17 +51,17 @@ final class UnownedAsyncRuleTests: XCTestCase {
                     self.process()
                 }
             }
-            
+
             func process() {}
         }
         """
-        
+
         let violations = try await analyze(source)
-        
+
         XCTAssertEqual(violations.count, 1)
         XCTAssertEqual(violations.first?.ruleId, "unowned-async")
     }
-    
+
     func testAllowsWeakSelfInTask() async throws {
         let source = """
         class ViewModel {
@@ -76,38 +70,38 @@ final class UnownedAsyncRuleTests: XCTestCase {
                     self?.process()
                 }
             }
-            
+
             func process() {}
         }
         """
-        
+
         let violations = try await analyze(source)
-        
+
         XCTAssertTrue(violations.isEmpty)
     }
-    
+
     func testAllowsUnownedSelfInNonAsyncContext() async throws {
         let source = """
         class ViewModel {
             var handler: (() -> Void)?
-            
+
             func setup() {
                 // Regular closure, not async - unowned is fine here
                 handler = { [unowned self] in
                     self.process()
                 }
             }
-            
+
             func process() {}
         }
         """
-        
+
         let violations = try await analyze(source)
-        
+
         // Should not flag unowned in non-async closures
         XCTAssertTrue(violations.isEmpty)
     }
-    
+
     func testDetectsUnownedInDispatchAsync() async throws {
         let source = """
         class ViewModel {
@@ -116,16 +110,16 @@ final class UnownedAsyncRuleTests: XCTestCase {
                     self.process()
                 }
             }
-            
+
             func process() {}
         }
         """
-        
+
         let violations = try await analyze(source)
-        
+
         XCTAssertEqual(violations.count, 1)
     }
-    
+
     func testProvidesStructuredFix() async throws {
         let source = """
         class ViewModel {
@@ -134,18 +128,18 @@ final class UnownedAsyncRuleTests: XCTestCase {
                     self.process()
                 }
             }
-            
+
             func process() {}
         }
         """
-        
+
         let violations = try await analyze(source)
-        
+
         XCTAssertEqual(violations.count, 1)
         XCTAssertFalse(violations.first?.structuredFixes.isEmpty ?? true)
         XCTAssertEqual(violations.first?.structuredFixes.first?.kind, .replace)
     }
-    
+
     func testErrorSeverity() async throws {
         let source = """
         class ViewModel {
@@ -157,9 +151,9 @@ final class UnownedAsyncRuleTests: XCTestCase {
             func process() {}
         }
         """
-        
+
         let violations = try await analyze(source)
-        
+
         // This rule should use .error severity since it's a crash risk
         XCTAssertEqual(violations.first?.severity, .error)
     }

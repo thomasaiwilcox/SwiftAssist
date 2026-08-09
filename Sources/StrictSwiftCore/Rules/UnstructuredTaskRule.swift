@@ -41,29 +41,36 @@ private final class UnstructuredTaskVisitor: SyntaxAnyVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         // Only check actual function call expressions
         let calledExpr = node.calledExpression.trimmedDescription
-        
+
         // Check if this is a Task call (not Task.detached, TaskGroup, etc.)
         guard calledExpr == "Task" || calledExpr == "Task.init" else {
             return .visitChildren
         }
-        
+
         // This is a standalone Task { } or Task.init() call
         // Check if it's followed by .value (which makes it structured)
         if let parent = node.parent, parent.description.contains("}.value") {
             return .visitChildren
         }
-        
+
+        // A bound handle gives the surrounding code an ownership point from
+        // which it can await or cancel the task. Syntax alone cannot call that
+        // task unowned; lifecycle rules can inspect how the handle is used.
+        if hasBoundTaskHandle(node) {
+            return .visitChildren
+        }
+
         // Check if this is inside a withTaskGroup (structured concurrency)
         var ancestor = node.parent
         while let current = ancestor {
             let description = current.trimmedDescription
-            if description.hasPrefix("withTaskGroup") || 
+            if description.hasPrefix("withTaskGroup") ||
                description.hasPrefix("withThrowingTaskGroup") {
                 return .visitChildren
             }
             ancestor = current.parent
         }
-        
+
         // Check for justification comments that explain why unstructured Task is intentional
         // Common patterns: fire-and-forget, deprecated bridging, intentional detachment
         let leadingTrivia = node.leadingTrivia.description.lowercased()
@@ -91,5 +98,19 @@ private final class UnstructuredTaskVisitor: SyntaxAnyVisitor {
 
         violations.append(violation)
         return .skipChildren
+    }
+
+    private func hasBoundTaskHandle(_ node: FunctionCallExprSyntax) -> Bool {
+        var ancestor = node.parent
+        while let current = ancestor {
+            if let initializer = current.as(InitializerClauseSyntax.self),
+               let binding = initializer.parent?.as(PatternBindingSyntax.self),
+               let pattern = binding.pattern.as(IdentifierPatternSyntax.self) {
+                return pattern.identifier.text != "_"
+            }
+            if current.is(CodeBlockItemSyntax.self) { return false }
+            ancestor = current.parent
+        }
+        return false
     }
 }

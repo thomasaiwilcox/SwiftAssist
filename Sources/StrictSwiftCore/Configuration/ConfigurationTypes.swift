@@ -177,6 +177,7 @@ extension ConfigurationValue {
 
     /// Create from Any value (for configuration API)
     public static func from(_ value: Any) -> ConfigurationValue {
+        // strictswift:ignore dynamic-cast -- This public adapter closes an explicitly untyped configuration boundary into ConfigurationValue.
         if let stringValue = value as? String {
             return .stringValue(stringValue)
         } else if let intValue = value as? Int {

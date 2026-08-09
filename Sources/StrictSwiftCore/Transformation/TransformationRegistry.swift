@@ -123,7 +123,7 @@ public struct TransformationRegistry: Sendable {
         var byID: [String: any TransformationRecipe] = [:]
         for recipe in recipes {
             let descriptor = recipe.descriptor
-            guard Self.isKebabCase(descriptor.id) else {
+            guard TransformationIdentifier.isValidRecipeIdentifier(descriptor.id) else {
                 throw TransformationRegistryError.invalidIdentifier(descriptor.id)
             }
             guard descriptor.version > 0 else {
@@ -267,11 +267,4 @@ public struct TransformationRegistry: Sendable {
         descriptors = recipes.map(\.descriptor).sorted { $0.versionedID < $1.versionedID }
     }
 
-    private static func isKebabCase(_ value: String) -> Bool {
-        guard !value.isEmpty,
-              value.first?.isLowercase == true,
-              value.last?.isLetter == true || value.last?.isNumber == true,
-              !value.contains("--") else { return false }
-        return value.allSatisfy { $0.isLowercase || $0.isNumber || $0 == "-" }
-    }
 }

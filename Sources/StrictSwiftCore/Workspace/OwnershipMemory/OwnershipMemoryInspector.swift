@@ -129,7 +129,10 @@ public struct OwnershipMemoryInspector: Sendable {
         policy: OwnershipMemoryPolicyReference? = nil
     ) throws -> OwnershipMemoryInspectionPacket {
         guard maximumItems > 0 else {
-            throw WorkspaceError.invalidReportBudget(maximumItems)
+            throw WorkspaceError.invalidMaximumItems(maximumItems)
+        }
+        guard maximumDepth > 0 else {
+            throw WorkspaceError.invalidMaximumDepth(maximumDepth)
         }
         let matched = try resolve(subject: subject, in: snapshot)
         let incident = (
@@ -146,7 +149,13 @@ public struct OwnershipMemoryInspector: Sendable {
             : []
         let reportEdges: [OwnershipEdge]
         if kind == .retention {
-            reportEdges = Array(paths.flatMap(\.edges).uniqued(by: \OwnershipEdge.id).prefix(maximumItems * max(1, maximumDepth)))
+            let product = maximumItems.multipliedReportingOverflow(by: maximumDepth)
+            let maximumEdges = product.overflow ? Int.max : product.partialValue
+            reportEdges = Array(
+                paths.flatMap(\.edges)
+                    .uniqued(by: \OwnershipEdge.id)
+                    .prefix(maximumEdges)
+            )
         } else {
             reportEdges = Array(incident.prefix(maximumItems))
         }

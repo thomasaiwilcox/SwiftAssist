@@ -230,6 +230,27 @@ struct BoundedOwnershipMemoryRecipe: TransformationRecipe {
     }
 
     private func renderedInsertion(_ intent: TransformationIntent) throws -> BoundedSourceInsertion {
+        let site = try insertionSite(intent)
+        let policy: RenderedPolicy
+        switch kind {
+        case .strictMemorySafety:
+            policy = try strictMemorySafetyPolicy(intent, site: site)
+        case .reserveCapacity:
+            policy = try reserveCapacityPolicy(intent, indentation: site.indentation)
+        case .clearTransientStorage:
+            policy = try clearTransientStoragePolicy(intent, indentation: site.indentation)
+        case .boundCacheStorage:
+            policy = try boundCacheStoragePolicy(intent, indentation: site.indentation)
+        }
+        return BoundedSourceInsertion(
+            path: site.path,
+            anchor: site.anchor,
+            insertion: policy.insertion,
+            affectedSymbol: policy.affectedSymbol
+        )
+    }
+
+    private func insertionSite(_ intent: TransformationIntent) throws -> InsertionSite {
         guard let path = intent.string("site.path"),
               let anchor = intent.string("site.anchor") else {
             throw TransformationError.invalidIntent("site.path and site.anchor are required")
@@ -240,69 +261,130 @@ struct BoundedOwnershipMemoryRecipe: TransformationRecipe {
         }
         let indentation = intent.string("site.indentation") ?? "    "
         try SyntaxRecipeSupport.validateIndentation(indentation, field: "site.indentation")
-        let rendered: String
-        let symbol: String
-        switch kind {
-        case .strictMemorySafety:
-            guard path.hasSuffix("project.pbxproj"), let target = intent.string("target.name") else {
-                throw TransformationError.invalidIntent("strict memory safety requires target.name and a project.pbxproj site")
-            }
-            rendered = "\n\(indentation)SWIFT_STRICT_MEMORY_SAFETY = YES;"
-            symbol = target
-        case .reserveCapacity:
-            guard let collection = intent.string("collection.name"),
-                  let bound = intent.string("collection.bound") else {
-                throw TransformationError.invalidIntent("collection.name and collection.bound are required")
-            }
-            try SyntaxRecipeSupport.validateIdentifier(collection, field: "collection.name")
-            try SyntaxRecipeSupport.validateExpression(bound, field: "collection.bound")
-            rendered = "\n\(indentation)\(collection).reserveCapacity(\(bound))"
-            symbol = collection
-        case .clearTransientStorage:
-            guard let property = intent.string("storage.property"),
-                  let action = intent.string("storage.action"),
-                  let event = intent.string("lifecycle.event") else {
-                throw TransformationError.invalidIntent("storage property/action and lifecycle.event are required")
-            }
-            try SyntaxRecipeSupport.validateIdentifier(property, field: "storage.property")
-            try SyntaxRecipeSupport.validateIdentifier(event, field: "lifecycle.event")
-            if action == "nil" {
-                rendered = "\n\(indentation)\(property) = nil"
-            } else {
-                let retain = (intent.string("storage.capacity") ?? "release") == "retain"
-                rendered = "\n\(indentation)\(property).removeAll(keepingCapacity: \(retain))"
-            }
-            symbol = "\(event).\(property)"
-        case .boundCacheStorage:
-            guard let property = intent.string("cache.property"),
-                  let cache = intent.object("cache") else {
-                throw TransformationError.invalidIntent("cache.property is required")
-            }
-            try SyntaxRecipeSupport.validateIdentifier(property, field: "cache.property")
-            let count = cache["maximumCount"].flatMap { value -> Int? in
-                if case .integer(let number) = value { return number }
-                return nil
-            }
-            let cost = cache["maximumCostBytes"].flatMap { value -> Int? in
-                if case .integer(let number) = value { return number }
-                return nil
-            }
-            guard count != nil || cost != nil,
-                  (count.map { $0 > 0 } ?? true), (cost.map { $0 > 0 } ?? true) else {
-                throw TransformationError.invalidIntent("cache requires a positive maximumCount or maximumCostBytes")
-            }
-            var lines: [String] = []
-            if let count { lines.append("\(property).countLimit = \(count)") }
-            if let cost { lines.append("\(property).totalCostLimit = \(cost)") }
-            rendered = lines.map { "\n\(indentation)\($0)" }.joined()
-            symbol = property
+        return InsertionSite(path: path, anchor: anchor, indentation: indentation)
+    }
+
+    private func strictMemorySafetyPolicy(
+        _ intent: TransformationIntent,
+        site: InsertionSite
+    ) throws -> RenderedPolicy {
+        guard site.path.hasSuffix("project.pbxproj"),
+              let target = intent.string("target.name"),
+              !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TransformationError.invalidIntent(
+                "strict memory safety requires target.name and a project.pbxproj site"
+            )
         }
-        return BoundedSourceInsertion(
-            path: path,
-            anchor: anchor,
-            insertion: rendered,
-            affectedSymbol: symbol
+        return RenderedPolicy(
+            insertion: "\n\(site.indentation)SWIFT_STRICT_MEMORY_SAFETY = YES;",
+            affectedSymbol: target
         )
+    }
+
+    private func reserveCapacityPolicy(
+        _ intent: TransformationIntent,
+        indentation: String
+    ) throws -> RenderedPolicy {
+        guard let collection = intent.string("collection.name"),
+              let bound = intent.string("collection.bound") else {
+            throw TransformationError.invalidIntent(
+                "collection.name and collection.bound are required"
+            )
+        }
+        try SyntaxRecipeSupport.validateIdentifier(collection, field: "collection.name")
+        try SyntaxRecipeSupport.validateExpression(bound, field: "collection.bound")
+        return RenderedPolicy(
+            insertion: "\n\(indentation)\(collection).reserveCapacity(\(bound))",
+            affectedSymbol: collection
+        )
+    }
+
+    private func clearTransientStoragePolicy(
+        _ intent: TransformationIntent,
+        indentation: String
+    ) throws -> RenderedPolicy {
+        guard let property = intent.string("storage.property"),
+              let action = intent.string("storage.action"),
+              let event = intent.string("lifecycle.event") else {
+            throw TransformationError.invalidIntent(
+                "storage property/action and lifecycle.event are required"
+            )
+        }
+        guard action == "nil" || action == "remove-all" else {
+            throw TransformationError.invalidIntent(
+                "storage.action must be 'nil' or 'remove-all'"
+            )
+        }
+        let capacity = intent.string("storage.capacity") ?? "release"
+        guard capacity == "release" || capacity == "retain" else {
+            throw TransformationError.invalidIntent(
+                "storage.capacity must be 'release' or 'retain'"
+            )
+        }
+        try SyntaxRecipeSupport.validateIdentifier(property, field: "storage.property")
+        try SyntaxRecipeSupport.validateIdentifier(event, field: "lifecycle.event")
+        let insertion = action == "nil"
+            ? "\n\(indentation)\(property) = nil"
+            : "\n\(indentation)\(property).removeAll(keepingCapacity: \(capacity == "retain"))"
+        return RenderedPolicy(
+            insertion: insertion,
+            affectedSymbol: "\(event).\(property)"
+        )
+    }
+
+    private func boundCacheStoragePolicy(
+        _ intent: TransformationIntent,
+        indentation: String
+    ) throws -> RenderedPolicy {
+        guard let property = intent.string("cache.property"),
+              let eviction = intent.string("cache.eviction"),
+              !eviction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let memoryPressure = intent.string("cache.memoryPressure"),
+              !memoryPressure.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let cache = intent.object("cache") else {
+            throw TransformationError.invalidIntent(
+                "cache.property, cache.eviction, and cache.memoryPressure are required"
+            )
+        }
+        try SyntaxRecipeSupport.validateIdentifier(property, field: "cache.property")
+        let count = try optionalInteger("maximumCount", in: cache)
+        let cost = try optionalInteger("maximumCostBytes", in: cache)
+        guard count != nil || cost != nil,
+              count.map({ $0 > 0 }) ?? true,
+              cost.map({ $0 > 0 }) ?? true else {
+            throw TransformationError.invalidIntent(
+                "cache requires a positive maximumCount or maximumCostBytes"
+            )
+        }
+        var lines: [String] = []
+        if let count { lines.append("\(property).countLimit = \(count)") }
+        if let cost { lines.append("\(property).totalCostLimit = \(cost)") }
+        return RenderedPolicy(
+            insertion: lines.map { "\n\(indentation)\($0)" }.joined(),
+            affectedSymbol: property
+        )
+    }
+
+    private func optionalInteger(
+        _ key: String,
+        in object: [String: IntentValue]
+    ) throws -> Int? {
+        guard let value = object[key] else { return nil }
+        guard case .integer(let number) = value else {
+            throw TransformationError.invalidIntent("cache.\(key) must be an integer")
+        }
+        return number
+    }
+
+    private struct InsertionSite {
+        let path: String
+        let anchor: String
+        let indentation: String
+    }
+
+    private struct RenderedPolicy {
+        let insertion: String
+        let affectedSymbol: String
     }
 
     private var approvalID: String {

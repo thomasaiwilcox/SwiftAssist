@@ -131,6 +131,7 @@ private final class Fixture {
     }
 
     func remove() {
+        // best-effort: fixture teardown must not replace the test result
         try? FileManager.default.removeItem(at: root)
     }
 }

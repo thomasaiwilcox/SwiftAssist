@@ -89,6 +89,7 @@ final class RecompositionFixture {
     }
 
     func remove() {
+        // best-effort: fixture teardown must not replace the test result
         try? FileManager.default.removeItem(at: root)
     }
 }

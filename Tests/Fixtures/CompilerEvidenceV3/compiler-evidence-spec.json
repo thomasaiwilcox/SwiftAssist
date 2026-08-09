@@ -1,0 +1,21 @@
+{
+  "schema": 3,
+  "format": "strictswift-compiler-evidence-spec",
+  "producer": "swiftassist-fixture/resolved-call-adapter",
+  "diagnosticMappings": [],
+  "invocations": [
+    {
+      "id": "compile-App",
+      "moduleName": "App",
+      "compilerVersion": "Swift 6.3 fixture",
+      "arguments": "Exports/arguments.json",
+      "diagnostics": "Exports/diagnostics.txt",
+      "exitStatus": 0,
+      "diagnosticsComplete": true,
+      "resolvedCalls": "Exports/resolved-calls.json",
+      "resolvedCallsComplete": true,
+      "sources": ["Sources/App.swift"],
+      "coveredRuleIds": ["main-actor-blocking"]
+    }
+  ]
+}

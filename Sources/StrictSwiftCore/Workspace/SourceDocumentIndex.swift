@@ -474,6 +474,17 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
         let returnTypeSpelling: String?
     }
 
+    private struct HeaderMetadata {
+        var sourceEnd: AbsolutePosition? = nil
+        var linePosition: AbsolutePosition? = nil
+        var argumentLabels: [String] = []
+        var inheritedTypeSpellings: [String] = []
+        var isAsync = false
+        var isThrowing = false
+        var isMutable = false
+        var returnTypeSpelling: String? = nil
+    }
+
     private let bytes: [UInt8]
     private let converter: SourceLocationConverter
     private var values: [String: Shape] = [:]
@@ -489,72 +500,143 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.class, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
-               inherited: inherited(node.inheritanceClause))
+        record(
+            .class,
+            node.name.text,
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+                inheritedTypeSpellings: inherited(node.inheritanceClause)
+            )
+        )
         return .visitChildren
     }
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.struct, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
-               inherited: inherited(node.inheritanceClause))
+        record(
+            .struct,
+            node.name.text,
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+                inheritedTypeSpellings: inherited(node.inheritanceClause)
+            )
+        )
         return .visitChildren
     }
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.enum, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
-               inherited: inherited(node.inheritanceClause))
+        record(
+            .enum,
+            node.name.text,
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+                inheritedTypeSpellings: inherited(node.inheritanceClause)
+            )
+        )
         return .visitChildren
     }
     override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.protocol, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
-               inherited: inherited(node.inheritanceClause))
+        record(
+            .protocol,
+            node.name.text,
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+                inheritedTypeSpellings: inherited(node.inheritanceClause)
+            )
+        )
         return .visitChildren
     }
     override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.actor, node.name.text, node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
-               inherited: inherited(node.inheritanceClause))
+        record(
+            .actor,
+            node.name.text,
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+                inheritedTypeSpellings: inherited(node.inheritanceClause)
+            )
+        )
         return .visitChildren
     }
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.extension, sourceText(node.extendedType), node, end: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
-               inherited: inherited(node.inheritanceClause))
+        record(
+            .extension,
+            sourceText(node.extendedType),
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.memberBlock.leftBrace.positionAfterSkippingLeadingTrivia,
+                inheritedTypeSpellings: inherited(node.inheritanceClause)
+            )
+        )
         return .visitChildren
     }
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         record(
-            .function, node.name.text, node, end: node.body?.leftBrace.positionAfterSkippingLeadingTrivia,
-            argumentLabels: labels(node.signature.parameterClause.parameters),
-            isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil,
-            isThrowing: node.signature.effectSpecifiers?.throwsClause != nil,
-            returnType: node.signature.returnClause.map { sourceText($0.type) }
+            .function,
+            node.name.text,
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.body?.leftBrace.positionAfterSkippingLeadingTrivia,
+                argumentLabels: labels(node.signature.parameterClause.parameters),
+                isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil,
+                isThrowing: node.signature.effectSpecifiers?.throwsClause != nil,
+                returnTypeSpelling: node.signature.returnClause.map { sourceText($0.type) }
+            )
         )
         return .skipChildren
     }
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         record(
-            .initializer, "init", node, end: node.body?.leftBrace.positionAfterSkippingLeadingTrivia,
-            argumentLabels: labels(node.signature.parameterClause.parameters),
-            isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil,
-            isThrowing: node.signature.effectSpecifiers?.throwsClause != nil
+            .initializer,
+            "init",
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.body?.leftBrace.positionAfterSkippingLeadingTrivia,
+                argumentLabels: labels(node.signature.parameterClause.parameters),
+                isAsync: node.signature.effectSpecifiers?.asyncSpecifier != nil,
+                isThrowing: node.signature.effectSpecifiers?.throwsClause != nil
+            )
         )
         return .skipChildren
     }
     override func visit(_ node: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.deinitializer, "deinit", node, end: node.body?.leftBrace.positionAfterSkippingLeadingTrivia)
+        record(
+            .deinitializer,
+            "deinit",
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.body?.leftBrace.positionAfterSkippingLeadingTrivia
+            )
+        )
         return .skipChildren
     }
     override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
         record(
-            .subscript, "subscript", node, end: node.accessorBlock?.leftBrace.positionAfterSkippingLeadingTrivia,
-            argumentLabels: labels(node.parameterClause.parameters),
-            returnType: sourceText(node.returnClause.type)
+            .subscript,
+            "subscript",
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.accessorBlock?.leftBrace.positionAfterSkippingLeadingTrivia,
+                argumentLabels: labels(node.parameterClause.parameters),
+                returnTypeSpelling: sourceText(node.returnClause.type)
+            )
         )
         return .skipChildren
     }
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         for binding in node.bindings {
             guard let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else { continue }
-            record(.variable, name, node, linePosition: binding.positionAfterSkippingLeadingTrivia,
-                   isMutable: node.bindingSpecifier.text == "var",
-                   returnType: binding.typeAnnotation.map { sourceText($0.type) })
+            record(
+                .variable,
+                name,
+                node,
+                metadata: HeaderMetadata(
+                    linePosition: binding.positionAfterSkippingLeadingTrivia,
+                    isMutable: node.bindingSpecifier.text == "var",
+                    returnTypeSpelling: binding.typeAnnotation.map { sourceText($0.type) }
+                )
+            )
         }
         return .skipChildren
     }
@@ -568,7 +650,14 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
         record(.operator, node.name.text, node); return .skipChildren
     }
     override func visit(_ node: PrecedenceGroupDeclSyntax) -> SyntaxVisitorContinueKind {
-        record(.precedenceGroup, node.name.text, node, end: node.groupAttributes.last?.endPositionBeforeTrailingTrivia)
+        record(
+            .precedenceGroup,
+            node.name.text,
+            node,
+            metadata: HeaderMetadata(
+                sourceEnd: node.groupAttributes.last?.endPositionBeforeTrailingTrivia
+            )
+        )
         return .skipChildren
     }
     override func visit(_ node: MacroDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -576,7 +665,14 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
     }
     override func visit(_ node: EnumCaseDeclSyntax) -> SyntaxVisitorContinueKind {
         for element in node.elements {
-            record(.case, element.name.text, node, linePosition: element.positionAfterSkippingLeadingTrivia)
+            record(
+                .case,
+                element.name.text,
+                node,
+                metadata: HeaderMetadata(
+                    linePosition: element.positionAfterSkippingLeadingTrivia
+                )
+            )
         }
         return .skipChildren
     }
@@ -585,26 +681,24 @@ private final class SourceAccurateDeclarationHeaderCollector: SyntaxVisitor {
         _ kind: SymbolKind,
         _ name: String,
         _ node: some SyntaxProtocol,
-        end: AbsolutePosition? = nil,
-        linePosition: AbsolutePosition? = nil,
-        argumentLabels: [String] = [],
-        inherited: [String] = [],
-        isAsync: Bool = false,
-        isThrowing: Bool = false,
-        isMutable: Bool = false,
-        returnType: String? = nil
+        metadata: HeaderMetadata = HeaderMetadata()
     ) {
         let start = node.positionAfterSkippingLeadingTrivia.utf8Offset
-        let finish = (end ?? node.endPositionBeforeTrailingTrivia).utf8Offset
+        let finish = (metadata.sourceEnd ?? node.endPositionBeforeTrailingTrivia).utf8Offset
         guard start >= 0, finish >= start, finish <= bytes.count else { return }
-        let line = converter.location(for: linePosition ?? node.positionAfterSkippingLeadingTrivia).line
+        let line = converter.location(
+            for: metadata.linePosition ?? node.positionAfterSkippingLeadingTrivia
+        ).line
         let source = String(decoding: bytes[start..<finish], as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         values[key(kind, name, line)] = Shape(
-            header: source, argumentLabels: argumentLabels,
-            inheritedTypeSpellings: inherited, isAsync: isAsync,
-            isThrowing: isThrowing, isMutable: isMutable,
-            returnTypeSpelling: returnType
+            header: source,
+            argumentLabels: metadata.argumentLabels,
+            inheritedTypeSpellings: metadata.inheritedTypeSpellings,
+            isAsync: metadata.isAsync,
+            isThrowing: metadata.isThrowing,
+            isMutable: metadata.isMutable,
+            returnTypeSpelling: metadata.returnTypeSpelling
         )
     }
 

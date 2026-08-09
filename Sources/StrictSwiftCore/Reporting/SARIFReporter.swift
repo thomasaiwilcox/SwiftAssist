@@ -5,20 +5,20 @@ import Foundation
 public struct SARIFReporter: Reporter {
     private let pretty: Bool
     private let includeRules: Bool
-    
+
     public init(pretty: Bool = true, includeRules: Bool = true) {
         self.pretty = pretty
         self.includeRules = includeRules
     }
-    
+
     public func generateReport(_ violations: [Violation]) throws -> String {
         return try generateReport(violations, metadata: nil, analysisWarnings: [])
     }
-    
+
     public func generateReport(_ violations: [Violation], metadata: AnalysisMetadata?) throws -> String {
         return try generateReport(violations, metadata: metadata, analysisWarnings: [])
     }
-    
+
     public func generateReport(_ violations: [Violation], metadata: AnalysisMetadata?, analysisWarnings: [String]) throws -> String {
         let violations = ReportingOrder.findings(violations)
         let rules = makeRules(for: violations)
@@ -43,7 +43,7 @@ public struct SARIFReporter: Reporter {
             return SARIFRule(
                 id: ruleId,
                 name: ruleId.replacingOccurrences(of: "_", with: " ").capitalized,
-                shortDescription: SARIFMessage(text: "StrictSwift rule: \(ruleId)"),
+                shortDescription: SARIFMessage(text: "SwiftAssist rule: \(ruleId)"),
                 fullDescription: nil,
                 helpUri: "https://github.com/thomasaiwilcox/StrictSwift#\(ruleId)",
                 properties: SARIFRuleProperties(
@@ -176,9 +176,9 @@ public struct SARIFReporter: Reporter {
         let data = try encoder.encode(sarif)
         return String(data: data, encoding: .utf8) ?? "{}"
     }
-    
+
     // MARK: - Helpers
-    
+
     private func sarifLevel(from violation: Violation) -> String {
         // SARIF consumers often use result level as their build gate. Preserve
         // configured severity for deterministic findings, but never emit an
@@ -195,13 +195,13 @@ public struct SARIFReporter: Reporter {
             return "note"
         }
     }
-    
+
     private func sarifLocation(from location: Location) -> SARIFLocation {
         SARIFLocation(
             physicalLocation: sarifPhysicalLocation(from: location)
         )
     }
-    
+
     private func sarifPhysicalLocation(from location: Location) -> SARIFPhysicalLocation {
         SARIFPhysicalLocation(
             artifactLocation: SARIFArtifactLocation(
@@ -216,9 +216,9 @@ public struct SARIFReporter: Reporter {
             )
         )
     }
-    
+
     // MARK: - SARIF 2.1.0 Data Structures
-    
+
     private struct SARIFCodingKey: CodingKey {
         var stringValue: String
         var intValue: Int?
@@ -237,29 +237,29 @@ public struct SARIFReporter: Reporter {
             self.intValue = intValue
         }
     }
-    
+
     private struct SARIFLog: Codable {
         let schema: String
         let version: String
         let runs: [SARIFRun]
-        
+
         enum CodingKeys: String, CodingKey {
             case schema = "$schema"
             case version
             case runs
         }
     }
-    
+
     private struct SARIFRun: Codable {
         let tool: SARIFTool
         let results: [SARIFResult]
         let invocations: [SARIFInvocation]?
     }
-    
+
     private struct SARIFTool: Codable {
         let driver: SARIFToolComponent
     }
-    
+
     private struct SARIFToolComponent: Codable {
         let name: String
         let informationUri: String?
@@ -267,7 +267,7 @@ public struct SARIFReporter: Reporter {
         let semanticVersion: String?
         let rules: [SARIFRule]?
     }
-    
+
     private struct SARIFRule: Codable {
         let id: String
         let name: String
@@ -276,12 +276,12 @@ public struct SARIFReporter: Reporter {
         let helpUri: String?
         let properties: SARIFRuleProperties?
     }
-    
+
     private struct SARIFRuleProperties: Codable {
         let category: String
         let tags: [String]
     }
-    
+
     private struct SARIFResult: Codable {
         let ruleId: String
         let ruleIndex: Int?
@@ -293,7 +293,7 @@ public struct SARIFReporter: Reporter {
         let fingerprints: [String: String]?
         let properties: SARIFResultProperties?
     }
-    
+
     private struct SARIFResultProperties: Codable {
         let additionalContext: [String: String]
         let evidence: String
@@ -304,69 +304,69 @@ public struct SARIFReporter: Reporter {
         let sourceRole: String
         let targetName: String?
     }
-    
+
     private struct SARIFMessage: Codable {
         let text: String
     }
-    
+
     private struct SARIFLocation: Codable {
         let physicalLocation: SARIFPhysicalLocation
     }
-    
+
     private struct SARIFRelatedLocation: Codable {
         let id: Int
         let physicalLocation: SARIFPhysicalLocation
         let message: SARIFMessage?
     }
-    
+
     private struct SARIFPhysicalLocation: Codable {
         let artifactLocation: SARIFArtifactLocation
         let region: SARIFRegion
     }
-    
+
     private struct SARIFArtifactLocation: Codable {
         let uri: String
         let uriBaseId: String?
     }
-    
+
     private struct SARIFRegion: Codable {
         let startLine: Int
         let startColumn: Int
         let endLine: Int
         let endColumn: Int
     }
-    
+
     private struct SARIFFix: Codable {
         let description: SARIFMessage
         let artifactChanges: [SARIFArtifactChange]
     }
-    
+
     private struct SARIFArtifactChange: Codable {
         let artifactLocation: SARIFArtifactLocation
         let replacements: [SARIFReplacement]
     }
-    
+
     private struct SARIFReplacement: Codable {
         let deletedRegion: SARIFRegion
         let insertedContent: SARIFArtifactContent
     }
-    
+
     private struct SARIFArtifactContent: Codable {
         let text: String
     }
-    
+
     private struct SARIFInvocation: Codable {
         let executionSuccessful: Bool
         let endTimeUtc: String?
         let toolExecutionNotifications: [SARIFNotification]?
         let properties: SARIFInvocationProperties?
     }
-    
+
     private struct SARIFNotification: Codable {
         let level: String
         let message: SARIFMessage
     }
-    
+
     private struct SARIFInvocationProperties: Codable {
         let strictSwiftSchemaVersion: Int
         let analysisMode: String?

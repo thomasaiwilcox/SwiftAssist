@@ -326,8 +326,7 @@ public enum TrustedRecipeRegistryLoader {
             entry.packagePath + "/recipe.json",
             in: projectRoot
         )
-        let manifestData = try Data(contentsOf: manifestURL)
-        guard SHA256Digest.hexDigest(manifestData) == entry.manifestSHA256 else {
+        guard try SHA256Digest.hexDigest(contentsOf: manifestURL) == entry.manifestSHA256 else {
             throw DeclarativeRecipeError.untrustedRegistry("manifest hash changed for \(entry.recipe)")
         }
         let manifest = try DeclarativeRecipeManifest.load(from: manifestURL)

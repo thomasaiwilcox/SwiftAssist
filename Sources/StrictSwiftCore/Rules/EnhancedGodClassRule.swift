@@ -9,6 +9,8 @@ import SwiftSyntax
 /// The rule deliberately does not duplicate the exact function-length, nesting,
 /// complexity, or project-cycle rules.
 public final class EnhancedGodClassRule: Rule {
+    public static let version = "1.1.0"
+
     public var id: String { "god-class" }
     public var name: String { "God Object Metrics" }
     public var description: String {
@@ -82,6 +84,8 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard !hasCohesionRationale(node) else { return .visitChildren }
+
         let metrics = metrics(for: node)
         let className = node.name.text
         let construct = "class \(className)"
@@ -202,7 +206,8 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
             )
             .suggestFix(
                 "Review whether the evidence dimensions arise from unrelated responsibilities; "
-                    + "extract only a cohesive boundary"
+                    + "extract only a cohesive boundary, or document an invariant-bound type with "
+                    + "'cohesive-type: <reason>'"
             )
             .severity(severity)
             .matchedConstruct(construct)
@@ -216,6 +221,11 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
                 key: "evidenceDimensions",
                 value: evidenceDimensions.map(\.rawValue).sorted().joined(separator: ",")
             )
+            .addSupportingContext(key: "responsibilityCohesionEvidence", value: "unproven")
+            .addSupportingContext(
+                key: "transformationAuthority",
+                value: "responsibility-boundary-review"
+            )
         for metric in exceededMetrics {
             builder = builder
                 .addSupportingContext(key: metric.name, value: String(metric.value))
@@ -228,6 +238,32 @@ private final class GodObjectMetricCollector: SyntaxVisitor {
             )
         }
         return builder.build()
+    }
+
+    private func hasCohesionRationale(_ node: ClassDeclSyntax) -> Bool {
+        for piece in node.leadingTrivia {
+            let comment: String
+            switch piece {
+            case .lineComment(let text),
+                 .docLineComment(let text),
+                 .blockComment(let text),
+                 .docBlockComment(let text):
+                comment = text.lowercased()
+            default:
+                continue
+            }
+
+            guard let marker = comment.range(of: "cohesive-type:"),
+                  !comment[marker.upperBound...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "*/"))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .isEmpty else {
+                continue
+            }
+            return true
+        }
+        return false
     }
 }
 

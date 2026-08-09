@@ -201,6 +201,11 @@ struct DuplicationMatcher {
     private func fuzzyMatch(left: Int, right: Int, candidates: [Candidate]) -> Match? {
         let lhs = candidates[left]
         let rhs = candidates[right]
+        // Test bodies intentionally repeat arrange/act/assert and fixture setup.
+        // Syntax-only resemblance is too weak to recommend abstraction there;
+        // exact and identifier-renamed hashes still flow through the verified
+        // grouping paths, and strict users can opt into fuzzy test matching.
+        guard settings.analyzeFuzzyTestMatches || lhs.role != .test else { return nil }
         // Constructor bodies are dominated by field normalization and storage
         // order. Fuzzy resemblance there is not evidence that unrelated data
         // contracts should share an abstraction; exact and renamed hash clones

@@ -18,7 +18,8 @@ final class CLIScopeOptionContractTests: XCTestCase {
             let result = try runCLI(
                 [command] + sharedArguments
                     + (command == "check" ? ["--no-cache", "--no-violation-cache"] : []),
-                workingDirectory: fixture.root
+                executableName: "strictswift",
+                in: fixture.root
             )
 
             XCTAssertEqual(result.status, 0, result.stderr)
@@ -48,7 +49,8 @@ final class CLIScopeOptionContractTests: XCTestCase {
                 "--no-cache",
                 "--no-violation-cache",
             ],
-            workingDirectory: fixture.root
+            executableName: "strictswift",
+            in: fixture.root
         )
 
         XCTAssertEqual(result.status, 0, result.stderr)
@@ -74,13 +76,14 @@ final class CLIScopeOptionContractTests: XCTestCase {
                 "--config", fixture.configuration.path,
                 "--output", baseline.path,
             ],
-            workingDirectory: fixture.root
+            executableName: "strictswift",
+            in: fixture.root
         )
 
         XCTAssertEqual(result.status, 0, result.stderr)
         XCTAssertTrue(FileManager.default.fileExists(atPath: baseline.path))
         let object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: baseline))
+            JSONSerialization.jsonObject(with: readTestArtifact(from: baseline))
                 as? [String: Any]
         )
         let violations = try XCTUnwrap(object["violations"] as? [[String: Any]])
@@ -92,7 +95,8 @@ final class CLIScopeOptionContractTests: XCTestCase {
         for command in ["check", "ci", "baseline"] {
             let result = try runCLI(
                 [command, fixture.source.path, "--scope", "invalid"],
-                workingDirectory: fixture.root
+                executableName: "strictswift",
+                in: fixture.root
             )
             XCTAssertNotEqual(result.status, 0)
             XCTAssertTrue(
@@ -108,14 +112,16 @@ final class CLIScopeOptionContractTests: XCTestCase {
         let fixture = try makeFixture()
         let invalidPolicy = try runCLI(
             ["check", fixture.source.path, "--test-policy", "invalid"],
-            workingDirectory: fixture.root
+            executableName: "strictswift",
+            in: fixture.root
         )
         XCTAssertNotEqual(invalidPolicy.status, 0)
         XCTAssertTrue(invalidPolicy.stderr.contains("Unknown test policy 'invalid'"))
 
         let invalidRole = try runCLI(
             ["check", fixture.source.path, "--source-role", "invalid"],
-            workingDirectory: fixture.root
+            executableName: "strictswift",
+            in: fixture.root
         )
         XCTAssertNotEqual(invalidRole.status, 0)
         XCTAssertTrue(invalidRole.stderr.contains("Unknown source role 'invalid'"))
@@ -133,7 +139,7 @@ final class CLIScopeOptionContractTests: XCTestCase {
             withIntermediateDirectories: true
         )
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
+            await removeTemporaryItem(at: root)
         }
 
         let sources = root.appendingPathComponent("Sources")
@@ -157,37 +163,4 @@ final class CLIScopeOptionContractTests: XCTestCase {
         return (root, source, configuration)
     }
 
-    private func runCLI(
-        _ arguments: [String],
-        workingDirectory: URL
-    ) throws -> (status: Int32, stdout: Data, stderr: String) {
-        let process = Process()
-        process.executableURL = try strictSwiftExecutable()
-        process.arguments = arguments
-        process.currentDirectoryURL = workingDirectory
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-        try process.run()
-        process.waitUntilExit()
-        return (
-            process.terminationStatus,
-            stdout.fileHandleForReading.readDataToEndOfFile(),
-            String(
-                data: stderr.fileHandleForReading.readDataToEndOfFile(),
-                encoding: .utf8
-            ) ?? ""
-        )
-    }
-
-    private func strictSwiftExecutable() throws -> URL {
-        let executable = Bundle(for: Self.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("strictswift")
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        return executable
-    }
 }

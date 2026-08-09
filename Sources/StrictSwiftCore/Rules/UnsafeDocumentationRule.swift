@@ -1,8 +1,17 @@
 import Foundation
 import SwiftSyntax
 
+enum UnsafeDocumentedOperation {
+    static let uncheckedSendable = "unchecked-sendable"
+    static let supported: Set<String> = [
+        "force-unwrap", "force-try", "force-cast", "unsafely-unwrapped",
+        "unsafe-bit-cast", "unsafe-pointer", uncheckedSendable
+    ]
+    static let defaults = supported.sorted()
+}
+
 /// Requires documentation for unsafe operations explaining why they are safe
-/// 
+///
 /// This rule detects various unsafe Swift operations and requires a `// SAFETY:` comment
 /// immediately before the operation explaining why it is safe. Covered operations include:
 /// - Force unwrap (!)  on Optional types
@@ -11,6 +20,7 @@ import SwiftSyntax
 /// - unsafelyUnwrapped property access
 /// - Unsafe pointer operations (UnsafePointer, UnsafeMutablePointer, etc.)
 /// - unsafeBitCast() function calls
+/// - @unchecked Sendable conformances
 ///
 public final class UnsafeDocumentationRule: Rule {
     public var id: String { "unsafe-documentation" }
@@ -27,7 +37,7 @@ public final class UnsafeDocumentationRule: Rule {
         let operations = Set(
             configuration.parameter(
                 "operations",
-                defaultValue: UnsafeDocumentationVisitor.supportedOperations.sorted()
+                defaultValue: UnsafeDocumentedOperation.defaults
             )
         )
 
@@ -44,11 +54,6 @@ public final class UnsafeDocumentationRule: Rule {
 
 /// Syntax visitor that finds unsafe operations without SAFETY comments
 private final class UnsafeDocumentationVisitor: SyntaxVisitor {
-    static let supportedOperations: Set<String> = [
-        "force-unwrap", "force-try", "force-cast", "unsafely-unwrapped",
-        "unsafe-bit-cast", "unsafe-pointer"
-    ]
-
     let sourceFile: SourceFile
     let operations: Set<String>
     let sourceLines: [Substring]
@@ -60,14 +65,14 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
         self.sourceLines = sourceFile.source().split(separator: "\n", omittingEmptySubsequences: false)
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: ForceUnwrapExprSyntax) -> SyntaxVisitorContinueKind {
         guard operations.contains("force-unwrap") else { return .visitChildren }
         // Check for force unwrap (!)
         if !hasSafetyComment(node) {
             let location = sourceFile.location(of: node)
             let operation = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
-            
+
             let violation = ViolationBuilder(
                 ruleId: "unsafe-documentation",
                 category: .safety,
@@ -79,10 +84,10 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             .addContext(key: "operation", value: "force-unwrap")
             .addContext(key: "expression", value: operation)
             .build()
-            
+
             violations.append(violation)
         }
-        
+
         return .visitChildren
     }
 
@@ -93,11 +98,11 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
               mark.tokenKind == .exclamationMark else {
             return .visitChildren
         }
-        
+
         if !hasSafetyComment(node) {
             let location = sourceFile.location(of: node)
             let operation = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
-            
+
             let violation = ViolationBuilder(
                 ruleId: "unsafe-documentation",
                 category: .safety,
@@ -109,10 +114,10 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             .addContext(key: "operation", value: "force-try")
             .addContext(key: "expression", value: operation)
             .build()
-            
+
             violations.append(violation)
         }
-        
+
         return .visitChildren
     }
 
@@ -122,7 +127,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             if !hasSafetyComment(node) {
                 let location = sourceFile.location(of: node)
                 let operation = enclosingExpression(for: node)
-                
+
                 let violation = ViolationBuilder(
                     ruleId: "unsafe-documentation",
                     category: .safety,
@@ -134,11 +139,11 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
                 .addContext(key: "operation", value: "force_cast")
                 .addContext(key: "expression", value: operation)
                 .build()
-                
+
                 violations.append(violation)
             }
         }
-        
+
         return .visitChildren
     }
 
@@ -161,11 +166,11 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
               mark.tokenKind == .exclamationMark else {
             return .visitChildren
         }
-        
+
         if !hasSafetyComment(node) {
             let location = sourceFile.location(of: node)
             let operation = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
-            
+
             let violation = ViolationBuilder(
                 ruleId: "unsafe-documentation",
                 category: .safety,
@@ -177,10 +182,10 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             .addContext(key: "operation", value: "force_cast")
             .addContext(key: "expression", value: operation)
             .build()
-            
+
             violations.append(violation)
         }
-        
+
         return .visitChildren
     }
 
@@ -196,11 +201,11 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
         }
         let isUnsafeOperation = (operations.contains("unsafe-bit-cast") && isUnsafeBitCast) ||
             (operations.contains("unsafe-pointer") && isUnsafePointerSpelling)
-        
+
         if isUnsafeOperation && !hasSafetyComment(node) {
             let location = sourceFile.location(of: node)
             let operation = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
-            
+
             let violation = ViolationBuilder(
                 ruleId: "unsafe-documentation",
                 category: .safety,
@@ -212,10 +217,10 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             .addContext(key: "operation", value: "unsafe_pointer_or_function")
             .addContext(key: "expression", value: operation)
             .build()
-            
+
             violations.append(violation)
         }
-        
+
         return .visitChildren
     }
 
@@ -226,7 +231,7 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             if !hasSafetyComment(node) {
                 let location = sourceFile.location(of: node)
                 let operation = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                
+
                 let violation = ViolationBuilder(
                     ruleId: "unsafe-documentation",
                     category: .safety,
@@ -238,12 +243,182 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
                 .addContext(key: "operation", value: "unsafely_unwrapped")
                 .addContext(key: "expression", value: operation)
                 .build()
-                
+
                 violations.append(violation)
             }
         }
-        
+
         return .visitChildren
+    }
+
+    override func visit(_ node: InheritedTypeSyntax) -> SyntaxVisitorContinueKind {
+        guard operations.contains(UnsafeDocumentedOperation.uncheckedSendable),
+              node.type.trimmedDescription.contains("@unchecked"),
+              node.type.trimmedDescription.contains("Sendable"),
+              let declaration = enclosingTypeDeclaration(for: node) else {
+            return .visitChildren
+        }
+
+        let location = sourceFile.location(of: node)
+        guard let explanation = safetyExplanation(for: node, declaration: declaration) else {
+            violations.append(
+                ViolationBuilder(
+                    ruleId: "unsafe-documentation",
+                    category: .safety,
+                    location: location
+                )
+                .message("@unchecked Sendable conformance requires a visible 'SAFETY:' explanation of its synchronization or immutability invariant")
+                .severity(.warning)
+                .matchedConstruct(node.type.trimmedDescription)
+                .addContext(key: "operation", value: UnsafeDocumentedOperation.uncheckedSendable)
+                .build()
+            )
+            return .visitChildren
+        }
+
+        if hasDetachedSafetyDocumentation(in: declaration.leadingTrivia.description) {
+            violations.append(
+                ViolationBuilder(
+                    ruleId: "unsafe-documentation",
+                    category: .safety,
+                    location: location
+                )
+                .message("@unchecked Sendable safety documentation is detached from the declaration by intervening trivia")
+                .severity(.warning)
+                .matchedConstruct(node.type.trimmedDescription)
+                .addContext(key: "operation", value: UnsafeDocumentedOperation.uncheckedSendable)
+                .addContext(key: "detached_safety_documentation", value: "true")
+                .build()
+            )
+        }
+
+        let staleIdentifiers = privateIdentifiers(in: explanation)
+            .subtracting(memberNames(in: declaration))
+            .sorted()
+        if !staleIdentifiers.isEmpty {
+            violations.append(
+                ViolationBuilder(
+                    ruleId: "unsafe-documentation",
+                    category: .safety,
+                    location: location
+                )
+                .message("@unchecked Sendable safety documentation references private state that is absent from the declaration: \(staleIdentifiers.joined(separator: ", "))")
+                .severity(.warning)
+                .matchedConstruct(node.type.trimmedDescription)
+                .addContext(key: "operation", value: UnsafeDocumentedOperation.uncheckedSendable)
+                .addContext(
+                    key: "stale_private_identifiers",
+                    value: staleIdentifiers.joined(separator: ",")
+                )
+                .build()
+            )
+        }
+
+        return .visitChildren
+    }
+
+    private func enclosingTypeDeclaration(for node: InheritedTypeSyntax) -> Syntax? {
+        var current = Syntax(node).parent
+        while let candidate = current {
+            if candidate.is(ClassDeclSyntax.self) ||
+                candidate.is(StructDeclSyntax.self) ||
+                candidate.is(EnumDeclSyntax.self) ||
+                candidate.is(ActorDeclSyntax.self) ||
+                candidate.is(ExtensionDeclSyntax.self) {
+                return candidate
+            }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    private func safetyExplanation(
+        for node: InheritedTypeSyntax,
+        declaration: Syntax
+    ) -> String? {
+        let trivia = [
+            node.leadingTrivia.description,
+            declaration.leadingTrivia.description,
+            firstMemberTrivia(in: declaration),
+        ]
+        for candidate in trivia {
+            guard let marker = candidate.uppercased().range(of: "SAFETY:") else { continue }
+            let explanation = candidate[marker.upperBound...]
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(
+                    CharacterSet(charactersIn: "/*!"))
+                )
+            if !explanation.isEmpty {
+                return String(candidate[marker.upperBound...])
+            }
+        }
+        return nil
+    }
+
+    private func firstMemberTrivia(in declaration: Syntax) -> String {
+        guard let memberBlock = memberBlock(in: declaration) else { return "" }
+        return memberBlock.leftBrace.trailingTrivia.description +
+            (memberBlock.members.first?.decl.leadingTrivia.description ?? "")
+    }
+
+    /// A documentation comment is attached only when the remaining trivia up
+    /// to the declaration contains documentation-comment lines. An ordinary
+    /// suppression comment or a blank line makes the SAFETY rationale invisible
+    /// to generated API documentation even though it remains nearby in source.
+    private func hasDetachedSafetyDocumentation(in trivia: String) -> Bool {
+        let lines = trivia.components(separatedBy: .newlines)
+        guard let safetyLine = lines.lastIndex(where: { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return trimmed.hasPrefix("///") && trimmed.uppercased().contains("SAFETY:")
+        }) else {
+            return false
+        }
+
+        let meaningfulEnd = lines.last?.isEmpty == true ? lines.index(before: lines.endIndex) : lines.endIndex
+        guard safetyLine + 1 < meaningfulEnd else { return false }
+        return lines[(safetyLine + 1)..<meaningfulEnd].contains { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty || !trimmed.hasPrefix("///")
+        }
+    }
+
+    private func memberNames(in declaration: Syntax) -> Set<String> {
+        guard let memberBlock = memberBlock(in: declaration) else { return [] }
+        return Set(memberBlock.members.flatMap { member in
+            guard let variable = member.decl.as(VariableDeclSyntax.self) else { return [String]() }
+            return variable.bindings.compactMap { binding in
+                binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text
+            }
+        })
+    }
+
+    private func memberBlock(in declaration: Syntax) -> MemberBlockSyntax? {
+        if let value = declaration.as(ClassDeclSyntax.self) { return value.memberBlock }
+        if let value = declaration.as(StructDeclSyntax.self) { return value.memberBlock }
+        if let value = declaration.as(EnumDeclSyntax.self) { return value.memberBlock }
+        if let value = declaration.as(ActorDeclSyntax.self) { return value.memberBlock }
+        return declaration.as(ExtensionDeclSyntax.self)?.memberBlock
+    }
+
+    private func privateIdentifiers(in text: String) -> Set<String> {
+        let characters = Array(text)
+        var identifiers: Set<String> = []
+        var index = 0
+        while index < characters.count {
+            guard characters[index] == "_",
+                  index + 1 < characters.count,
+                  characters[index + 1].isLetter else {
+                index += 1
+                continue
+            }
+            var end = index + 2
+            while end < characters.count,
+                  characters[end].isLetter || characters[end].isNumber || characters[end] == "_" {
+                end += 1
+            }
+            identifiers.insert(String(characters[index..<end]))
+            index = end
+        }
+        return identifiers
     }
 
     /// Checks for an exact `// SAFETY: explanation` on the immediately

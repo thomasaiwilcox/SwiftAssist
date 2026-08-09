@@ -15,11 +15,15 @@ public enum SourceKitError: Error, Sendable {
 /// Coordinates the SourceKit callback, timeout, and request-handle lifetime.
 /// SourceKit may race an immediate response with handle publication, so every
 /// transition is serialized and the continuation is resumed exactly once.
+/// SAFETY: All mutable lifecycle state is accessed while `lock` is held. The
+/// same lock serializes handle publication, cancellation, and the single
+/// continuation resumption.
 private final class PendingSourceKitRequest: @unchecked Sendable {
     private let lock = NSLock()
     private let api: SourceKitDAPI
     private var continuation: CheckedContinuation<SKDResponse, Error>?
     private var handle: sourcekitd_request_handle_t?
+    private var timeoutTask: Task<Void, Never>?
     private var finished = false
     private var timedOut = false
 
@@ -45,6 +49,17 @@ private final class PendingSourceKitRequest: @unchecked Sendable {
         lock.unlock()
     }
 
+    func install(timeoutTask: Task<Void, Never>) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            timeoutTask.cancel()
+            return
+        }
+        self.timeoutTask = timeoutTask
+        lock.unlock()
+    }
+
     func receive(_ responsePointer: sourcekitd_response_t?) {
         lock.lock()
         guard !finished else {
@@ -59,8 +74,11 @@ private final class PendingSourceKitRequest: @unchecked Sendable {
         self.continuation = nil
         let handle = self.handle
         self.handle = nil
+        let timeoutTask = self.timeoutTask
+        self.timeoutTask = nil
         lock.unlock()
 
+        timeoutTask?.cancel()
         if let handle {
             api.request_handle_dispose(handle)
         }
@@ -92,6 +110,7 @@ private final class PendingSourceKitRequest: @unchecked Sendable {
         self.continuation = nil
         let handle = self.handle
         self.handle = nil
+        timeoutTask = nil
         lock.unlock()
 
         if let handle {
@@ -111,34 +130,34 @@ public final class SourceKitRequestBuilder: @unchecked Sendable {
     private let api: SourceKitDAPI
     private let keys: SourceKitDKeys
     private let request: sourcekitd_request_t
-    
+
     /// Create a new request builder
     /// Returns nil if the SourceKit request could not be created
     public init?(api: SourceKitDAPI, keys: SourceKitDKeys, requestType: sourcekitd_uid_t) {
         self.api = api
         self.keys = keys
-        
+
         // Create request with the request type set
         guard let keyRequest = keys.keyRequest,
               let req = api.request_dictionary_create(nil, nil, 0) else {
             return nil
         }
-        
+
         api.request_dictionary_set_uid(req, keyRequest, requestType)
         self.request = req
     }
-    
+
     deinit {
         // Note: Don't release here - ownership transfers to send
     }
-    
+
     /// Set a UID value for a key
     @discardableResult
     public func set(uid value: sourcekitd_uid_t, for key: sourcekitd_uid_t) -> Self {
         api.request_dictionary_set_uid(request, key, value)
         return self
     }
-    
+
     /// Set a string value for a key
     @discardableResult
     public func set(string value: String, for key: sourcekitd_uid_t) -> Self {
@@ -147,41 +166,50 @@ public final class SourceKitRequestBuilder: @unchecked Sendable {
         }
         return self
     }
-    
+
     /// Set an integer value for a key
     @discardableResult
     public func set(int64 value: Int64, for key: sourcekitd_uid_t) -> Self {
         api.request_dictionary_set_int64(request, key, value)
         return self
     }
-    
+
     /// Set compiler arguments array
     @discardableResult
     public func setCompilerArgs(_ args: [String]) -> Self {
         guard let keyCompilerArgs = keys.keyCompilerArgs else {
             return self
         }
-        
-        // Create string objects for each argument first
+
+        // The array and dictionary retain their inserted request objects. Keep
+        // only those retained references; otherwise every semantic request
+        // leaks its compiler-argument strings and intermediate array.
         var stringObjects: [sourcekitd_object_t?] = []
+        stringObjects.reserveCapacity(args.count)
+        defer {
+            for case let object? in stringObjects {
+                api.request_release(object)
+            }
+        }
         for arg in args {
             let stringObj = arg.withCString { ptr -> sourcekitd_object_t? in
                 return api.request_string_create(ptr)
             }
             stringObjects.append(stringObj)
         }
-        
+
         // Create the array with pre-built objects
         guard let argsArray = stringObjects.withUnsafeMutableBufferPointer({ ptr -> sourcekitd_request_t? in
             return api.request_array_create(ptr.baseAddress, args.count)
         }) else {
             return self
         }
-        
+
         api.request_dictionary_set_value(request, keyCompilerArgs, argsArray)
+        api.request_release(argsArray)
         return self
     }
-    
+
     /// Build and return the request, transferring ownership
     public func build() -> sourcekitd_request_t {
         return request
@@ -195,18 +223,18 @@ public struct SourceKitResponseValue {
     private let api: SourceKitDAPI
     private let keys: SourceKitDKeys
     private let variant: sourcekitd_variant_t
-    
+
     init(api: SourceKitDAPI, keys: SourceKitDKeys, variant: sourcekitd_variant_t) {
         self.api = api
         self.keys = keys
         self.variant = variant
     }
-    
+
     /// Get the variant type
     public var type: SourceKitDVariantType {
         return SourceKitDVariantType(rawValue: api.variant_get_type(variant))
     }
-    
+
     /// Get a string value for a key
     public func getString(for key: sourcekitd_uid_t) -> String? {
         guard let ptr = api.variant_dictionary_get_string(variant, key) else {
@@ -214,47 +242,47 @@ public struct SourceKitResponseValue {
         }
         return String(cString: ptr)
     }
-    
+
     /// Get an int64 value for a key
     public func getInt64(for key: sourcekitd_uid_t) -> Int64 {
         return api.variant_dictionary_get_int64(variant, key)
     }
-    
+
     /// Get a bool value for a key
     public func getBool(for key: sourcekitd_uid_t) -> Bool {
         return api.variant_dictionary_get_bool(variant, key)
     }
-    
+
     /// Get a UID value for a key
     public func getUID(for key: sourcekitd_uid_t) -> sourcekitd_uid_t? {
         return api.variant_dictionary_get_uid(variant, key)
     }
-    
+
     /// Get a nested dictionary value for a key
     public func getValue(for key: sourcekitd_uid_t) -> SourceKitResponseValue {
         let inner = api.variant_dictionary_get_value(variant, key)
         return SourceKitResponseValue(api: api, keys: keys, variant: inner)
     }
-    
+
     /// Get the raw string from a string variant
     public var stringValue: String? {
         guard type == .string else { return nil }
         guard let ptr = api.variant_string_get_ptr(variant) else { return nil }
         return String(cString: ptr)
     }
-    
+
     /// Get array count if this is an array variant
     public var arrayCount: Int {
         guard type == .array else { return 0 }
         return api.variant_array_get_count(variant)
     }
-    
+
     /// Get array element at index
     public func getArrayElement(at index: Int) -> SourceKitResponseValue {
         let element = api.variant_array_get_value(variant, index)
         return SourceKitResponseValue(api: api, keys: keys, variant: element)
     }
-    
+
     /// Iterate over array elements
     public func forEachArrayElement(_ body: (SourceKitResponseValue) -> Void) {
         let count = arrayCount
@@ -272,24 +300,24 @@ public actor SourceKitDService {
     private var api: SourceKitDAPI?
     private var keys: SourceKitDKeys { SourceKitDKeys.shared }
     private var isInitialized = false
-    
+
     public init() {}
-    
+
     /// Initialize the service, loading SourceKit if needed
     public func initialize() async throws {
         guard !isInitialized else { return }
-        
+
         let loadedAPI = try await SourceKitDLoader.shared.load()
         keys.initialize(with: loadedAPI)
         self.api = loadedAPI
         self.isInitialized = true
     }
-    
+
     /// Check if the service is available
     public func isAvailable() async -> Bool {
         return await SourceKitDLoader.shared.isAvailable()
     }
-    
+
     /// Create a cursor info request builder
     public func createCursorInfoRequest() throws -> SourceKitRequestBuilder {
         guard let api = api else { throw SourceKitError.notLoaded }
@@ -301,7 +329,43 @@ public actor SourceKitDService {
         }
         return builder
     }
-    
+
+    func createIndexSourceRequest() throws -> SourceKitRequestBuilder {
+        guard let api else { throw SourceKitError.notLoaded }
+        guard let requestType = keys.requestIndexSource else {
+            throw SourceKitError.missingRequiredKey("source.request.indexsource")
+        }
+        guard let builder = SourceKitRequestBuilder(
+            api: api,
+            keys: keys,
+            requestType: requestType
+        ) else {
+            throw SourceKitError.requestFailed(
+                kind: .invalid,
+                description: "Failed to create SourceKit index-source request"
+            )
+        }
+        return builder
+    }
+
+    func createRelatedIdentifiersRequest() throws -> SourceKitRequestBuilder {
+        guard let api else { throw SourceKitError.notLoaded }
+        guard let requestType = keys.requestRelatedIdentifiers else {
+            throw SourceKitError.missingRequiredKey("source.request.relatedidents")
+        }
+        guard let builder = SourceKitRequestBuilder(
+            api: api,
+            keys: keys,
+            requestType: requestType
+        ) else {
+            throw SourceKitError.requestFailed(
+                kind: .invalid,
+                description: "Failed to create SourceKit related-identifiers request"
+            )
+        }
+        return builder
+    }
+
     /// Send a cancellable asynchronous SourceKit request with a hard timeout.
     public func send(
         _ request: sourcekitd_request_t,
@@ -325,10 +389,15 @@ public actor SourceKitDService {
             pending.install(handle: handle)
 
             let nanoseconds = UInt64(max(0.001, timeout) * 1_000_000_000)
-            Task.detached(priority: .userInitiated) {
-                try? await Task.sleep(nanoseconds: nanoseconds)
+            let timeoutTask = Task(priority: .userInitiated) {
+                do {
+                    try await Task.sleep(nanoseconds: nanoseconds)
+                } catch {
+                    return
+                }
                 pending.timeout()
             }
+            pending.install(timeoutTask: timeoutTask)
         }
     }
 
@@ -337,14 +406,14 @@ public actor SourceKitDService {
     public func sendSync(_ request: sourcekitd_request_t) async throws -> SKDResponse {
         try await send(request)
     }
-    
+
     /// Parse a cursor info response into structured data
     /// Uses string-based parsing via response_description_copy for reliability
     public func parseCursorInfo(_ response: SKDResponse) -> CursorInfoResult {
         guard let description = response.description else {
             return CursorInfoResult()
         }
-        
+
         return CursorInfoResult.parse(from: description)
     }
 }
@@ -369,30 +438,30 @@ extension CursorInfoResult {
     /// Parse cursor info from a SourceKit response description string
     static func parse(from description: String) -> CursorInfoResult {
         var result = CursorInfoResult()
-        
+
         // Parse key-value pairs from the response format
         // Format: key.name: value, or key.name: "string value"
         let lines = description.components(separatedBy: .newlines)
-        
+
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            
+
             // Skip braces
             guard !trimmed.isEmpty && trimmed != "{" && trimmed != "}" else { continue }
-            
+
             // Remove trailing comma
             let cleaned = trimmed.hasSuffix(",") ? String(trimmed.dropLast()) : trimmed
-            
+
             // Split on first colon
             guard let colonIndex = cleaned.firstIndex(of: ":") else { continue }
             let key = String(cleaned[..<colonIndex]).trimmingCharacters(in: .whitespaces)
             var value = String(cleaned[cleaned.index(after: colonIndex)...]).trimmingCharacters(in: .whitespaces)
-            
+
             // Remove quotes from string values
             if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
                 value = String(value.dropFirst().dropLast())
             }
-            
+
             if let setStringField = stringFieldSetters[key] {
                 setStringField(&result, value)
                 continue
@@ -409,7 +478,7 @@ extension CursorInfoResult {
                 break
             }
         }
-        
+
         return result
     }
 }
@@ -435,19 +504,148 @@ public struct CursorInfoResult: @unchecked Sendable {
     public var annotatedDecl: String?
     public var fullyAnnotatedDecl: String?
     public var docFullAsXML: String?
-    
+
     public init() {}
-    
+
     /// Check if this result has meaningful data
     public var hasData: Bool {
         return name != nil || usr != nil || typeName != nil
     }
 }
 
+/// A declaration-bound reference reported by SourceKit's whole-file indexer.
+/// Unlike cursor info, index-source omits declaration text and expression type,
+/// but resolves every reference in a file with one compiler request.
+struct SourceKitIndexReference: Sendable, Equatable {
+    let name: String
+    let usr: String
+    let kind: String
+    let line: Int
+    let column: Int
+
+    private struct Partial {
+        var name: String?
+        var usr: String?
+        var kind: String?
+        var line: Int?
+        var column: Int?
+    }
+
+    static func parse(_ description: String) -> [Self] {
+        var stack: [Partial] = []
+        var references: [Self] = []
+
+        for rawLine in description.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line == "{" {
+                stack.append(Partial())
+                continue
+            }
+            if line == "}" || line == "}," {
+                if let partial = stack.popLast(),
+                   let name = partial.name,
+                   let usr = partial.usr,
+                   let kind = partial.kind,
+                   kind.contains(".ref."),
+                   let line = partial.line,
+                   let column = partial.column,
+                   line > 0,
+                   column > 0 {
+                    references.append(Self(
+                        name: name,
+                        usr: usr,
+                        kind: kind,
+                        line: line,
+                        column: column
+                    ))
+                }
+                continue
+            }
+            guard !stack.isEmpty,
+                  let colon = line.firstIndex(of: ":") else {
+                continue
+            }
+            let key = line[..<colon]
+            var value = String(line[line.index(after: colon)...])
+                .trimmingCharacters(in: .whitespaces)
+            if value.hasSuffix(",") {
+                value.removeLast()
+            }
+            if value.hasPrefix("\"") && value.hasSuffix("\"") {
+                value.removeFirst()
+                value.removeLast()
+            }
+            switch key {
+            case "key.name": stack[stack.count - 1].name = value
+            case "key.usr": stack[stack.count - 1].usr = value
+            case "key.kind": stack[stack.count - 1].kind = value
+            case "key.line": stack[stack.count - 1].line = Int(value)
+            case "key.column": stack[stack.count - 1].column = Int(value)
+            default: break
+            }
+        }
+        return references
+    }
+}
+
+/// Byte offsets for declarations and references that SourceKit proves belong
+/// to the same file-local binding.
+struct SourceKitRelatedIdentifiers: Sendable, Equatable {
+    let name: String
+    let offsets: Set<Int>
+
+    static func parse(_ description: String) -> Self {
+        var name = ""
+        var offsets = Set<Int>()
+        for rawLine in description.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon]
+            var value = String(line[line.index(after: colon)...])
+                .trimmingCharacters(in: .whitespaces)
+            if value.hasSuffix(",") {
+                value.removeLast()
+            }
+            switch key {
+            case "key.name":
+                if value.hasPrefix("\"") && value.hasSuffix("\"") {
+                    value.removeFirst()
+                    value.removeLast()
+                }
+                name = value
+            case "key.offset":
+                if let offset = Int(value), offset >= 0 {
+                    offsets.insert(offset)
+                }
+            default:
+                break
+            }
+        }
+        return Self(name: name, offsets: offsets)
+    }
+}
+
 // MARK: - Convenience Extensions
 
 extension SourceKitDService {
-    
+    func indexSource(
+        in filePath: String,
+        sourceText: String,
+        compilerArgs: [String],
+        timeout: TimeInterval = 5.0
+    ) async throws -> [SourceKitIndexReference] {
+        let builder = try createIndexSourceRequest()
+        if let keySourceFile = keys.keySourceFile {
+            builder.set(string: filePath, for: keySourceFile)
+        }
+        if let keySourceText = keys.keySourceText {
+            builder.set(string: sourceText, for: keySourceText)
+        }
+        builder.setCompilerArgs(compilerArgs)
+        let response = try await send(builder.build(), timeout: timeout)
+        return SourceKitIndexReference.parse(response.description ?? "")
+    }
+
     /// Query cursor info at a specific location in a file
     public func cursorInfo(
         at offset: Int64,
@@ -457,68 +655,47 @@ extension SourceKitDService {
         timeout: TimeInterval = 1.0
     ) async throws -> CursorInfoResult {
         let builder = try createCursorInfoRequest()
-        
+
         if let keySourceFile = keys.keySourceFile {
             builder.set(string: filePath, for: keySourceFile)
         }
-        
+
         if let keyOffset = keys.keyOffset {
             builder.set(int64: offset, for: keyOffset)
         }
-        
+
         if let sourceText = sourceText, let keySourceText = keys.keySourceText {
             builder.set(string: sourceText, for: keySourceText)
         }
-        
+
         if !compilerArgs.isEmpty {
             builder.setCompilerArgs(compilerArgs)
         }
-        
+
         let response = try await send(builder.build(), timeout: timeout)
         return parseCursorInfo(response)
     }
-    
-    /// Batch query cursor info at multiple locations
-    public func batchCursorInfo(
-        offsets: [Int64],
+
+    func relatedIdentifiers(
+        at offset: Int64,
         in filePath: String,
-        sourceText: String? = nil,
-        compilerArgs: [String] = []
-    ) async throws -> [Int64: CursorInfoResult] {
-        var results: [Int64: CursorInfoResult] = [:]
-        
-        // Process in batches to avoid overwhelming SourceKit
-        let batchSize = 10
-        for batch in offsets.chunked(into: batchSize) {
-            try await withThrowingTaskGroup(of: (Int64, CursorInfoResult).self) { group in
-                for offset in batch {
-                    group.addTask {
-                        let result = try await self.cursorInfo(
-                            at: offset,
-                            in: filePath,
-                            sourceText: sourceText,
-                            compilerArgs: compilerArgs
-                        )
-                        return (offset, result)
-                    }
-                }
-                
-                for try await (offset, result) in group {
-                    results[offset] = result
-                }
-            }
+        sourceText: String,
+        compilerArgs: [String],
+        timeout: TimeInterval = 1.0
+    ) async throws -> SourceKitRelatedIdentifiers {
+        let builder = try createRelatedIdentifiersRequest()
+        if let keySourceFile = keys.keySourceFile {
+            builder.set(string: filePath, for: keySourceFile)
         }
-        
-        return results
-    }
-}
-
-// MARK: - Array Chunking Helper
-
-private extension Array {
-    func chunked(into size: Int) -> [[Element]] {
-        return stride(from: 0, to: count, by: size).map {
-            Array(self[$0..<Swift.min($0 + size, count)])
+        if let keyOffset = keys.keyOffset {
+            builder.set(int64: offset, for: keyOffset)
         }
+        if let keySourceText = keys.keySourceText {
+            builder.set(string: sourceText, for: keySourceText)
+        }
+        builder.setCompilerArgs(compilerArgs)
+        let response = try await send(builder.build(), timeout: timeout)
+        return SourceKitRelatedIdentifiers.parse(response.description ?? "")
     }
+
 }

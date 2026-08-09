@@ -102,9 +102,13 @@ public enum DeclarativeRecipeScenarioBundle {
             guard values.isRegularFile == true else { continue }
             let relative = String(url.standardizedFileURL.path.dropFirst(root.path.count + 1))
             try TransformationPathValidator.validate(relative)
-            let data = try Data(contentsOf: url)
-            guard data.count <= 1_000_000 else {
+            let data: Data
+            do {
+                data = try BoundedFileReader.read(from: url, maximumBytes: 1_000_000)
+            } catch BoundedFileReadError.exceedsMaximumBytes {
                 throw DeclarativeRecipeError.invalidScenario("scenario artifact exceeds 1 MB")
+            } catch let error as BoundedFileReadError {
+                throw DeclarativeRecipeError.invalidScenario(error.localizedDescription)
             }
             identities.append("\(relative)\t\(SHA256Digest.hexDigest(data))")
         }

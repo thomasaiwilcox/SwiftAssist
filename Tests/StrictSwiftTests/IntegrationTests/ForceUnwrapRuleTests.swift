@@ -1,6 +1,7 @@
 import XCTest
 @testable import SwiftAssistCore
 import Foundation
+import SwiftParser
 
 final class ForceUnwrapRuleTests: XCTestCase {
 
@@ -137,6 +138,76 @@ final class ForceUnwrapRuleTests: XCTestCase {
         XCTAssertEqual(violations.count, 2)
     }
 
+    func testSuggestedBindingsUseSyntaxDerivedIdentifiers() async throws {
+        let source = """
+        func unwrap(_ data: Data?, value: String?, values: [String?], flag: Bool) {
+            _ = String(data: data!)!
+            _ = URL(string: value!)!
+            _ = values[0]!
+            _ = (flag ? data : nil)!
+        }
+        """
+        let sourceFile = try createSourceFile(content: source, filename: "bindings.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+
+        let violations = await ForceUnwrapRule().analyze(sourceFile, in: context)
+        let bindings: [String: String] = Dictionary(
+            uniqueKeysWithValues: violations.compactMap { violation in
+                guard let construct = violation.matchedConstruct,
+                      let binding = violation.context["bindingName"] else {
+                    return nil
+                }
+                return (construct, binding)
+            }
+        )
+
+        XCTAssertEqual(bindings["String(data: data!)!"], "string")
+        XCTAssertEqual(bindings["URL(string: value!)!"], "url")
+        XCTAssertEqual(bindings["values[0]!"], "element")
+        XCTAssertEqual(bindings["(flag ? data : nil)!"], "unwrappedValue")
+        XCTAssertEqual(bindings["data!"], "data")
+        XCTAssertEqual(bindings["value!"], "value")
+        XCTAssertTrue(bindings.values.allSatisfy {
+            $0.isValidSwiftIdentifier(for: .variableName)
+        })
+        XCTAssertEqual(
+            violations.first { $0.matchedConstruct == "String(data: data!)!" }?.suggestedFixes,
+            ["Replace with optional binding: if let string = String(data: data!) { ... }"]
+        )
+    }
+
+    func testSuggestedBindingsNormalizeGettersMembersAndInitialisms() async throws {
+        let source = """
+        struct Store {
+            var HTTPResponse: String?
+            var `default`: String?
+            func getURL() -> URL? { nil }
+        }
+        func unwrap(_ store: Store) {
+            _ = store.HTTPResponse!
+            _ = store.default!
+            _ = store.getURL()!
+        }
+        """
+        let sourceFile = try createSourceFile(content: source, filename: "names.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+
+        let violations = await ForceUnwrapRule().analyze(sourceFile, in: context)
+        let bindings: [String: String] = Dictionary(
+            uniqueKeysWithValues: violations.compactMap { violation in
+                guard let construct = violation.matchedConstruct,
+                      let binding = violation.context["bindingName"] else {
+                    return nil
+                }
+                return (construct, binding)
+            }
+        )
+
+        XCTAssertEqual(bindings["store.HTTPResponse!"], "httpResponse")
+        XCTAssertEqual(bindings["store.default!"], "unwrappedValue")
+        XCTAssertEqual(bindings["store.getURL()!"], "url")
+    }
+
     func testForceUnwrapRuleLocationAccuracy() async throws {
         // Create test source to verify location accuracy
         let source = """
@@ -172,7 +243,7 @@ final class ForceUnwrapRuleTests: XCTestCase {
 
         // Register cleanup
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
+            await removeTemporaryItem(at: fileURL)
         }
 
         return try SourceFile(url: fileURL)

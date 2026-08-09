@@ -50,6 +50,26 @@ final class MutationOperatorTests: XCTestCase {
         XCTAssertTrue(collector.sites.isEmpty)
     }
 
+    func testComparisonBoundaryMapsEverySupportedOperator() {
+        let source = """
+        func compare(_ lhs: Int, _ rhs: Int) {
+            if lhs > rhs {}
+            if lhs >= rhs {}
+            if lhs < rhs {}
+            if lhs <= rhs {}
+        }
+        """
+        let collector = MutationShapeCollector(
+            selectedOperators: ["comparison-boundary"]
+        )
+        collector.walk(Parser.parse(source: source))
+
+        XCTAssertEqual(
+            collector.sites.map { "\($0.original)->\($0.replacement)" },
+            [">->>=", ">=->>", "<-><=", "<=-><"]
+        )
+    }
+
     func testOperatorRegistryIdentityInputsAreOrderedAndVersioned() {
         XCTAssertEqual(TestChallengeEngine.operators.map(\.id), TestChallengeEngine.operators.map(\.id).sorted())
         XCTAssertTrue(TestChallengeEngine.operators.allSatisfy { $0.version > 0 && !$0.supportedShape.isEmpty })

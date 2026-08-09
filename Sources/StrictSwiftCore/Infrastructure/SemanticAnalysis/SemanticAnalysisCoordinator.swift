@@ -89,7 +89,11 @@ struct SemanticAnalysisCoordinator {
     }
 
     private func resolveConfiguration(projectRoot: URL) throws -> SemanticResolution {
-        let capabilities = SemanticCapabilityDetector(projectRoot: projectRoot).detect()
+        let buildPath = configuration.resolvedSemanticBuildPath(projectRoot: projectRoot)
+        let capabilities = SemanticCapabilityDetector(
+            projectRoot: projectRoot,
+            buildPath: buildPath
+        ).detect()
         let modeResolver = SemanticModeResolver(
             capabilities: capabilities,
             projectRoot: projectRoot
@@ -100,7 +104,7 @@ struct SemanticAnalysisCoordinator {
             cliStrict: configuration.semanticStrict ?? false,
             yamlConfig: yamlConfig
         )
-        let effectiveMode = try maximumRequiredMode(
+        let effectiveMode = try SemanticModeCapabilityPolicy.maximumRequiredMode(
             resolved: resolved,
             yamlConfig: yamlConfig,
             capabilities: capabilities
@@ -118,6 +122,7 @@ struct SemanticAnalysisCoordinator {
         }
         return SemanticResolution(
             projectRoot: projectRoot,
+            buildPath: buildPath,
             capabilities: capabilities,
             modeResolver: modeResolver,
             yamlConfig: yamlConfig,
@@ -145,6 +150,7 @@ struct SemanticAnalysisCoordinator {
                 config: resolverConfig,
                 capabilities: resolution.capabilities,
                 projectRoot: resolution.projectRoot,
+                buildPath: resolution.buildPath,
                 sourceFiles: context.allSourceFiles,
                 totalBudget: isAuto ? 1.0 : nil
             )
@@ -159,9 +165,9 @@ struct SemanticAnalysisCoordinator {
     }
 
     private func preflightFailureIsFatal(_ resolution: SemanticResolution) -> Bool {
-        let semanticRequired = !configuration.requiredCapabilities
-            .intersection([.semantic, .index])
-            .isEmpty
+        let semanticRequired = !configuration.requiredCapabilities.isDisjoint(
+            with: [.semantic, .index]
+        )
         let hasStrictRule = resolution.yamlConfig?.perRuleStrict.values.contains(true) == true
         return resolution.resolved.isStrict || hasStrictRule || semanticRequired
     }
@@ -260,97 +266,11 @@ struct SemanticAnalysisCoordinator {
             "to '\(degradation.actualMode.rawValue)': \(degradation.reason)"
         )
     }
-
-    private func maximumRequiredMode(
-        resolved: SemanticModeResolver.ResolvedConfiguration,
-        yamlConfig: SemanticModeYAMLConfig?,
-        capabilities: SemanticCapabilities
-    ) throws -> SemanticMode {
-        var requested = resolved.effectiveMode
-        for mode in yamlConfig?.perRuleModes.values ?? Dictionary<String, SemanticMode>().values {
-            requested = higherMode(requested, mode)
-        }
-
-        let effective: SemanticMode
-        if requested.requiresSourceKit && !capabilities.sourceKitAvailable {
-            effective = .off
-        } else if requested == .full && !capabilities.buildArtifactsExist {
-            effective = capabilities.sourceKitAvailable ? .hybrid : .off
-        } else if requested == .auto {
-            effective = capabilities.bestAvailableMode
-        } else {
-            effective = requested
-        }
-        try validatePerRuleStrictRequirements(
-            resolved: resolved,
-            yamlConfig: yamlConfig,
-            effectiveMode: effective,
-            capabilities: capabilities
-        )
-        return effective
-    }
-
-    private func validatePerRuleStrictRequirements(
-        resolved: SemanticModeResolver.ResolvedConfiguration,
-        yamlConfig: SemanticModeYAMLConfig?,
-        effectiveMode: SemanticMode,
-        capabilities: SemanticCapabilities
-    ) throws {
-        guard let yamlConfig else { return }
-        let inheritedMode = resolved.degradation?.requestedMode
-            ?? yamlConfig.projectMode
-            ?? resolved.effectiveMode
-        for (ruleID, isStrict) in yamlConfig.perRuleStrict where isStrict {
-            let requested = yamlConfig.perRuleModes[ruleID] ?? inheritedMode
-            guard !canSatisfy(requested, with: effectiveMode, capabilities: capabilities) else {
-                continue
-            }
-            let reason: String
-            if requested == .full && !capabilities.buildArtifactsExist {
-                reason = "Full semantic mode requires build artifacts (run 'swift build' first)"
-            } else if requested.requiresSourceKit && !capabilities.sourceKitAvailable {
-                reason = "Mode '\(requested.rawValue)' requires SourceKit which is not available"
-            } else {
-                reason = "Cannot satisfy semantic mode '\(requested.rawValue)' for rule '\(ruleID)'"
-            }
-            throw SemanticAnalysisError.strictModeUnsatisfied(
-                "Per-rule strict requirement failed for '\(ruleID)': \(reason). " +
-                "Either satisfy the requirement or remove " +
-                "'perRuleSemanticStrict.\(ruleID): true' from configuration."
-            )
-        }
-    }
-
-    private func canSatisfy(
-        _ requested: SemanticMode,
-        with effective: SemanticMode,
-        capabilities: SemanticCapabilities
-    ) -> Bool {
-        switch requested {
-        case .off, .auto:
-            true
-        case .hybrid:
-            capabilities.sourceKitAvailable && (effective == .hybrid || effective == .full)
-        case .full:
-            capabilities.sourceKitAvailable && capabilities.buildArtifactsExist && effective == .full
-        }
-    }
-
-    private func higherMode(_ lhs: SemanticMode, _ rhs: SemanticMode) -> SemanticMode {
-        func rank(_ mode: SemanticMode) -> Int {
-            switch mode {
-            case .off: 0
-            case .auto: 1
-            case .hybrid: 2
-            case .full: 3
-            }
-        }
-        return rank(lhs) >= rank(rhs) ? lhs : rhs
-    }
 }
 
 private struct SemanticResolution {
     let projectRoot: URL
+    let buildPath: URL?
     let capabilities: SemanticCapabilities
     let modeResolver: SemanticModeResolver
     let yamlConfig: SemanticModeYAMLConfig?

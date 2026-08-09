@@ -33,6 +33,9 @@ struct BaselineCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Update existing baseline")
     var update: Bool = false
 
+    @Option(name: .long, help: "SwiftPM scratch/build directory containing semantic build metadata")
+    var semanticBuildPath: String?
+
     func run() async throws {
         let scopeOptions = try analysisScopeOptions.resolve()
         let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -42,6 +45,7 @@ struct BaselineCommand: AsyncParsableCommand {
             profileName: profile,
             fallbackProfile: .standard,
             overrides: CLIAnalysisRuntimeOverrides(
+                semanticBuildPath: semanticBuildPath,
                 scopeOptions: scopeOptions,
                 includesBaseline: false
             )

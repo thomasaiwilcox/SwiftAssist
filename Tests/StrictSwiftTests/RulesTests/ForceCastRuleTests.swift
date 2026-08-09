@@ -2,7 +2,7 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class ForceCastRuleTests: XCTestCase {
-    
+
     func testDetectsForceCast() async throws {
         let source = """
         class MyClass {
@@ -12,26 +12,14 @@ final class ForceCastRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = ForceCastRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(with: ForceCastRule(), source: source)
+
         XCTAssertEqual(violations.count, 1)
         XCTAssertEqual(violations.first?.ruleId, "force-cast")
         XCTAssertTrue(violations.first?.message.contains("Force cast") ?? false)
     }
-    
+
     func testAppliesExplicitForceCastPolicyToTestFiles() async throws {
         let source = """
         class MyTests {
@@ -41,27 +29,16 @@ final class ForceCastRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        // Create file in Tests directory
-        let testsDir = tempDir.appendingPathComponent("Tests")
-        try FileManager.default.createDirectory(at: testsDir, withIntermediateDirectories: true)
-        let fileURL = testsDir.appendingPathComponent("MyTests.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = ForceCastRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(
+            with: ForceCastRule(),
+            source: source,
+            fileName: "Tests/MyTests.swift"
+        )
+
         XCTAssertEqual(violations.count, 1, "Explicit syntax policy also applies to test targets")
     }
-    
+
     func testOrdinaryCommentDoesNotDisableExplicitForceCastPolicy() async throws {
         let source = """
         class MyClass {
@@ -72,24 +49,12 @@ final class ForceCastRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = ForceCastRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(with: ForceCastRule(), source: source)
+
         XCTAssertEqual(violations.count, 1, "Only an explicit StrictSwift suppression may disable the rule")
     }
-    
+
     func testDetectsMultipleForceCasts() async throws {
         let source = """
         class MyClass {
@@ -99,21 +64,9 @@ final class ForceCastRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = ForceCastRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(with: ForceCastRule(), source: source)
+
         XCTAssertEqual(violations.count, 2, "Should detect both force casts")
     }
 }

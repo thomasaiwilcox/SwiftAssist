@@ -14,40 +14,41 @@ useEnhancedRules: true
 # Test files are admitted only when scope is explicitly tests/all.
 exclude:
   - "Plugins/**"
+  # Analyzer fixtures deliberately contain violations and are test inputs, not test code.
+  - "Tests/Fixtures/**"
 
 # Configure individual rule categories
 rules:
   safety:
     enabled: true
     severity: warning
-  
+
   complexity:
     enabled: true
     severity: warning
-  
+
   architecture:
     enabled: true
     severity: warning
-  
+
   memory:
     enabled: true
     severity: warning
-  
+
   concurrency:
     enabled: true
     severity: warning
-  
+
   performance:
     enabled: true
     severity: warning
 
 # Advanced configuration for rule-specific settings
 advanced:
-  # Global thresholds for complexity rules
+  # Global shorthands routed to exact typed complexity-rule options.
   thresholds:
     maxCyclomaticComplexity: 15
     maxMethodLength: 100
-    maxTypeComplexity: 200
     maxNestingDepth: 7
     maxParameterCount: 8
     maxPropertyCount: 30
@@ -70,21 +71,30 @@ advanced:
       severity: warning
       parameters:
         minimumConfidence: "high"
-    
+
     # Cyclomatic complexity: relaxed for complex analysis code
     cyclomatic-complexity:
       enabled: true
       severity: warning
       parameters:
         maxComplexity: 15
-    
+
     # Function length: relaxed for analysis code
     function-length:
       enabled: true
       severity: warning
       parameters:
         maxFunctionLength: 100
-    
+
+    # Immutable schema/model initializers intentionally mirror their payload.
+    # Keep the operational-callable signal focused and independently bounded.
+    parameter-count:
+      enabled: true
+      severity: warning
+      parameters:
+        maxParameterCount: 8
+        checkInitializers: false
+
     # Nesting depth: relaxed for AST traversal code
     # Syntax visitors naturally have deep nesting due to node hierarchies
     nesting-depth:
@@ -92,7 +102,7 @@ advanced:
       severity: warning
       parameters:
         maxNestingDepth: 8
-    
+
     # God class: relaxed thresholds
     god-class:
       enabled: true
@@ -100,7 +110,7 @@ advanced:
       parameters:
         maxMethods: 30
         maxProperties: 25
-    
+
     # Coupling metrics: relaxed for analyzer codebase
     # Core types (SourceFile, Violation, Location) naturally have high afferent coupling
     # Complex analyzers naturally have high efferent coupling
@@ -111,17 +121,32 @@ advanced:
         maxAfferentCoupling: 250   # Core types are expected to be widely used
         maxEfferentCoupling: 100   # Analyzers need to use many types
         instabilityThreshold: 0.95 # Only flag extreme instability
-    
+
     # String concatenation in loops remains advisory.
     string-concatenation-loop:
       enabled: true
       severity: warning
-    
+
+    # Dogfood exact eager-read patterns whose limit is checked too late.
+    post-read-size-limit:
+      enabled: true
+      severity: warning
+
+    # Dogfood structured documents decoded from eager, unbounded reads.
+    unbounded-document-read:
+      enabled: true
+      severity: warning
+
+    # Dogfood direct whole-file materialization used only for digest/equality.
+    eager-file-materialization:
+      enabled: true
+      severity: warning
+
     # Repeated allocation: only large allocations
     repeated-allocation:
       enabled: true
       severity: warning
-    
+
     # ARC churn: higher threshold
     arc-churn:
       enabled: true

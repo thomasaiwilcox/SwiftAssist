@@ -236,6 +236,23 @@ final class TestingRulesTests: XCTestCase {
         XCTAssertTrue(violations.isEmpty)
     }
 
+    func testTestIsolationRulePreservesTemporaryProofThroughStandardizedFileURL() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testRemovesVerifiedTemporaryItem() throws {
+                let temporaryRoot = FileManager.default.temporaryDirectory.standardizedFileURL
+                let target = temporaryRoot.appendingPathComponent("fixture-standardized")
+                try FileManager.default.removeItem(at: target)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
     func testTestIsolationRuleAllowsMutationThroughTemporaryFixtureProperty() async throws {
         let code = """
         import XCTest
@@ -756,22 +773,15 @@ final class TestingRulesTests: XCTestCase {
         XCTAssertEqual(violations.count, 0)
     }
 
+
     // MARK: - Helper Methods
 
     private func analyzeWithRule(_ rule: Rule, code: String) async throws -> [Violation] {
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("TestTestingRules.swift")
-        try code.write(to: fileURL, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: fileURL) }
-
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration()
-        let context = AnalysisContext(
-            configuration: config,
-            projectRoot: tempDir
+        try await analyzeTemporarySource(
+            with: rule,
+            source: code,
+            configuration: Configuration(),
+            fileName: "TestTestingRules.swift"
         )
-        context.addSourceFile(sourceFile)
-
-        return await rule.analyze(sourceFile, in: context)
     }
 }

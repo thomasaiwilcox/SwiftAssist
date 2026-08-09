@@ -2,7 +2,7 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class DynamicCastRuleTests: XCTestCase {
-    
+
     func testFrequentDynamicCasts() async throws {
         let source = """
         func process(_ items: [Any]) {
@@ -19,47 +19,85 @@ final class DynamicCastRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = DynamicCastRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        // Should detect 3 casts as a pattern
-        XCTAssertEqual(violations.count, 3, "Should detect all 3 casts when pattern threshold is reached")
+
+        let violations = try await analyzeTemporarySource(with: DynamicCastRule(), source: source)
+
+        XCTAssertEqual(violations.count, 1, "One dispatch cluster should produce one finding")
         XCTAssertEqual(violations.first?.ruleId, "dynamic-cast")
+        XCTAssertEqual(violations.first?.context["operation_count"], "3")
+        XCTAssertEqual(violations.first?.context["operation_kinds"], "as?")
     }
-    
+
     func testSingleCastIsAllowed() async throws {
         let source = """
         func getValue(_ value: Any) -> String? {
             return value as? String
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = DynamicCastRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(with: DynamicCastRule(), source: source)
+
         XCTAssertEqual(violations.count, 0)
+    }
+
+    func testCastsInSeparateScopesDoNotFormACluster() async throws {
+        let source = """
+        func string(from value: Any) -> String? { value as? String }
+        func integer(from value: Any) -> Int? { value as? Int }
+        func boolean(from value: Any) -> Bool? { value as? Bool }
+        """
+
+        let violations = try await analyzeTemporarySource(with: DynamicCastRule(), source: source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testDifferentSubjectsInOneScopeDoNotFormACluster() async throws {
+        let source = """
+        func decode(_ first: Any, _ second: Any, _ third: Any) {
+            _ = first as? String
+            _ = second as? Int
+            _ = third as? Bool
+        }
+        """
+
+        let violations = try await analyzeTemporarySource(with: DynamicCastRule(), source: source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTypeChecksAndCastsOnSameSubjectFormOneCluster() async throws {
+        let source = """
+        func classify(_ value: Any) {
+            _ = value is String
+            _ = value as? Int
+            _ = value is Bool
+        }
+        """
+
+        let violations = try await analyzeTemporarySource(with: DynamicCastRule(), source: source)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.context["operation_count"], "3")
+        XCTAssertEqual(violations.first?.context["operation_kinds"], "as?,is")
+    }
+
+    func testForcedCastsOnSameSubjectFormOneCluster() async throws {
+        let source = """
+        protocol Animal {}
+        struct Cat: Animal {}
+        struct Dog: Animal {}
+        struct Bird: Animal {}
+        func assumeKinds(_ value: any Animal) {
+            _ = value as! Cat
+            _ = value as! Dog
+            _ = value as! Bird
+        }
+        """
+
+        let violations = try await analyzeTemporarySource(with: DynamicCastRule(), source: source)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.context["operation_kinds"], "as!")
     }
 }

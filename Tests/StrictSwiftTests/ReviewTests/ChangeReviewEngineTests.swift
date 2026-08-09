@@ -11,7 +11,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testReviewRejectsInvalidProgrammaticPolicyAndSpecification() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         for root in [fixture.before, fixture.candidate] {
             try fixture.write("Sources/App/Value.swift", in: root, source: "struct Value {}\n")
@@ -53,7 +53,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testHealthReportReusesCanonicalSuppressionCount() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let source = "// strictswift:ignore-file force-unwrap\nstruct Value {}\n"
         for root in [fixture.before, fixture.candidate] {
@@ -72,8 +72,30 @@ final class ChangeReviewEngineTests: XCTestCase {
         )
     }
 
+    func testHealthReportDoesNotCountZeroConformerProtocolAsSingleConformer() async throws {
+        let fixture = try ChangeReviewFixture()
+        defer { fixture.cleanup() }
+        let source = """
+        protocol Unused {}
+        protocol Used {}
+        struct Concrete: Used {}
+        """
+        for root in [fixture.before, fixture.candidate] {
+            try fixture.write("Sources/App/Protocols.swift", in: root, source: source)
+        }
+
+        let report = try await ChangeReviewEngine().review(ChangeReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.before
+        ))
+
+        XCTAssertEqual(report.health.protocols, 2)
+        XCTAssertEqual(report.health.singleConformerProtocols, 1)
+    }
+
     func testCanonicalReviewBytesAreIdenticalForIdenticalInputs() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write("Sources/App/Before.swift", in: fixture.before, source: "struct Before {}\n")
         try fixture.write("Sources/App/Zed.swift", in: fixture.candidate, source: "struct Zed {}\n")
@@ -92,7 +114,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testMultilineDeclarationHeaderChangeIsSourceAccurate() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write(
             "Sources/App/API.swift", in: fixture.before,
@@ -113,7 +135,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testDeclaredPatternComparisonUsesTypedMemberShapes() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let exemplar = """
         public actor TaskRepository {
@@ -149,7 +171,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testConfiguredChangedTestSurfaceReusesNormalTestRules() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let configuration = """
         schema: 2
@@ -184,7 +206,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testConceptualOverlapIsBucketedAndReportsDifferences() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let existing = """
         struct Foo {}
@@ -237,7 +259,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testSymlinkIsRejectedAndOperationalReviewOutputIsExcluded() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write("Sources/App/Value.swift", in: fixture.before, source: "struct Value {}\n")
         try fixture.write("Sources/App/Value.swift", in: fixture.candidate, source: "struct Value {}\n")
@@ -266,7 +288,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testGitBaselineIncludesDirtyAndUntrackedFilesAndCleansDetachedWorktree() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write("Sources/App/Value.swift", in: fixture.candidate, source: "struct Value { let count = 1 }\n")
         try fixture.write(".gitignore", in: fixture.candidate, source: "Private/\n")
@@ -301,7 +323,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testGitBaselineSupportsProjectRootInRepositorySubdirectory() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let project = fixture.candidate.appendingPathComponent("Packages/NestedTool")
         try fixture.write("Packages/NestedTool/Sources/App/Value.swift", in: fixture.candidate, source: "struct Value { let count = 1 }\n")
@@ -324,7 +346,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testManagedOwnershipRequiresValidatedPlanAndBindsLineage() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let path = "Sources/Generated/SwiftAssist/Generated.swift"
         let source = """
@@ -395,7 +417,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testExplicitMatchedBenchmarkAddsContextMetricAndBinding() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write("Sources/App/Value.swift", in: fixture.before, source: "struct Value {}\n")
         try fixture.write("Sources/App/Value.swift", in: fixture.candidate, source: "struct Value {}\n")
@@ -429,7 +451,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testChangeReviewUsesIndependentSnapshotsAndExplicitPolicy() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write(
             "Sources/App/Service.swift",
@@ -472,7 +494,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testDuplicateUnqualifiedConformanceKeysAreComparedAsMultisets() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let before = """
         struct First {
@@ -499,7 +521,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testExactHashMoveIsReportedAsMove() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let source = "struct MovedValue {}\n"
         try fixture.write("Sources/App/Old.swift", in: fixture.before, source: source)
@@ -518,7 +540,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testSwiftFileBudgetDoesNotCountNonSwiftInventory() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write("Resources/Fixture.json", in: fixture.candidate, source: "{}\n")
 
@@ -536,7 +558,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testSyntaxPublicAPIGrowthIncludesAccessLevelChanges() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write("Sources/App/Value.swift", in: fixture.before, source: "struct Value {}\n")
         try fixture.write("Sources/App/Value.swift", in: fixture.candidate, source: "public struct Value {}\n")
@@ -558,7 +580,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testFeatureConstraintUsesNetSyntaxPublicAPIGrowthForAccessChanges() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write(
             "Sources/App/Value.swift", in: fixture.before, source: "struct Value {}\n"
@@ -602,7 +624,7 @@ final class ChangeReviewEngineTests: XCTestCase {
     }
 
     func testAddingAnOverloadDoesNotRelabelUnchangedOverloadsAsModified() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write(
             "Sources/App/Loader.swift", in: fixture.before,
@@ -624,56 +646,8 @@ final class ChangeReviewEngineTests: XCTestCase {
         XCTAssertEqual(report.declarations.first?.after?.signature, "func load(_ value: Bool)")
     }
 
-    func testPolicyLoaderRejectsUnknownKeysAndDoesNotInventBudgets() throws {
-        let fixture = try Fixture()
-        defer { fixture.cleanup() }
-        let valid = fixture.candidate.appendingPathComponent("policy.yml")
-        try Data("""
-        schema: 1
-        format: swiftassist-review-policy
-        """.utf8).write(to: valid)
-        XCTAssertNil(try ReviewDocumentLoader.loadPolicy(from: valid).budgets)
-
-        let invalid = fixture.candidate.appendingPathComponent("invalid.yml")
-        try Data("""
-        schema: 1
-        format: swiftassist-review-policy
-        mystery: true
-        """.utf8).write(to: invalid)
-        XCTAssertThrowsError(try ReviewDocumentLoader.loadPolicy(from: invalid))
-
-        let escaping = fixture.candidate.appendingPathComponent("escaping-feature.yml")
-        try Data("""
-        schema: 1
-        format: swiftassist-feature-specification
-        id: escaping-feature
-        scope: { allowedPaths: [../Outside/**] }
-        requirements: []
-        constraints: []
-        """.utf8).write(to: escaping)
-        XCTAssertThrowsError(try ReviewDocumentLoader.loadSpecification(from: escaping))
-
-        let malformedConstraint = fixture.candidate.appendingPathComponent("malformed-feature.yml")
-        try Data("""
-        schema: 1
-        format: swiftassist-feature-specification
-        id: malformed-feature
-        requirements: []
-        constraints:
-          - id: missing-import
-            kind: forbidden-import
-            paths: [Sources/**]
-        """.utf8).write(to: malformedConstraint)
-        XCTAssertThrowsError(try ReviewDocumentLoader.loadSpecification(from: malformedConstraint))
-
-        let legacy = fixture.candidate.appendingPathComponent(".strictswift/review.yml")
-        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("schema: 1\nformat: swiftassist-review-policy\n".utf8).write(to: legacy)
-        XCTAssertNotNil(try ReviewDocumentLoader.discoverPolicy(in: fixture.candidate))
-    }
-
     func testExceptionsCannotSuppressDeterministicBudgets() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         try fixture.write("Sources/App/Added.swift", in: fixture.candidate, source: "struct Added {}\n")
         let policy = ReviewPolicy(
@@ -691,57 +665,8 @@ final class ChangeReviewEngineTests: XCTestCase {
         XCTAssertEqual(report.policyResults.first { $0.id == "maximum-added-swift-files" }?.passed, false)
     }
 
-    func testBoundedReportIsDeterministicAndRetainsCompleteArtifact() async throws {
-        let fixture = try Fixture()
-        defer { fixture.cleanup() }
-        try fixture.write("Sources/App/Value.swift", in: fixture.candidate, source: "public struct Value {}\n")
-        let report = try await ChangeReviewEngine().review(ChangeReviewRequest(
-            projectRoot: fixture.candidate, baseRevision: nil, beforeDirectory: fixture.before
-        ))
-        let writer = BoundedReportWriter()
-        let first = try writer.render(report, budgetBytes: 512, projectRoot: fixture.candidate)
-        let second = try writer.render(report, budgetBytes: 512, projectRoot: fixture.candidate)
-        XCTAssertEqual(first, second)
-        let reference = try JSONDecoder().decode(BoundedArtifactReport.self, from: Data(first.utf8))
-        let artifactURL = fixture.candidate.appendingPathComponent(reference.artifact.path)
-        let artifact = try Data(contentsOf: artifactURL)
-        XCTAssertEqual(artifact.count, reference.artifact.byteCount)
-        XCTAssertEqual(SHA256Digest.hexDigest(artifact), reference.artifact.sha256)
-        XCTAssertNoThrow(try JSONDecoder().decode(ChangeReviewReport.self, from: artifact))
-    }
-
-    func testPersistedReviewRejectsNestedUnknownKeysAndBrokenBinding() async throws {
-        let fixture = try Fixture()
-        defer { fixture.cleanup() }
-        try fixture.write("Sources/App/Value.swift", in: fixture.candidate, source: "struct Value {}\n")
-        let report = try await ChangeReviewEngine().review(ChangeReviewRequest(
-            projectRoot: fixture.candidate, baseRevision: nil, beforeDirectory: fixture.before
-        ))
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let validURL = fixture.candidate.appendingPathComponent("review.json")
-        try encoder.encode(report).write(to: validURL)
-        XCTAssertNoThrow(try ReviewArtifactLoader.loadChangeReview(from: validURL))
-
-        var object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: encoder.encode(report)) as? [String: Any]
-        )
-        var metrics = try XCTUnwrap(object["metrics"] as? [String: Any])
-        metrics["mystery"] = 1
-        object["metrics"] = metrics
-        let unknownURL = fixture.candidate.appendingPathComponent("unknown.json")
-        try JSONSerialization.data(withJSONObject: object).write(to: unknownURL)
-        XCTAssertThrowsError(try ReviewArtifactLoader.loadChangeReview(from: unknownURL))
-
-        object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(report)) as? [String: Any])
-        object["candidateSourceSnapshotSHA256"] = String(repeating: "f", count: 64)
-        let brokenURL = fixture.candidate.appendingPathComponent("broken.json")
-        try JSONSerialization.data(withJSONObject: object).write(to: brokenURL)
-        XCTAssertThrowsError(try ReviewArtifactLoader.loadChangeReview(from: brokenURL))
-    }
-
     func testReviewToleratesCollidingSyntaxSymbolIDsAcrossFiles() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         for root in [fixture.before, fixture.candidate] {
             try fixture.write("Sources/App/One.swift", in: root, source: "public struct Shared {}\n")
@@ -761,67 +686,8 @@ final class ChangeReviewEngineTests: XCTestCase {
         XCTAssertEqual(report.metrics.publicSymbolsAdded, 1)
     }
 
-    func testProposalShapedPolicyAndFeatureDocumentsDecodeStrictly() throws {
-        let fixture = try Fixture()
-        defer { fixture.cleanup() }
-        let policyURL = fixture.candidate.appendingPathComponent("review.yml")
-        try Data("""
-        schema: 1
-        format: swiftassist-review-policy
-        budgets:
-          maximumAddedSwiftFiles: 6
-          maximumSyntaxPublicAPIGrowth: 2
-        patterns:
-          - id: repository
-            subjects: [{ module: Domain, nameSuffix: Repository }]
-            exemplars: [{ module: Domain, symbol: TaskRepository }]
-            compare: [declaration-kind, isolation, method-effects, syntax-public-surface]
-        exceptions:
-          - id: legacy
-            check: pattern-divergence
-            symbols: [LegacyRepository]
-            rationale: Compatibility boundary.
-            approvedBy: adr-12
-            reviewAfter: 2027-01-01
-        testRunners:
-          - id: package-tests
-            kind: swiftpm
-            timeoutSeconds: 600
-        """.utf8).write(to: policyURL)
-        let policy = try ReviewDocumentLoader.loadPolicy(from: policyURL)
-        XCTAssertEqual(policy.patterns.first?.id, "repository")
-        XCTAssertEqual(policy.testRunners.first?.kind, .swiftpm)
-
-        let featureURL = fixture.candidate.appendingPathComponent("feature.yml")
-        try Data("""
-        schema: 1
-        format: swiftassist-feature-specification
-        id: environmental-filtering
-        summary: Filter tasks using environmental context.
-        scope:
-          allowedPaths: [Sources/Context/**, Tests/ContextTests/**]
-        requirements:
-          - id: missing-data
-            statement: Missing data remains permissive.
-        constraints:
-          - id: no-weatherkit
-            kind: forbidden-import
-            paths: [Sources/Domain/**]
-            value: WeatherKit
-        requiredEvidence:
-          - id: missing-data-test
-            requirement: missing-data
-            kind: test-runner
-            runner: package-tests
-            selector: ContextTests/missingData
-        """.utf8).write(to: featureURL)
-        let feature = try ReviewDocumentLoader.loadSpecification(from: featureURL)
-        XCTAssertEqual(feature.feature, "environmental-filtering")
-        XCTAssertEqual(feature.requiredEvidence?.first?.runner, "package-tests")
-    }
-
     func testHealthComparisonLabelsFragmentationAsAdvisoryInterpretation() async throws {
-        let fixture = try Fixture()
+        let fixture = try ChangeReviewFixture()
         defer { fixture.cleanup() }
         let cohesive = (0..<100).map { "let value\($0) = \($0)" }.joined(separator: "\n") + "\n"
         try fixture.write("Sources/App/One.swift", in: fixture.before, source: cohesive)
@@ -853,30 +719,9 @@ private func XCTAssertThrowsErrorAsync(
     do {
         try await expression()
         XCTFail("Expected an error to be thrown", file: file, line: line)
-    } catch {}
-}
-
-private final class Fixture {
-    let root: URL
-    let before: URL
-    let candidate: URL
-
-    init() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiftassist-review-tests-\(UUID().uuidString)")
-        before = root.appendingPathComponent("before")
-        candidate = root.appendingPathComponent("candidate")
-        try FileManager.default.createDirectory(at: before, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
+    } catch {
+        // Expected: reaching this branch is the assertion's success condition.
     }
-
-    func write(_ path: String, in root: URL, source: String) throws {
-        let url = root.appendingPathComponent(path)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(source.utf8).write(to: url)
-    }
-
-    func cleanup() { try? FileManager.default.removeItem(at: root) }
 }
 
 private func runProcess(_ executable: String, _ arguments: [String], in directory: URL) -> VerificationProcessResult {

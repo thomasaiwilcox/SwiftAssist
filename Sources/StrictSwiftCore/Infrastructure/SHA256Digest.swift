@@ -4,6 +4,13 @@ import Foundation
 /// evidence to the exact bytes analyzed by SwiftAssist. Keeping this in core
 /// avoids a CryptoKit-only implementation on Linux.
 public enum SHA256Digest {
+    package struct FileDigest: Sendable {
+        package let hexDigest: String
+        package let byteCount: Int
+    }
+
+    private static let fileChunkBytes = 64 * 1_024
+
     private static let initialState: [UInt32] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -33,73 +40,37 @@ public enum SHA256Digest {
     }
 
     public static func hexDigest(_ data: Data) -> String {
-        var message = Array(data)
-        let bitCount = UInt64(message.count) &* 8
-        message.append(0x80)
-        while message.count % 64 != 56 {
-            message.append(0)
+        let hasher = Hasher()
+        hasher.update(data)
+        return hasher.finalize()
+    }
+
+    /// Hashes a file incrementally so the caller does not need to materialize
+    /// the file, or a second byte-array copy, in memory.
+    public static func hexDigest(contentsOf url: URL) throws -> String {
+        try fileDigest(contentsOf: url).hexDigest
+    }
+
+    package static func fileDigest(contentsOf url: URL) throws -> FileDigest {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { handle.closeFile() }
+
+        let hasher = Hasher()
+        var byteCount = 0
+        let readNextChunk = {
+            guard let chunk = try handle.read(upToCount: fileChunkBytes), !chunk.isEmpty else {
+                return false
+            }
+            hasher.update(chunk)
+            byteCount += chunk.count
+            return true
         }
-        message.append(contentsOf: withUnsafeBytes(of: bitCount.bigEndian, Array.init))
-
-        var state = initialState
-        var words = [UInt32](repeating: 0, count: 64)
-
-        for offset in stride(from: 0, to: message.count, by: 64) {
-            for index in 0..<16 {
-                let base = offset + index * 4
-                words[index] = UInt32(message[base]) << 24 |
-                    UInt32(message[base + 1]) << 16 |
-                    UInt32(message[base + 2]) << 8 |
-                    UInt32(message[base + 3])
-            }
-            for index in 16..<64 {
-                let previous15 = words[index - 15]
-                let previous2 = words[index - 2]
-                let sigma0 = rotateRight(previous15, by: 7) ^
-                    rotateRight(previous15, by: 18) ^ (previous15 >> 3)
-                let sigma1 = rotateRight(previous2, by: 17) ^
-                    rotateRight(previous2, by: 19) ^ (previous2 >> 10)
-                words[index] = words[index - 16] &+ sigma0 &+ words[index - 7] &+ sigma1
-            }
-
-            var a = state[0]
-            var b = state[1]
-            var c = state[2]
-            var d = state[3]
-            var e = state[4]
-            var f = state[5]
-            var g = state[6]
-            var h = state[7]
-
-            for index in 0..<64 {
-                let sum1 = rotateRight(e, by: 6) ^ rotateRight(e, by: 11) ^ rotateRight(e, by: 25)
-                let choice = (e & f) ^ ((~e) & g)
-                let temporary1 = h &+ sum1 &+ choice &+ constants[index] &+ words[index]
-                let sum0 = rotateRight(a, by: 2) ^ rotateRight(a, by: 13) ^ rotateRight(a, by: 22)
-                let majority = (a & b) ^ (a & c) ^ (b & c)
-                let temporary2 = sum0 &+ majority
-
-                h = g
-                g = f
-                f = e
-                e = d &+ temporary1
-                d = c
-                c = b
-                b = a
-                a = temporary1 &+ temporary2
-            }
-
-            state[0] &+= a
-            state[1] &+= b
-            state[2] &+= c
-            state[3] &+= d
-            state[4] &+= e
-            state[5] &+= f
-            state[6] &+= g
-            state[7] &+= h
-        }
-
-        return state.map { String(format: "%08x", $0) }.joined()
+#if canImport(ObjectiveC)
+        while try autoreleasepool(invoking: readNextChunk) {}
+#else
+        while try readNextChunk() {}
+#endif
+        return FileDigest(hexDigest: hasher.finalize(), byteCount: byteCount)
     }
 
     public static func isCanonicalHexDigest(_ value: String) -> Bool {
@@ -110,5 +81,114 @@ public enum SHA256Digest {
 
     private static func rotateRight(_ value: UInt32, by count: UInt32) -> UInt32 {
         (value >> count) | (value << (32 - count))
+    }
+
+    private static func compress(
+        _ bytes: UnsafeRawBufferPointer,
+        at offset: Int,
+        state: inout [UInt32],
+        words: inout [UInt32]
+    ) {
+        for index in 0..<16 {
+            let base = offset + index * 4
+            words[index] = UInt32(bytes[base]) << 24 |
+                UInt32(bytes[base + 1]) << 16 |
+                UInt32(bytes[base + 2]) << 8 |
+                UInt32(bytes[base + 3])
+        }
+        for index in 16..<64 {
+            let previous15 = words[index - 15]
+            let previous2 = words[index - 2]
+            let sigma0 = rotateRight(previous15, by: 7) ^
+                rotateRight(previous15, by: 18) ^ (previous15 >> 3)
+            let sigma1 = rotateRight(previous2, by: 17) ^
+                rotateRight(previous2, by: 19) ^ (previous2 >> 10)
+            words[index] = words[index - 16] &+ sigma0 &+ words[index - 7] &+ sigma1
+        }
+
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
+
+        for index in 0..<64 {
+            let sum1 = rotateRight(e, by: 6) ^ rotateRight(e, by: 11) ^ rotateRight(e, by: 25)
+            let choice = (e & f) ^ ((~e) & g)
+            let temporary1 = h &+ sum1 &+ choice &+ constants[index] &+ words[index]
+            let sum0 = rotateRight(a, by: 2) ^ rotateRight(a, by: 13) ^ rotateRight(a, by: 22)
+            let majority = (a & b) ^ (a & c) ^ (b & c)
+            let temporary2 = sum0 &+ majority
+
+            h = g
+            g = f
+            f = e
+            e = d &+ temporary1
+            d = c
+            c = b
+            b = a
+            a = temporary1 &+ temporary2
+        }
+
+        state[0] &+= a
+        state[1] &+= b
+        state[2] &+= c
+        state[3] &+= d
+        state[4] &+= e
+        state[5] &+= f
+        state[6] &+= g
+        state[7] &+= h
+    }
+
+    private final class Hasher {
+        private var state = initialState
+        private var words = [UInt32](repeating: 0, count: 64)
+        private var bufferedBytes: [UInt8] = []
+        private var byteCount: UInt64 = 0
+
+        func update(_ data: Data) {
+            byteCount &+= UInt64(data.count)
+            data.withUnsafeBytes { bytes in
+                var offset = 0
+                if !bufferedBytes.isEmpty {
+                    let copiedCount = min(64 - bufferedBytes.count, bytes.count)
+                    bufferedBytes.append(contentsOf: bytes[..<copiedCount])
+                    offset += copiedCount
+                    if bufferedBytes.count == 64 {
+                        bufferedBytes.withUnsafeBytes { block in
+                            SHA256Digest.compress(block, at: 0, state: &state, words: &words)
+                        }
+                        bufferedBytes.removeAll(keepingCapacity: true)
+                    }
+                }
+
+                while bytes.count - offset >= 64 {
+                    SHA256Digest.compress(bytes, at: offset, state: &state, words: &words)
+                    offset += 64
+                }
+                if offset < bytes.count {
+                    bufferedBytes.append(contentsOf: bytes[offset...])
+                }
+            }
+        }
+
+        func finalize() -> String {
+            let bitCount = byteCount &* 8
+            var tail = bufferedBytes
+            tail.append(0x80)
+            while tail.count % 64 != 56 {
+                tail.append(0)
+            }
+            tail.append(contentsOf: withUnsafeBytes(of: bitCount.bigEndian, Array.init))
+            tail.withUnsafeBytes { bytes in
+                for offset in stride(from: 0, to: bytes.count, by: 64) {
+                    SHA256Digest.compress(bytes, at: offset, state: &state, words: &words)
+                }
+            }
+            return state.map { String(format: "%08x", $0) }.joined()
+        }
     }
 }

@@ -571,7 +571,7 @@ final class TypeResolverTests: XCTestCase {
 
         // Register cleanup
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
+            await removeTemporaryItem(at: fileURL)
         }
 
         return try SourceFile(url: fileURL, moduleName: moduleName)

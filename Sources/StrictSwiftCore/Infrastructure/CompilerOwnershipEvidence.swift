@@ -246,6 +246,26 @@ public enum CompilerOwnershipEvidenceError: Error, LocalizedError, Equatable {
 }
 
 public struct CompilerOwnershipEvidenceStore: Sendable {
+    private static let manifestJSONKeys: Set<String> = [
+        "schema", "format", "producer", "invocations", "coverage", "facts",
+    ]
+    private static let invocationJSONKeys: Set<String> = [
+        "id", "moduleName", "compilerVersion", "toolchainIdentity", "targetTriple",
+        "optimisationMode", "wholeModule", "argumentsSHA256", "artifactSHA256",
+        "producerVersion", "normalisationVersion", "completed", "factsComplete",
+        "sources", "importedModuleIdentities",
+    ]
+    private static let sourceJSONKeys: Set<String> = ["path", "sha256"]
+    private static let coverageJSONKeys: Set<String> = ["invocationId", "functions"]
+    private static let functionCoverageJSONKeys: Set<String> = [
+        "identity", "declarationUSR", "factKinds",
+    ]
+    private static let factJSONKeys: Set<String> = [
+        "invocationId", "functionIdentity", "declarationUSR", "factKind",
+        "siteIdentity", "file", "line", "column", "inliningContext",
+        "specialisationContext", "supportingContext",
+    ]
+
     public let manifest: CompilerOwnershipEvidenceManifest
     public let manifestSHA256: String
     public let availability: WorkspaceCapabilityAvailability
@@ -257,11 +277,13 @@ public struct CompilerOwnershipEvidenceStore: Sendable {
         projectRoot: URL,
         sourceFiles: [SourceFile] = []
     ) throws -> CompilerOwnershipEvidenceStore {
-        guard let data = try? Data(contentsOf: url) else {
-            throw CompilerOwnershipEvidenceError.unreadable(url.path)
-        }
-        guard data.count <= 64 * 1_024 * 1_024 else {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(from: url, maximumBytes: 64 * 1_024 * 1_024)
+        } catch BoundedFileReadError.exceedsMaximumBytes {
             throw CompilerOwnershipEvidenceError.invalidManifest("manifest exceeds 64 MiB")
+        } catch {
+            throw CompilerOwnershipEvidenceError.unreadable(url.path)
         }
         try validateJSONShape(data)
         let manifest: CompilerOwnershipEvidenceManifest
@@ -330,23 +352,48 @@ public struct CompilerOwnershipEvidenceStore: Sendable {
               manifest.coverage.count <= 4_096, manifest.facts.count <= 200_000 else {
             throw CompilerOwnershipEvidenceError.invalidManifest("manifest collection bounds were exceeded")
         }
+        let sourcePathsByInvocation = try validateInvocations(
+            manifest.invocations,
+            projectRoot: projectRoot,
+            sourceFiles: sourceFiles
+        )
+        let coverageByInvocation = try validateCoverage(
+            manifest.coverage,
+            sourcePathsByInvocation: sourcePathsByInvocation
+        )
+        try validateFacts(
+            manifest.facts,
+            sourcePathsByInvocation: sourcePathsByInvocation,
+            coverageByInvocation: coverageByInvocation
+        )
+    }
+
+    private static func validateInvocations(
+        _ invocations: [CompilerOwnershipInvocation],
+        projectRoot: URL,
+        sourceFiles: [SourceFile]
+    ) throws -> [String: Set<String>] {
         let analyzed = Dictionary(uniqueKeysWithValues: sourceFiles.map {
             (WorkspaceLoader.relativePath($0.url, from: projectRoot), $0)
         })
-        var invocations: [String: CompilerOwnershipInvocation] = [:]
         var sourcePathsByInvocation: [String: Set<String>] = [:]
-        for invocation in manifest.invocations {
-            guard invocations[invocation.id] == nil else {
+        for invocation in invocations {
+            guard sourcePathsByInvocation[invocation.id] == nil else {
                 throw CompilerOwnershipEvidenceError.invalidManifest("duplicate invocation ID '\(invocation.id)'")
             }
             try validate(invocation, projectRoot: projectRoot, analyzed: analyzed)
-            invocations[invocation.id] = invocation
             sourcePathsByInvocation[invocation.id] = Set(invocation.sources.map(\.path))
         }
+        return sourcePathsByInvocation
+    }
 
+    private static func validateCoverage(
+        _ coverage: [CompilerOwnershipInvocationCoverage],
+        sourcePathsByInvocation: [String: Set<String>]
+    ) throws -> [String: [String: CompilerOwnershipFunctionCoverage]] {
         var coverageByInvocation: [String: [String: CompilerOwnershipFunctionCoverage]] = [:]
-        for entry in manifest.coverage {
-            guard invocations[entry.invocationId] != nil else {
+        for entry in coverage {
+            guard sourcePathsByInvocation[entry.invocationId] != nil else {
                 throw CompilerOwnershipEvidenceError.invalidManifest("coverage references unknown invocation '\(entry.invocationId)'")
             }
             guard coverageByInvocation[entry.invocationId] == nil else {
@@ -370,10 +417,17 @@ public struct CompilerOwnershipEvidenceStore: Sendable {
             }
             coverageByInvocation[entry.invocationId] = functions
         }
+        return coverageByInvocation
+    }
 
+    private static func validateFacts(
+        _ facts: [CompilerOwnershipFact],
+        sourcePathsByInvocation: [String: Set<String>],
+        coverageByInvocation: [String: [String: CompilerOwnershipFunctionCoverage]]
+    ) throws {
         var factKeys: Set<String> = []
-        for fact in manifest.facts {
-            guard let invocation = invocations[fact.invocationId],
+        for fact in facts {
+            guard sourcePathsByInvocation[fact.invocationId] != nil,
                   let function = coverageByInvocation[fact.invocationId]?[fact.functionIdentity],
                   function.factKinds.contains(fact.factKind) else {
                 throw CompilerOwnershipEvidenceError.invalidManifest("fact is not backed by declared invocation/function coverage")
@@ -410,7 +464,6 @@ public struct CompilerOwnershipEvidenceStore: Sendable {
             guard factKeys.insert(key).inserted else {
                 throw CompilerOwnershipEvidenceError.invalidManifest("duplicate normalized fact site '\(fact.siteIdentity)'")
             }
-            _ = invocation
         }
     }
 
@@ -449,10 +502,10 @@ public struct CompilerOwnershipEvidenceStore: Sendable {
             if let parsed = analyzed[source.path] {
                 actual = parsed.contentSHA256
             } else {
-                guard let data = try? Data(contentsOf: url) else {
+                guard let digest = try? SHA256Digest.hexDigest(contentsOf: url) else {
                     throw CompilerOwnershipEvidenceError.invalidManifest("source '\(source.path)' is unreadable")
                 }
-                actual = SHA256Digest.hexDigest(data)
+                actual = digest
             }
             guard actual == normalizedSHA256(source.sha256) else {
                 throw CompilerOwnershipEvidenceError.sourceMismatch(
@@ -486,21 +539,33 @@ public struct CompilerOwnershipEvidenceStore: Sendable {
         guard schema == CompilerOwnershipEvidenceManifest.currentSchemaVersion else {
             throw CompilerOwnershipEvidenceError.unsupportedSchema(schema)
         }
-        try rejectUnknown(root, allowed: ["schema", "format", "producer", "invocations", "coverage", "facts"], path: "manifest")
+        try rejectUnknown(root, allowed: manifestJSONKeys, path: "manifest")
         for (index, value) in (root["invocations"] as? [[String: Any]] ?? []).enumerated() {
-            try rejectUnknown(value, allowed: ["id", "moduleName", "compilerVersion", "toolchainIdentity", "targetTriple", "optimisationMode", "wholeModule", "argumentsSHA256", "artifactSHA256", "producerVersion", "normalisationVersion", "completed", "factsComplete", "sources", "importedModuleIdentities"], path: "invocations[\(index)]")
+            try rejectUnknown(
+                value,
+                allowed: invocationJSONKeys,
+                path: "invocations[\(index)]"
+            )
             for (sourceIndex, source) in (value["sources"] as? [[String: Any]] ?? []).enumerated() {
-                try rejectUnknown(source, allowed: ["path", "sha256"], path: "invocations[\(index)].sources[\(sourceIndex)]")
+                try rejectUnknown(
+                    source,
+                    allowed: sourceJSONKeys,
+                    path: "invocations[\(index)].sources[\(sourceIndex)]"
+                )
             }
         }
         for (index, value) in (root["coverage"] as? [[String: Any]] ?? []).enumerated() {
-            try rejectUnknown(value, allowed: ["invocationId", "functions"], path: "coverage[\(index)]")
+            try rejectUnknown(value, allowed: coverageJSONKeys, path: "coverage[\(index)]")
             for (functionIndex, function) in (value["functions"] as? [[String: Any]] ?? []).enumerated() {
-                try rejectUnknown(function, allowed: ["identity", "declarationUSR", "factKinds"], path: "coverage[\(index)].functions[\(functionIndex)]")
+                try rejectUnknown(
+                    function,
+                    allowed: functionCoverageJSONKeys,
+                    path: "coverage[\(index)].functions[\(functionIndex)]"
+                )
             }
         }
         for (index, value) in (root["facts"] as? [[String: Any]] ?? []).enumerated() {
-            try rejectUnknown(value, allowed: ["invocationId", "functionIdentity", "declarationUSR", "factKind", "siteIdentity", "file", "line", "column", "inliningContext", "specialisationContext", "supportingContext"], path: "facts[\(index)]")
+            try rejectUnknown(value, allowed: factJSONKeys, path: "facts[\(index)]")
         }
     }
 
@@ -637,8 +702,8 @@ public enum CompilerOwnershipEvidenceComparator {
             value.targetTriple, value.optimisationMode, String(value.wholeModule),
             value.argumentsSHA256, value.producerVersion, value.normalisationVersion,
             value.sources.map(\.path).sorted().joined(separator: ","),
-            value.importedModuleIdentities.keys.sorted().map {
-                "\($0)=\(value.importedModuleIdentities[$0]!)"
+            value.importedModuleIdentities.sorted { $0.key < $1.key }.map {
+                "\($0.key)=\($0.value)"
             }.joined(separator: ","),
         ].joined(separator: "|")
     }

@@ -1,220 +1,6 @@
 import Foundation
 import Yams
 
-/// The authoritative project surface inspected by an Apple project-evidence
-/// producer. Inputs remain files so StrictSwift can revalidate their bytes.
-public enum ProjectEvidenceInputKind: String, Codable, CaseIterable, Sendable {
-    case xcodeProject = "xcode-project"
-    case packageManifest = "package-manifest"
-    case buildSettings = "build-settings"
-    case entitlements
-    case infoPlist = "info-plist"
-    case privacyManifest = "privacy-manifest"
-    case assetCatalog = "asset-catalog"
-    case stringCatalog = "string-catalog"
-    case dataModel = "data-model"
-    case validationOutput = "validation-output"
-    case other
-}
-
-/// One project input whose exact bytes were inspected by the producer.
-public struct ProjectEvidenceInput: Codable, Hashable, Sendable {
-    public let kind: ProjectEvidenceInputKind
-    public let path: String
-    public let sha256: String
-
-    public init(kind: ProjectEvidenceInputKind, path: String, sha256: String) {
-        self.kind = kind
-        self.path = path
-        self.sha256 = sha256
-    }
-}
-
-/// One exact source identity belonging to a resolved target/configuration.
-public struct ProjectEvidenceSource: Codable, Hashable, Sendable {
-    public let path: String
-    public let sha256: String
-
-    public init(path: String, sha256: String) {
-        self.path = path
-        self.sha256 = sha256
-    }
-}
-
-/// Canonical resolved facts for one target/configuration. Dictionary values
-/// that are themselves dictionaries must be flattened by the producer using
-/// stable dotted keys. Array order is preserved in the facts hash but policy
-/// membership checks use set semantics where Apple treats order as irrelevant.
-public struct ProjectTargetFacts: Codable, Hashable, Sendable {
-    public let buildSettings: [String: String]
-    public let entitlements: [String: ConfigurationValue]
-    public let infoPlist: [String: ConfigurationValue]
-    public let resources: [String]
-    public let privacyAccessedAPITypes: [String]
-    public let iCloudContainers: [String]
-    public let appGroups: [String]
-    public let backgroundModes: [String]
-    public let persistence: [String: String]
-
-    public init(
-        buildSettings: [String: String] = [:],
-        entitlements: [String: ConfigurationValue] = [:],
-        infoPlist: [String: ConfigurationValue] = [:],
-        resources: [String] = [],
-        privacyAccessedAPITypes: [String] = [],
-        iCloudContainers: [String] = [],
-        appGroups: [String] = [],
-        backgroundModes: [String] = [],
-        persistence: [String: String] = [:]
-    ) {
-        self.buildSettings = buildSettings
-        self.entitlements = entitlements
-        self.infoPlist = infoPlist
-        self.resources = resources
-        self.privacyAccessedAPITypes = privacyAccessedAPITypes
-        self.iCloudContainers = iCloudContainers
-        self.appGroups = appGroups
-        self.backgroundModes = backgroundModes
-        self.persistence = persistence
-    }
-
-    public func canonicalSHA256() throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return SHA256Digest.hexDigest(try encoder.encode(self))
-    }
-}
-
-/// A completely extracted build target and configuration. `factsSHA256` binds
-/// the producer's canonical resolved-facts payload, while `inputs` let
-/// StrictSwift independently reject stale project files and metadata.
-public struct ProjectTargetEvidence: Codable, Sendable {
-    public let id: String
-    public let name: String
-    public let productType: String
-    public let platform: String
-    public let configuration: String
-    public let extractionComplete: Bool
-    public let factsSHA256: String
-    public let facts: ProjectTargetFacts
-    public let sources: [ProjectEvidenceSource]
-    public let inputs: [ProjectEvidenceInput]
-
-    public init(
-        id: String,
-        name: String,
-        productType: String,
-        platform: String,
-        configuration: String,
-        extractionComplete: Bool,
-        factsSHA256: String,
-        facts: ProjectTargetFacts,
-        sources: [ProjectEvidenceSource],
-        inputs: [ProjectEvidenceInput]
-    ) {
-        self.id = id
-        self.name = name
-        self.productType = productType
-        self.platform = platform
-        self.configuration = configuration
-        self.extractionComplete = extractionComplete
-        self.factsSHA256 = factsSHA256
-        self.facts = facts
-        self.sources = sources
-        self.inputs = inputs
-    }
-}
-
-/// Declares which completely extracted targets provide evidence for a rule.
-public struct ProjectRuleCoverage: Codable, Sendable {
-    public let ruleId: String
-    public let targetIds: [String]
-
-    public init(ruleId: String, targetIds: [String]) {
-        self.ruleId = ruleId
-        self.targetIds = targetIds
-    }
-}
-
-/// The normalized deterministic project fact represented by a finding.
-public enum ProjectEvidenceFactKind: String, Codable, CaseIterable, Sendable {
-    case targetCapability = "target-capability"
-    case privacyMetadata = "privacy-metadata"
-    case bundleResource = "bundle-resource"
-    case buildConfiguration = "build-configuration"
-    case persistenceConfiguration = "persistence-configuration"
-    case strictMemorySafety = "strict-memory-safety"
-}
-
-/// One finding emitted by an authoritative project adapter. The anchor must be
-/// a source in the covered target so findings remain suppressible, portable,
-/// and attributable without inventing a location in a non-Swift file.
-public struct ProjectDiagnosticEvidence: Codable, Sendable {
-    public let ruleId: String
-    public let targetId: String
-    public let factKind: ProjectEvidenceFactKind
-    public let checkIdentifier: String
-    public let message: String
-    public let file: String
-    public let line: Int
-    public let column: Int
-    public let matchedConstruct: String?
-    public let supportingContext: [String: String]
-
-    public init(
-        ruleId: String,
-        targetId: String,
-        factKind: ProjectEvidenceFactKind,
-        checkIdentifier: String,
-        message: String,
-        file: String,
-        line: Int,
-        column: Int,
-        matchedConstruct: String? = nil,
-        supportingContext: [String: String] = [:]
-    ) {
-        self.ruleId = ruleId
-        self.targetId = targetId
-        self.factKind = factKind
-        self.checkIdentifier = checkIdentifier
-        self.message = message
-        self.file = file
-        self.line = line
-        self.column = column
-        self.matchedConstruct = matchedConstruct
-        self.supportingContext = supportingContext
-    }
-}
-
-/// Schema-v2 Apple project-evidence exchange format.
-public struct ProjectEvidenceManifest: Codable, Sendable {
-    public static let currentSchemaVersion = 2
-    public static let formatIdentifier = "strictswift-project-evidence"
-
-    public let schema: Int
-    public let format: String
-    public let producer: String
-    public let targets: [ProjectTargetEvidence]
-    public let coverage: [ProjectRuleCoverage]
-    public let findings: [ProjectDiagnosticEvidence]
-
-    public init(
-        schema: Int = currentSchemaVersion,
-        format: String = formatIdentifier,
-        producer: String,
-        targets: [ProjectTargetEvidence],
-        coverage: [ProjectRuleCoverage],
-        findings: [ProjectDiagnosticEvidence]
-    ) {
-        self.schema = schema
-        self.format = format
-        self.producer = producer
-        self.targets = targets
-        self.coverage = coverage
-        self.findings = findings
-    }
-}
-
 public enum ProjectEvidenceError: Error, LocalizedError, Equatable {
     case unreadable(String)
     case invalidJSON(String)
@@ -266,7 +52,15 @@ public struct ProjectEvidenceStore: Sendable {
         sourceFiles: [SourceFile],
         projectEvidenceRuleIds: Set<String>
     ) throws -> ProjectEvidenceStore {
-        guard let data = try? Data(contentsOf: url) else {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.evidenceOrState
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw ProjectEvidenceError.invalidManifest("manifest exceeds 64 MiB")
+        } catch {
             throw ProjectEvidenceError.unreadable(url.path)
         }
         try validateJSONShape(data)
@@ -364,13 +158,19 @@ public struct ProjectEvidenceStore: Sendable {
                 supportingContext: context
             )
         } ?? []
-        return supplied + policyViolations(
+        let policyTargets = targetIdsBySourcePath[path, default: []]
+            .filter { anchorPathByTargetId[$0] == path }
+            .sorted()
+            .compactMap { targetsById[$0] }
+        let policyRequest = ProjectEvidencePolicyRequest(
             ruleId: ruleId,
             sourceFile: sourceFile,
             category: category,
             severity: severity,
             parameters: parameters
         )
+        return supplied + ProjectEvidencePolicyEvaluator(manifestSHA256: manifestSHA256)
+            .violations(for: policyRequest, targets: policyTargets)
     }
 
     private init(
@@ -510,10 +310,10 @@ public struct ProjectEvidenceStore: Sendable {
         if let analyzed = analyzedByPath[source.path] {
             actual = analyzed.contentSHA256
         } else {
-            guard let data = try? Data(contentsOf: sourceURL) else {
+            guard let digest = try? SHA256Digest.hexDigest(contentsOf: sourceURL) else {
                 throw ProjectEvidenceError.invalidManifest("source '\(source.path)' is unreadable")
             }
-            actual = SHA256Digest.hexDigest(data)
+            actual = digest
         }
         guard actual == source.sha256 else {
             throw ProjectEvidenceError.sourceMismatch(
@@ -530,10 +330,9 @@ public struct ProjectEvidenceStore: Sendable {
             throw ProjectEvidenceError.invalidManifest("input '\(input.path)' has an invalid SHA-256")
         }
         let url = try containedURL(for: input.path, projectRoot: projectRoot, kind: "project input")
-        guard let data = try? Data(contentsOf: url) else {
+        guard let actual = try? SHA256Digest.hexDigest(contentsOf: url) else {
             throw ProjectEvidenceError.invalidManifest("project input '\(input.path)' is unreadable")
         }
-        let actual = SHA256Digest.hexDigest(data)
         guard actual == input.sha256 else {
             throw ProjectEvidenceError.inputMismatch(
                 path: input.path,
@@ -584,7 +383,7 @@ public struct ProjectEvidenceStore: Sendable {
                   let target = targetsById[finding.targetId] else {
                 throw ProjectEvidenceError.invalidManifest("finding for '\(finding.ruleId)' is not backed by declared target coverage")
             }
-            guard finding.factKind == Self.expectedFactKind(for: finding.ruleId) else {
+            guard finding.factKind == ProjectEvidenceFactKind.expected(forRuleId: finding.ruleId) else {
                 throw ProjectEvidenceError.invalidManifest("finding for '\(finding.ruleId)' has incompatible fact kind '\(finding.factKind.rawValue)'")
             }
             try Self.validateRelativePath(finding.file)
@@ -719,351 +518,6 @@ public struct ProjectEvidenceStore: Sendable {
         for (index, object) in objects.enumerated() {
             try rejectUnknownKeys(object, allowed: allowed, path: "\(path)[\(index)]")
         }
-    }
-
-    private static func expectedFactKind(for ruleId: String) -> ProjectEvidenceFactKind? {
-        switch ruleId {
-        case "apple-target-capability": return .targetCapability
-        case "apple-privacy-metadata": return .privacyMetadata
-        case "apple-bundle-resource": return .bundleResource
-        case "apple-build-configuration": return .buildConfiguration
-        case "apple-persistence-configuration": return .persistenceConfiguration
-        case "strict-memory-safety-disabled": return .strictMemorySafety
-        default: return nil
-        }
-    }
-
-    private func policyViolations(
-        ruleId: String,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity,
-        parameters: [String: ConfigurationValue]
-    ) -> [Violation] {
-        let path = relativePath(for: sourceFile.url)
-        let targetIds = targetIdsBySourcePath[path, default: []]
-            .filter { anchorPathByTargetId[$0] == path }
-            .sorted()
-        var violations: [Violation] = []
-        for targetId in targetIds {
-            guard let target = targetsById[targetId] else { continue }
-            switch ruleId {
-            case "apple-build-configuration":
-                violations += exactMapPolicyViolations(
-                    option: "requiredBuildSettings",
-                    observed: target.facts.buildSettings,
-                    noun: "build setting",
-                    target: target,
-                    sourceFile: sourceFile,
-                    category: category,
-                    severity: severity,
-                    parameters: parameters
-                )
-            case "apple-target-capability":
-                violations += targetCapabilityPolicyViolations(
-                    target: target,
-                    sourceFile: sourceFile,
-                    category: category,
-                    severity: severity,
-                    parameters: parameters
-                )
-            case "apple-privacy-metadata":
-                violations += privacyPolicyViolations(
-                    target: target,
-                    sourceFile: sourceFile,
-                    category: category,
-                    severity: severity,
-                    parameters: parameters
-                )
-            case "apple-bundle-resource":
-                violations += setMembershipPolicyViolations(
-                    option: "requiredResources",
-                    observed: target.facts.resources,
-                    noun: "bundled resource",
-                    target: target,
-                    sourceFile: sourceFile,
-                    category: category,
-                    severity: severity,
-                    parameters: parameters
-                )
-            case "apple-persistence-configuration":
-                violations += exactMapPolicyViolations(
-                    option: "requiredPersistenceFacts",
-                    observed: target.facts.persistence,
-                    noun: "persistence fact",
-                    target: target,
-                    sourceFile: sourceFile,
-                    category: category,
-                    severity: severity,
-                    parameters: parameters
-                )
-            default:
-                break
-            }
-        }
-        return violations
-    }
-
-    private func targetCapabilityPolicyViolations(
-        target: ProjectTargetEvidence,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity,
-        parameters: [String: ConfigurationValue]
-    ) -> [Violation] {
-        exactValuePolicyViolations(
-            option: "requiredEntitlements",
-            observed: target.facts.entitlements,
-            noun: "entitlement",
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        ) + exactValuePolicyViolations(
-            option: "requiredInfoPlistValues",
-            observed: target.facts.infoPlist,
-            noun: "Info.plist value",
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        ) + setMembershipPolicyViolations(
-            option: "requiredICloudContainers",
-            observed: target.facts.iCloudContainers,
-            noun: "iCloud container",
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        ) + setMembershipPolicyViolations(
-            option: "requiredAppGroups",
-            observed: target.facts.appGroups,
-            noun: "App Group",
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        ) + setMembershipPolicyViolations(
-            option: "requiredBackgroundModes",
-            observed: target.facts.backgroundModes,
-            noun: "background mode",
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        )
-    }
-
-    private func privacyPolicyViolations(
-        target: ProjectTargetEvidence,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity,
-        parameters: [String: ConfigurationValue]
-    ) -> [Violation] {
-        nonEmptyValuePolicyViolations(
-            option: "requiredNonEmptyInfoPlistKeys",
-            observed: target.facts.infoPlist,
-            noun: "privacy purpose key",
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        ) + setMembershipPolicyViolations(
-            option: "requiredPrivacyAccessedAPITypes",
-            observed: target.facts.privacyAccessedAPITypes,
-            noun: "privacy accessed-API type",
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        )
-    }
-
-    private func exactMapPolicyViolations(
-        option: String,
-        observed: [String: String],
-        noun: String,
-        target: ProjectTargetEvidence,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity,
-        parameters: [String: ConfigurationValue]
-    ) -> [Violation] {
-        requirements(option, parameters: parameters).compactMap { key, required in
-            let actual = observed[key]
-            guard actual != required else { return nil }
-            return policyViolation(
-                ruleId: optionRuleId(option),
-                checkIdentifier: option,
-                message: "Target '\(target.name)' \(noun) '\(key)' must equal '\(required)' but is '\(actual ?? "<missing>")'.",
-                required: required,
-                observed: actual,
-                target: target,
-                sourceFile: sourceFile,
-                category: category,
-                severity: severity
-            )
-        }
-    }
-
-    private func exactValuePolicyViolations(
-        option: String,
-        observed: [String: ConfigurationValue],
-        noun: String,
-        target: ProjectTargetEvidence,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity,
-        parameters: [String: ConfigurationValue]
-    ) -> [Violation] {
-        exactMapPolicyViolations(
-            option: option,
-            observed: observed.mapValues(\.asString),
-            noun: noun,
-            target: target,
-            sourceFile: sourceFile,
-            category: category,
-            severity: severity,
-            parameters: parameters
-        )
-    }
-
-    private func nonEmptyValuePolicyViolations(
-        option: String,
-        observed: [String: ConfigurationValue],
-        noun: String,
-        target: ProjectTargetEvidence,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity,
-        parameters: [String: ConfigurationValue]
-    ) -> [Violation] {
-        stringValues(option, parameters: parameters).compactMap { key in
-            let actual = observed[key]?.asString.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard actual?.isEmpty != false else { return nil }
-            return policyViolation(
-                ruleId: optionRuleId(option),
-                checkIdentifier: option,
-                message: "Target '\(target.name)' requires non-empty \(noun) '\(key)'.",
-                required: "non-empty",
-                observed: actual,
-                target: target,
-                sourceFile: sourceFile,
-                category: category,
-                severity: severity
-            )
-        }
-    }
-
-    private func setMembershipPolicyViolations(
-        option: String,
-        observed: [String],
-        noun: String,
-        target: ProjectTargetEvidence,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity,
-        parameters: [String: ConfigurationValue]
-    ) -> [Violation] {
-        let observedSet = Set(observed)
-        return stringValues(option, parameters: parameters).compactMap { required in
-            guard !observedSet.contains(required) else { return nil }
-            return policyViolation(
-                ruleId: optionRuleId(option),
-                checkIdentifier: option,
-                message: "Target '\(target.name)' requires \(noun) '\(required)'.",
-                required: required,
-                observed: observed.sorted().joined(separator: ","),
-                target: target,
-                sourceFile: sourceFile,
-                category: category,
-                severity: severity
-            )
-        }
-    }
-
-    private func policyViolation(
-        ruleId: String,
-        checkIdentifier: String,
-        message: String,
-        required: String,
-        observed: String?,
-        target: ProjectTargetEvidence,
-        sourceFile: SourceFile,
-        category: RuleCategory,
-        severity: DiagnosticSeverity
-    ) -> Violation {
-        var context = commonContext(for: target)
-        context["projectFactKind"] = Self.expectedFactKind(for: ruleId)?.rawValue ?? "project-policy"
-        context["projectCheckIdentifier"] = checkIdentifier
-        context["policySource"] = "strictswift-configuration"
-        context["requiredValue"] = required
-        context["observedValue"] = observed ?? "<missing>"
-        return Violation(
-            ruleId: ruleId,
-            category: category,
-            severity: severity,
-            message: message,
-            location: Location(file: sourceFile.url, line: 1, column: 1),
-            evidence: .deterministic,
-            provenance: .projectGraph,
-            gateable: true,
-            matchedConstruct: nil,
-            supportingContext: context
-        )
-    }
-
-    private func commonContext(for target: ProjectTargetEvidence) -> [String: String] {
-        [
-            "projectEvidenceSHA256": manifestSHA256,
-            "targetId": target.id,
-            "targetName": target.name,
-            "productType": target.productType,
-            "platform": target.platform,
-            "buildConfiguration": target.configuration,
-            "targetFactsSHA256": target.factsSHA256,
-        ]
-    }
-
-    private func optionRuleId(_ option: String) -> String {
-        switch option {
-        case "requiredBuildSettings": return "apple-build-configuration"
-        case "requiredEntitlements", "requiredInfoPlistValues", "requiredICloudContainers",
-             "requiredAppGroups", "requiredBackgroundModes": return "apple-target-capability"
-        case "requiredNonEmptyInfoPlistKeys", "requiredPrivacyAccessedAPITypes": return "apple-privacy-metadata"
-        case "requiredResources": return "apple-bundle-resource"
-        case "requiredPersistenceFacts": return "apple-persistence-configuration"
-        default: return ""
-        }
-    }
-
-    private func requirements(
-        _ option: String,
-        parameters: [String: ConfigurationValue]
-    ) -> [(String, String)] {
-        stringValues(option, parameters: parameters).compactMap { value in
-            guard let separator = value.firstIndex(of: "=") else { return nil }
-            let key = String(value[..<separator]).trimmingCharacters(in: .whitespaces)
-            let expected = String(value[value.index(after: separator)...])
-                .trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty, !expected.isEmpty else { return nil }
-            return (key, expected)
-        }
-    }
-
-    private func stringValues(
-        _ option: String,
-        parameters: [String: ConfigurationValue]
-    ) -> [String] {
-        parameters[option]?.asArray?.map(\.asString) ?? []
     }
 
     private static func validate(facts: ProjectTargetFacts, targetId: String) throws {

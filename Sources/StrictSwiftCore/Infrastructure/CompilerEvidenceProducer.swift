@@ -1,79 +1,20 @@
 import Foundation
 
-/// Stable compiler diagnostic ID to StrictSwift rule mapping. Rule selection is
-/// never derived from localized diagnostic message text.
-public struct CompilerDiagnosticRuleMapping: Codable, Hashable, Sendable {
-    public let diagnosticId: String
-    public let ruleId: String
-
-    public init(diagnosticId: String, ruleId: String) {
-        self.diagnosticId = diagnosticId
-        self.ruleId = ruleId
-    }
-}
-
-public struct CompilerEvidenceGenerationInvocation: Codable, Sendable {
-    public let id: String
-    public let moduleName: String
-    public let compilerVersion: String
-    public let arguments: String
-    public let diagnostics: String
-    public let exitStatus: Int32
-    public let diagnosticsComplete: Bool
-    public let sources: [String]
-    public let coveredRuleIds: [String]
-
-    public init(
-        id: String,
-        moduleName: String,
-        compilerVersion: String,
-        arguments: String,
-        diagnostics: String,
-        exitStatus: Int32,
-        diagnosticsComplete: Bool,
-        sources: [String],
-        coveredRuleIds: [String]
-    ) {
-        self.id = id
-        self.moduleName = moduleName
-        self.compilerVersion = compilerVersion
-        self.arguments = arguments
-        self.diagnostics = diagnostics
-        self.exitStatus = exitStatus
-        self.diagnosticsComplete = diagnosticsComplete
-        self.sources = sources
-        self.coveredRuleIds = coveredRuleIds
-    }
-}
-
-public struct CompilerEvidenceGenerationSpec: Codable, Sendable {
-    public static let currentSchemaVersion = 2
-    public static let formatIdentifier = "strictswift-compiler-evidence-spec"
-
-    public let schema: Int
-    public let format: String
-    public let producer: String
-    public let diagnosticMappings: [CompilerDiagnosticRuleMapping]
-    public let invocations: [CompilerEvidenceGenerationInvocation]
-
-    public init(
-        schema: Int = currentSchemaVersion,
-        format: String = formatIdentifier,
-        producer: String,
-        diagnosticMappings: [CompilerDiagnosticRuleMapping],
-        invocations: [CompilerEvidenceGenerationInvocation]
-    ) {
-        self.schema = schema
-        self.format = format
-        self.producer = producer
-        self.diagnosticMappings = diagnosticMappings
-        self.invocations = invocations
-    }
-}
-
 public enum CompilerEvidenceProducer {
+    private static let resolvedCallRuleIds: Set<String> = [
+        "main-actor-blocking", "critical-section-await",
+    ]
+
     public static func loadSpec(from url: URL) throws -> CompilerEvidenceGenerationSpec {
-        guard let data = try? Data(contentsOf: url) else {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.evidenceGenerationSpec
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw EvidenceProductionError.invalidSpec("spec exceeds 16 MiB")
+        } catch {
             throw EvidenceProductionError.unreadable(url.path)
         }
         try validateSpecShape(data)
@@ -91,7 +32,7 @@ public enum CompilerEvidenceProducer {
         projectRoot: URL,
         compilerRuleIds: Set<String>
     ) throws -> CompilerEvidenceManifest {
-        guard spec.schema == CompilerEvidenceGenerationSpec.currentSchemaVersion else {
+        guard CompilerEvidenceGenerationSpec.supportedSchemaVersions.contains(spec.schema) else {
             throw EvidenceProductionError.unsupportedSchema(spec.schema)
         }
         guard spec.format == CompilerEvidenceGenerationSpec.formatIdentifier else {
@@ -117,6 +58,7 @@ public enum CompilerEvidenceProducer {
         for invocation in spec.invocations.sorted(by: { $0.id < $1.id }) {
             let result = try generate(
                 invocation: invocation,
+                schema: spec.schema,
                 mappings: mappings,
                 compilerRuleIds: compilerRuleIds,
                 projectRoot: root
@@ -136,6 +78,7 @@ public enum CompilerEvidenceProducer {
         }
         findings = deduplicatedDiagnostics(findings)
         return CompilerEvidenceManifest(
+            schema: spec.schema,
             producer: spec.producer,
             invocations: invocations,
             coverage: coverage,
@@ -147,9 +90,6 @@ public enum CompilerEvidenceProducer {
         _ mappings: [CompilerDiagnosticRuleMapping],
         compilerRuleIds: Set<String>
     ) throws -> [String: String] {
-        guard !mappings.isEmpty else {
-            throw EvidenceProductionError.invalidSpec("diagnosticMappings must not be empty")
-        }
         let diagnosticIds = mappings.map(\.diagnosticId)
         guard Set(diagnosticIds).count == diagnosticIds.count else {
             throw EvidenceProductionError.invalidSpec("diagnostic IDs must map to exactly one rule")
@@ -173,6 +113,7 @@ public enum CompilerEvidenceProducer {
 
     private static func generate(
         invocation: CompilerEvidenceGenerationInvocation,
+        schema: Int,
         mappings: [String: String],
         compilerRuleIds: Set<String>,
         projectRoot: URL
@@ -184,9 +125,9 @@ public enum CompilerEvidenceProducer {
                 "compiler invocation ID, module name, and version must not be empty"
             )
         }
-        guard (0...255).contains(invocation.exitStatus) else {
+        guard invocation.exitStatus == 0 else {
             throw EvidenceProductionError.invalidSpec(
-                "compiler invocation '\(invocation.id)' has an invalid exitStatus"
+                "compiler invocation '\(invocation.id)' did not complete successfully"
             )
         }
         guard invocation.diagnosticsComplete else {
@@ -205,7 +146,10 @@ public enum CompilerEvidenceProducer {
                 "compiler invocation '\(invocation.id)' references unknown compiler rule '\(unknown)'"
             )
         }
-        if let unmapped = coveredRules.sorted().first(where: { !mappings.values.contains($0) }) {
+        let diagnosticCoveredRules = schema == 3
+            ? coveredRules.subtracting(resolvedCallRuleIds)
+            : coveredRules
+        if let unmapped = diagnosticCoveredRules.sorted().first(where: { !mappings.values.contains($0) }) {
             throw EvidenceProductionError.invalidSpec(
                 "compiler invocation '\(invocation.id)' claims coverage for '\(unmapped)' without a diagnostic ID mapping"
             )
@@ -234,7 +178,7 @@ public enum CompilerEvidenceProducer {
             sourceData[path] = data
             return CompilerEvidenceSource(path: path, sha256: SHA256Digest.hexDigest(data))
         }
-        let findings = try parseDiagnostics(
+        var findings = try parseDiagnostics(
             diagnostics,
             path: invocation.diagnostics,
             invocationId: invocation.id,
@@ -243,6 +187,14 @@ public enum CompilerEvidenceProducer {
             sources: sourceData,
             projectRoot: projectRoot
         )
+        let resolvedExport = try resolvedCallExport(
+            invocation: invocation,
+            schema: schema,
+            coveredRules: coveredRules,
+            sources: sourceData,
+            projectRoot: projectRoot
+        )
+        findings.append(contentsOf: resolvedExport.findings)
         return (
             CompilerInvocationEvidence(
                 id: invocation.id,
@@ -252,6 +204,8 @@ public enum CompilerEvidenceProducer {
                 diagnosticsSHA256: SHA256Digest.hexDigest(diagnosticsData),
                 exitStatus: invocation.exitStatus,
                 diagnosticsComplete: true,
+                resolvedCallsSHA256: resolvedExport.sha256,
+                resolvedCallsComplete: resolvedExport.complete,
                 sources: sources
             ),
             findings
@@ -273,6 +227,351 @@ public enum CompilerEvidenceProducer {
             )
         }
         return values.compactMap { $0 as? String }
+    }
+
+    private static func resolvedCallExport(
+        invocation: CompilerEvidenceGenerationInvocation,
+        schema: Int,
+        coveredRules: Set<String>,
+        sources: [String: Data],
+        projectRoot: URL
+    ) throws -> (sha256: String?, complete: Bool?, findings: [CompilerDiagnosticEvidence]) {
+        if schema == 2 {
+            guard invocation.resolvedCalls == nil, invocation.resolvedCallsComplete == nil else {
+                throw EvidenceProductionError.invalidSpec(
+                    "schema-2 invocation '\(invocation.id)' must not contain resolved-call export fields"
+                )
+            }
+            return (nil, nil, [])
+        }
+
+        let resolvedCoverage = coveredRules.intersection(resolvedCallRuleIds)
+        let hasPath = invocation.resolvedCalls != nil
+        let hasCompleteness = invocation.resolvedCallsComplete != nil
+        guard hasPath == hasCompleteness else {
+            throw EvidenceProductionError.invalidSpec(
+                "compiler invocation '\(invocation.id)' must provide both resolvedCalls and resolvedCallsComplete"
+            )
+        }
+        if !resolvedCoverage.isEmpty {
+            guard let path = invocation.resolvedCalls, invocation.resolvedCallsComplete == true else {
+                throw EvidenceProductionError.invalidSpec(
+                    "compiler invocation '\(invocation.id)' requires a complete resolved-call export for \(resolvedCoverage.sorted().joined(separator: ", "))"
+                )
+            }
+            let data = try EvidenceInputPath.read(path, projectRoot: projectRoot)
+            let artifact = try decodeResolvedCallArtifact(data, path: path)
+            if artifact.schema == 3 {
+                let exportedCoverage = Set(artifact.coveredRuleIds ?? [])
+                guard resolvedCoverage.isSubset(of: exportedCoverage) else {
+                    throw EvidenceProductionError.invalidArtifact(
+                        path: path,
+                        detail: "resolved-call coverage does not include \(resolvedCoverage.sorted().joined(separator: ", "))"
+                    )
+                }
+            }
+            try validateResolvedCallArtifactBinding(
+                artifact,
+                invocationId: invocation.id,
+                sources: sources,
+                path: path
+            )
+            let findings = try artifact.calls.map { call in
+                guard resolvedCoverage.contains(call.ruleId) else {
+                    throw EvidenceProductionError.invalidArtifact(
+                        path: path,
+                        detail: "resolved call for '\(call.ruleId)' is not covered by invocation '\(invocation.id)'"
+                    )
+                }
+                guard let source = sources[call.file] else {
+                    throw EvidenceProductionError.invalidArtifact(
+                        path: path,
+                        detail: "resolved-call source '\(call.file)' is not declared by invocation '\(invocation.id)'"
+                    )
+                }
+                try validateResolvedCall(
+                    call,
+                    artifactSchema: artifact.schema,
+                    source: source,
+                    path: path
+                )
+                return CompilerDiagnosticEvidence(
+                    ruleId: call.ruleId,
+                    invocationId: invocation.id,
+                    factKind: .resolvedCall,
+                    declarationUSR: call.declarationUSR,
+                    message: call.message,
+                    file: call.file,
+                    line: call.line,
+                    column: call.column,
+                    matchedConstruct: call.matchedConstruct,
+                    supportingContext: call.supportingContext
+                )
+            }
+            return (SHA256Digest.hexDigest(data), true, findings)
+        }
+
+        guard invocation.resolvedCalls == nil, invocation.resolvedCallsComplete == nil else {
+            throw EvidenceProductionError.invalidSpec(
+                "compiler invocation '\(invocation.id)' supplies a resolved-call export without resolved-call rule coverage"
+            )
+        }
+        return (nil, nil, [])
+    }
+
+    static func decodeResolvedCallArtifact(
+        _ data: Data,
+        path: String
+    ) throws -> CompilerResolvedCallArtifact {
+        let raw: Any
+        do {
+            raw = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw EvidenceProductionError.invalidArtifact(path: path, detail: error.localizedDescription)
+        }
+        guard let object = raw as? [String: Any] else {
+            throw EvidenceProductionError.invalidArtifact(path: path, detail: "top-level value must be an object")
+        }
+        guard let schema = object["schema"] as? Int,
+              CompilerResolvedCallArtifact.supportedSchemaVersions.contains(schema) else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "resolved-call export schema must be 1, 2, or 3"
+            )
+        }
+        let topLevelKeys: Set<String>
+        switch schema {
+        case 1:
+            topLevelKeys = ["schema", "format", "calls"]
+        case 2:
+            topLevelKeys = ["schema", "format", "provenance", "sources", "calls"]
+        default:
+            topLevelKeys = [
+                "schema", "format", "provenance", "sources", "coveredRuleIds", "calls",
+            ]
+        }
+        try validateResolvedCallArtifactShape(
+            object,
+            topLevelKeys: topLevelKeys,
+            path: path
+        )
+        let artifact: CompilerResolvedCallArtifact
+        do {
+            artifact = try JSONDecoder().decode(CompilerResolvedCallArtifact.self, from: data)
+        } catch {
+            throw EvidenceProductionError.invalidArtifact(path: path, detail: error.localizedDescription)
+        }
+        guard artifact.format == CompilerResolvedCallArtifact.formatIdentifier else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "invalid format '\(artifact.format)'"
+            )
+        }
+        if artifact.schema == 1 {
+            guard artifact.provenance == nil,
+                  artifact.sources == nil,
+                  artifact.coveredRuleIds == nil else {
+                throw EvidenceProductionError.invalidArtifact(
+                    path: path,
+                    detail: "schema-1 resolved-call exports must not contain provenance, sources, or coverage"
+                )
+            }
+        } else {
+            try validateResolvedCallProvenance(artifact, path: path)
+            if artifact.schema == 2 {
+                guard artifact.coveredRuleIds == nil else {
+                    throw EvidenceProductionError.invalidArtifact(
+                        path: path,
+                        detail: "schema-2 resolved-call exports must not contain coveredRuleIds"
+                    )
+                }
+            } else {
+                try validateResolvedCallCoverage(artifact, path: path)
+            }
+        }
+        return artifact
+    }
+
+    private static func validateResolvedCallArtifactShape(
+        _ object: [String: Any],
+        topLevelKeys: Set<String>,
+        path: String
+    ) throws {
+        try rejectArtifactUnknownKeys(object, allowed: topLevelKeys, path: path)
+        if let provenance = object["provenance"] as? [String: Any] {
+            try rejectArtifactUnknownKeys(
+                provenance,
+                allowed: ["engine", "swiftVersion", "buildMetadataSHA256"],
+                path: "\(path).provenance"
+            )
+        }
+        if let sources = object["sources"] as? [[String: Any]] {
+            for (index, source) in sources.enumerated() {
+                try rejectArtifactUnknownKeys(
+                    source,
+                    allowed: ["path", "sha256"],
+                    path: "\(path).sources[\(index)]"
+                )
+            }
+        }
+        if let calls = object["calls"] as? [[String: Any]] {
+            for (index, call) in calls.enumerated() {
+                try rejectArtifactUnknownKeys(
+                    call,
+                    allowed: [
+                        "ruleId", "declarationUSR", "message", "file", "line", "column",
+                        "matchedConstruct", "supportingContext",
+                    ],
+                    path: "\(path).calls[\(index)]"
+                )
+            }
+        }
+    }
+
+    private static func validateResolvedCallProvenance(
+        _ artifact: CompilerResolvedCallArtifact,
+        path: String
+    ) throws {
+        guard let provenance = artifact.provenance,
+              let sources = artifact.sources,
+              !sources.isEmpty else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "schema-2 and schema-3 resolved-call exports require provenance and non-empty sources"
+            )
+        }
+        guard provenance.engine == CompilerResolvedCallExportProvenance.sourceKitEngine,
+              !provenance.swiftVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              isSHA256(provenance.buildMetadataSHA256) else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "resolved-call provenance is invalid"
+            )
+        }
+    }
+
+    private static func validateResolvedCallCoverage(
+        _ artifact: CompilerResolvedCallArtifact,
+        path: String
+    ) throws {
+        let coverage = artifact.coveredRuleIds ?? []
+        let allowed = resolvedCallRuleIds
+        guard !coverage.isEmpty,
+              coverage == coverage.sorted(),
+              Set(coverage).count == coverage.count,
+              Set(coverage).isSubset(of: allowed) else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "schema-3 coveredRuleIds must be a non-empty, sorted subset of supported resolved-call rules"
+            )
+        }
+        if let uncoveredCall = artifact.calls.first(where: { !Set(coverage).contains($0.ruleId) }) {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "resolved call for '\(uncoveredCall.ruleId)' is outside declared artifact coverage"
+            )
+        }
+    }
+
+    private static func validateResolvedCallArtifactBinding(
+        _ artifact: CompilerResolvedCallArtifact,
+        invocationId: String,
+        sources: [String: Data],
+        path: String
+    ) throws {
+        guard artifact.schema >= 2 else { return }
+        let exportedSources = artifact.sources ?? []
+        let exportedPaths = exportedSources.map(\.path)
+        guard exportedPaths == exportedPaths.sorted(),
+              Set(exportedPaths).count == exportedPaths.count else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "resolved-call sources must be unique and sorted"
+            )
+        }
+        let expected = sources.keys.sorted().map {
+            CompilerEvidenceSource(path: $0, sha256: SHA256Digest.hexDigest(sources[$0] ?? Data()))
+        }
+        guard exportedSources.count == expected.count,
+              zip(exportedSources, expected).allSatisfy({ exported, expected in
+                  exported.path == expected.path && exported.sha256 == expected.sha256
+              }) else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "resolved-call sources do not match invocation '\(invocationId)'"
+            )
+        }
+    }
+
+    private static func validateResolvedCall(
+        _ call: CompilerResolvedCall,
+        artifactSchema: Int,
+        source: Data,
+        path: String
+    ) throws {
+        do {
+            try EvidenceInputPath.validateRelative(call.file)
+        } catch {
+            throw EvidenceProductionError.invalidArtifact(path: path, detail: error.localizedDescription)
+        }
+        guard !call.declarationUSR.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !call.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              call.line > 0,
+              call.column > 0 else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "resolved calls require a declaration USR, message, and 1-based location"
+            )
+        }
+        let lines = String(decoding: source, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+        guard call.line <= lines.count,
+              call.column <= lines[call.line - 1].utf8.count + 1 else {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "resolved-call location is outside '\(call.file)'"
+            )
+        }
+        if call.ruleId == "main-actor-blocking" {
+            guard call.supportingContext["isMainActorIsolated"] == "true",
+                  call.supportingContext["knownBlockingAPI"] == "true" else {
+                throw EvidenceProductionError.invalidArtifact(
+                    path: path,
+                    detail: "main-actor-blocking requires isMainActorIsolated=true and knownBlockingAPI=true"
+                )
+            }
+        } else if call.ruleId == "critical-section-await" {
+            guard call.supportingContext["lockDeclarationUSR"]?.isEmpty == false,
+                  call.supportingContext["lockScope"]?.isEmpty == false else {
+                throw EvidenceProductionError.invalidArtifact(
+                    path: path,
+                    detail: "critical-section-await requires lockDeclarationUSR and lockScope"
+                )
+            }
+            if artifactSchema == 3 {
+                guard call.supportingContext["knownCriticalSectionAPI"] == "true",
+                      call.supportingContext["lockInstanceUSR"]?.isEmpty == false else {
+                    throw EvidenceProductionError.invalidArtifact(
+                        path: path,
+                        detail: "schema-3 critical-section-await requires knownCriticalSectionAPI=true and lockInstanceUSR"
+                    )
+                }
+            }
+        }
+    }
+
+    private static func rejectArtifactUnknownKeys(
+        _ object: [String: Any],
+        allowed: Set<String>,
+        path: String
+    ) throws {
+        if let key = object.keys.sorted().first(where: { !allowed.contains($0) }) {
+            throw EvidenceProductionError.invalidArtifact(path: path, detail: "unknown key '\(key)'")
+        }
+    }
+
+    private static func isSHA256(_ value: String) -> Bool {
+        value.count == 64 && value.allSatisfy { $0.isHexDigit && !$0.isUppercase }
     }
 
     private static func validateDeterministicArguments(
@@ -308,7 +607,7 @@ public enum CompilerEvidenceProducer {
         return result
     }
 
-    private static func parseDiagnostics(
+    static func parseDiagnostics(
         _ diagnostics: String,
         path: String,
         invocationId: String,
@@ -404,7 +703,7 @@ public enum CompilerEvidenceProducer {
         }
     }
 
-    private static func deduplicatedDiagnostics(
+    static func deduplicatedDiagnostics(
         _ findings: [CompilerDiagnosticEvidence]
     ) -> [CompilerDiagnosticEvidence] {
         var seen: Set<String> = []
@@ -432,7 +731,7 @@ public enum CompilerEvidenceProducer {
         guard let schema = object["schema"] as? Int else {
             throw EvidenceProductionError.invalidSpec("integer schema is required")
         }
-        guard schema == CompilerEvidenceGenerationSpec.currentSchemaVersion else {
+        guard CompilerEvidenceGenerationSpec.supportedSchemaVersions.contains(schema) else {
             throw EvidenceProductionError.unsupportedSchema(schema)
         }
         try rejectUnknownKeys(
@@ -451,12 +750,15 @@ public enum CompilerEvidenceProducer {
         }
         if let invocations = object["invocations"] as? [[String: Any]] {
             for (index, invocation) in invocations.enumerated() {
+                let schema2Keys: Set<String> = [
+                    "id", "moduleName", "compilerVersion", "arguments", "diagnostics",
+                    "exitStatus", "diagnosticsComplete", "sources", "coveredRuleIds",
+                ]
                 try rejectUnknownKeys(
                     invocation,
-                    allowed: [
-                        "id", "moduleName", "compilerVersion", "arguments", "diagnostics",
-                        "exitStatus", "diagnosticsComplete", "sources", "coveredRuleIds",
-                    ],
+                    allowed: schema == 2 ? schema2Keys : schema2Keys.union([
+                        "resolvedCalls", "resolvedCallsComplete",
+                    ]),
                     path: "invocations[\(index)]"
                 )
             }

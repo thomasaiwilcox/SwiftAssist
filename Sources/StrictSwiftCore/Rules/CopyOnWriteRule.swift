@@ -4,10 +4,13 @@ import SwiftSyntax
 /// Reports a source-visible alias of a standard-library copy-on-write value
 /// followed by mutation of that alias. This is an advisory detach candidate,
 /// not proof that a buffer copy survives compilation or occurs at runtime.
-public final class CopyOnWriteRule: Rule, @unchecked Sendable {
+public final class CopyOnWriteRule: Rule {
+    public static let version = "1.1.0"
+
     public let id = "copy-on-write"
     public let name = "Copy-on-Write Alias and Mutation"
-    public let description = "Reports copy-on-write collection aliases that are subsequently mutated within one covered function"
+    public let description =
+        "Reports undocumented copy-on-write collection aliases that are subsequently mutated within one covered function"
     public let category = RuleCategory.performance
     public let defaultSeverity = DiagnosticSeverity.info
     public let enabledByDefault = true
@@ -90,6 +93,11 @@ private final class COWFunctionFlowCollector: SyntaxAnyVisitor {
         .skipChildren
     }
 
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        // A local function has its own invocation order and parameter flow.
+        .skipChildren
+    }
+
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         for binding in node.bindings {
             guard let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
@@ -99,7 +107,9 @@ private final class COWFunctionFlowCollector: SyntaxAnyVisitor {
                 binding.initializer.map({ Self.isCOWExpression($0.value) }) == true {
                 knownCOWValues.insert(name)
             }
-            guard let initializer = binding.initializer?.value,
+            guard node.bindingSpecifier.tokenKind == .keyword(.var),
+                  !Self.hasIntentionalCopyRationale(node),
+                  let initializer = binding.initializer?.value,
                   let original = Self.rootIdentifier(initializer),
                   knownCOWValues.contains(original) else { continue }
             aliases[name] = Alias(
@@ -125,12 +135,15 @@ private final class COWFunctionFlowCollector: SyntaxAnyVisitor {
         violations.append(
             ViolationBuilder(ruleId: "copy-on-write", category: .performance, location: sourceFile.location(of: node))
                 .message("Copy-on-write value '\(alias.original)' is aliased as '\(aliasName)' and then mutated; this may detach storage, but no compiled copy or runtime allocation is established")
-                .suggestFix("Measure the path and review whether unique in-place mutation, consuming transfer, or a different data flow preserves the intended value semantics")
+                .suggestFix("Measure the path; mutate unique storage in place when possible, or document an intentional value-semantic copy with 'copy-on-write: <reason>'")
                 .severity(severity)
+                .matchedConstruct(node.trimmedDescription)
                 .addRelatedLocation(alias.location)
-                .addContext(key: "original", value: alias.original)
-                .addContext(key: "alias", value: aliasName)
-                .addContext(key: "compiled_copy", value: "unavailable")
+                .addSupportingContext(key: "original", value: alias.original)
+                .addSupportingContext(key: "alias", value: aliasName)
+                .addSupportingContext(key: "mutation", value: member.declName.baseName.text)
+                .addSupportingContext(key: "compiledCopyEvidence", value: "unavailable")
+                .addSupportingContext(key: "transformationAuthority", value: "measurement-or-rationale-required")
                 .stableIdentityKey("\(alias.original)|\(aliasName)|\(alias.location.line)")
                 .build()
         )
@@ -164,5 +177,31 @@ private final class COWFunctionFlowCollector: SyntaxAnyVisitor {
             return rootIdentifier(base)
         }
         return nil
+    }
+
+    private static func hasIntentionalCopyRationale(_ declaration: VariableDeclSyntax) -> Bool {
+        for piece in declaration.leadingTrivia {
+            let comment: String
+            switch piece {
+            case .lineComment(let text),
+                 .docLineComment(let text),
+                 .blockComment(let text),
+                 .docBlockComment(let text):
+                comment = text.lowercased()
+            default:
+                continue
+            }
+
+            guard let marker = comment.range(of: "copy-on-write:"),
+                  !comment[marker.upperBound...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "*/"))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .isEmpty else {
+                continue
+            }
+            return true
+        }
+        return false
     }
 }

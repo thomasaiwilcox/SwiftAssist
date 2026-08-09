@@ -218,7 +218,7 @@ final class ProjectEvidenceTests: XCTestCase {
             let fixture = try makeFixture(
                 coverageRuleIds: [ruleId],
                 findings: [],
-                targetFacts: facts
+                options: .init(targetFacts: facts)
             )
             defer { fixture.cleanup() }
             let configuration = Configuration(
@@ -258,7 +258,9 @@ final class ProjectEvidenceTests: XCTestCase {
         let fixture = try makeFixture(
             coverageRuleIds: ["apple-build-configuration"],
             findings: [],
-            targetFacts: ProjectTargetFacts(buildSettings: ["SWIFT_VERSION": "6"])
+            options: .init(
+                targetFacts: ProjectTargetFacts(buildSettings: ["SWIFT_VERSION": "6"])
+            )
         )
         defer { fixture.cleanup() }
         let configuration = Configuration(
@@ -289,8 +291,10 @@ final class ProjectEvidenceTests: XCTestCase {
         let fixture = try makeFixture(
             coverageRuleIds: ["apple-target-capability"],
             findings: [],
-            includeSecondTarget: true,
-            coveredTargetIds: ["App-Debug"]
+            options: .init(
+                includeSecondTarget: true,
+                coveredTargetIds: ["App-Debug"]
+            )
         )
         defer { fixture.cleanup() }
         let configuration = enabledConfiguration()
@@ -380,8 +384,10 @@ final class ProjectEvidenceTests: XCTestCase {
         let staleSource = try makeFixture(
             coverageRuleIds: ["apple-target-capability"],
             findings: [],
-            sourceSHA256: SHA256Digest.hexDigest("stale source\n"),
-            loadStore: false
+            options: .init(
+                sourceSHA256: SHA256Digest.hexDigest("stale source\n"),
+                loadStore: false
+            )
         )
         defer { staleSource.cleanup() }
         XCTAssertThrowsError(try load(staleSource)) { error in
@@ -394,8 +400,10 @@ final class ProjectEvidenceTests: XCTestCase {
         let staleInput = try makeFixture(
             coverageRuleIds: ["apple-target-capability"],
             findings: [],
-            inputSHA256: SHA256Digest.hexDigest("stale project\n"),
-            loadStore: false
+            options: .init(
+                inputSHA256: SHA256Digest.hexDigest("stale project\n"),
+                loadStore: false
+            )
         )
         defer { staleInput.cleanup() }
         XCTAssertThrowsError(try load(staleInput)) { error in
@@ -410,8 +418,10 @@ final class ProjectEvidenceTests: XCTestCase {
         let fixture = try makeFixture(
             coverageRuleIds: ["apple-build-configuration"],
             findings: [],
-            factsSHA256: SHA256Digest.hexDigest("stale facts"),
-            loadStore: false
+            options: .init(
+                factsSHA256: SHA256Digest.hexDigest("stale facts"),
+                loadStore: false
+            )
         )
         defer { fixture.cleanup() }
 
@@ -427,7 +437,7 @@ final class ProjectEvidenceTests: XCTestCase {
         XCTAssertThrowsError(try makeFixture(
             coverageRuleIds: ["apple-target-capability"],
             findings: [],
-            extractionComplete: false
+            options: .init(extractionComplete: false)
         ))
 
         XCTAssertThrowsError(try makeFixture(
@@ -467,12 +477,14 @@ final class ProjectEvidenceTests: XCTestCase {
         let fixture = try makeFixture(
             coverageRuleIds: ["apple-target-capability"],
             findings: [],
-            loadStore: false
+            options: .init(loadStore: false)
         )
         defer { fixture.cleanup() }
 
         var object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: fixture.manifestURL)) as? [String: Any]
+            JSONSerialization.jsonObject(
+                with: readTestArtifact(from: fixture.manifestURL)
+            ) as? [String: Any]
         )
         object["schema"] = 1
         try JSONSerialization.data(withJSONObject: object).write(to: fixture.manifestURL)
@@ -495,11 +507,13 @@ final class ProjectEvidenceTests: XCTestCase {
         let fixture = try makeFixture(
             coverageRuleIds: ["apple-target-capability"],
             findings: [],
-            loadStore: false
+            options: .init(loadStore: false)
         )
         defer { fixture.cleanup() }
 
-        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.manifestURL))
+        let object = try JSONSerialization.jsonObject(
+            with: readTestArtifact(from: fixture.manifestURL)
+        )
         let canonical = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         let source = try XCTUnwrap(String(data: canonical, encoding: .utf8))
         let duplicateSchema = source.replacingOccurrences(
@@ -536,19 +550,23 @@ final class ProjectEvidenceTests: XCTestCase {
         )
     }
 
+    private struct FixtureOptions {
+        var sourceSHA256: String? = nil
+        var inputSHA256: String? = nil
+        var factsSHA256: String? = nil
+        var extractionComplete = true
+        var includeSecondTarget = false
+        var coveredTargetIds = ["App-Debug"]
+        var targetFacts = ProjectTargetFacts(buildSettings: ["SWIFT_VERSION": "6"])
+        var loadStore = true
+    }
+
     private func makeFixture(
-        source: String = "import Foundation\n",
         coverageRuleIds: [String],
         findings: [ProjectDiagnosticEvidence],
-        sourceSHA256: String? = nil,
-        inputSHA256: String? = nil,
-        factsSHA256: String? = nil,
-        extractionComplete: Bool = true,
-        includeSecondTarget: Bool = false,
-        coveredTargetIds: [String] = ["App-Debug"],
-        targetFacts: ProjectTargetFacts = ProjectTargetFacts(buildSettings: ["SWIFT_VERSION": "6"]),
-        loadStore: Bool = true
+        options: FixtureOptions = FixtureOptions()
     ) throws -> Fixture {
+        let source = "import Foundation\n"
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("strictswift-project-evidence-\(UUID().uuidString)")
         let sourceURL = root.appendingPathComponent("Sources/App.swift")
@@ -568,15 +586,15 @@ final class ProjectEvidenceTests: XCTestCase {
 
         let evidenceSource = ProjectEvidenceSource(
             path: "Sources/App.swift",
-            sha256: sourceSHA256 ?? sourceFile.contentSHA256
+            sha256: options.sourceSHA256 ?? sourceFile.contentSHA256
         )
         let input = ProjectEvidenceInput(
             kind: .xcodeProject,
             path: "Project/project.json",
-            sha256: inputSHA256 ?? SHA256Digest.hexDigest(projectInput)
+            sha256: options.inputSHA256 ?? SHA256Digest.hexDigest(projectInput)
         )
-        let appFacts = targetFacts
-        let widgetFacts = targetFacts
+        let appFacts = options.targetFacts
+        let widgetFacts = options.targetFacts
         let appFactsSHA256 = try appFacts.canonicalSHA256()
         let widgetFactsSHA256 = try widgetFacts.canonicalSHA256()
         var targets = [
@@ -586,21 +604,21 @@ final class ProjectEvidenceTests: XCTestCase {
                 productType: "com.apple.product-type.application",
                 platform: "iOS",
                 configuration: "Debug",
-                extractionComplete: extractionComplete,
-                factsSHA256: factsSHA256 ?? appFactsSHA256,
+                extractionComplete: options.extractionComplete,
+                factsSHA256: options.factsSHA256 ?? appFactsSHA256,
                 facts: appFacts,
                 sources: [evidenceSource],
                 inputs: [input]
             )
         ]
-        if includeSecondTarget {
+        if options.includeSecondTarget {
             targets.append(ProjectTargetEvidence(
                 id: "Widget-Debug",
                 name: "Widget",
                 productType: "com.apple.product-type.app-extension",
                 platform: "iOS",
                 configuration: "Debug",
-                extractionComplete: extractionComplete,
+                extractionComplete: options.extractionComplete,
                 factsSHA256: widgetFactsSHA256,
                 facts: widgetFacts,
                 sources: [evidenceSource],
@@ -611,14 +629,14 @@ final class ProjectEvidenceTests: XCTestCase {
             producer: "strictswift-test-project-adapter",
             targets: targets,
             coverage: coverageRuleIds.map {
-                ProjectRuleCoverage(ruleId: $0, targetIds: coveredTargetIds)
+                ProjectRuleCoverage(ruleId: $0, targetIds: options.coveredTargetIds)
             },
             findings: findings
         )
         let manifestURL = try writeManifest(manifest, in: root)
 
         let store: ProjectEvidenceStore?
-        if loadStore {
+        if options.loadStore {
             store = try ProjectEvidenceStore.load(
                 from: manifestURL,
                 projectRoot: root,

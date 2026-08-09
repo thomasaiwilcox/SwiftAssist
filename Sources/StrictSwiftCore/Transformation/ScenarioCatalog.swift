@@ -1,5 +1,4 @@
 import Foundation
-import Yams
 
 public enum ScenarioAvailability: String, Codable, CaseIterable, Sendable {
     case implemented
@@ -264,7 +263,7 @@ public struct EngineeringScenarioCatalog: Sendable {
         recipeRegistry: TransformationRegistry?
     ) throws {
         guard let recipe = descriptor.recipe, descriptor.proposedRecipe == nil,
-              isVersionedRecipeIdentifier(recipe) else {
+              TransformationIdentifier.isValidVersionedRecipeReference(recipe) else {
             throw ScenarioCatalogError.invalidCatalog(
                 "installed recipe scenario '\(descriptor.id)' requires only an exact recipe@version"
             )
@@ -285,7 +284,7 @@ public struct EngineeringScenarioCatalog: Sendable {
         recipeRegistry: TransformationRegistry?
     ) throws {
         guard descriptor.recipe == nil, let proposed = descriptor.proposedRecipe,
-              isVersionedRecipeIdentifier(proposed) else {
+              TransformationIdentifier.isValidVersionedRecipeReference(proposed) else {
             throw ScenarioCatalogError.invalidCatalog(
                 "proposed scenario '\(descriptor.id)' requires only an exact proposedRecipe@version"
             )
@@ -334,16 +333,6 @@ public struct EngineeringScenarioCatalog: Sendable {
         return (1...99).contains(number)
     }
 
-    private static func isVersionedRecipeIdentifier(_ value: String) -> Bool {
-        let components = value.split(separator: "@", omittingEmptySubsequences: false)
-        guard components.count == 2,
-              isKebabCase(String(components[0])),
-              let version = Int(components[1]), version > 0 else {
-            return false
-        }
-        return components[1] == Substring(String(version))
-    }
-
     public static let builtIn = EngineeringScenarioCatalog(
         knownValidDescriptors: BuiltInEngineeringScenarios.descriptors,
         recipeRegistry: .builtIn
@@ -355,306 +344,6 @@ public struct EngineeringScenarioCatalog: Sendable {
     ) {
         self.descriptors = descriptors.sorted { $0.proposalReference < $1.proposalReference }
         precondition((try? validate(recipeRegistry: recipeRegistry)) != nil)
-    }
-}
-
-public struct ScenarioManifestVariant: Codable, Hashable, Sendable {
-    public let id: String
-    public let intent: String?
-    public let expected: String?
-    public let overlay: String?
-    public let approvals: [String: String]
-
-    public init(
-        id: String,
-        intent: String? = nil,
-        expected: String? = nil,
-        overlay: String? = nil,
-        approvals: [String: String] = [:]
-    ) {
-        self.id = id
-        self.intent = intent
-        self.expected = expected
-        self.overlay = overlay
-        self.approvals = approvals
-    }
-}
-
-public struct ScenarioManifest: Codable, Hashable, Sendable {
-    public static let currentSchema = 1
-    public static let formatIdentifier = "swiftassist-acceptance-scenario"
-
-    public let schema: Int
-    public let format: String
-    public let id: String
-    public let proposalReference: String
-    public let availability: ScenarioAvailability
-    public let execution: ScenarioExecutionLevel
-    public let kind: ScenarioKind
-    public let recipe: String?
-    public let proposedRecipe: String?
-    public let fixture: String?
-    public let variants: [ScenarioManifestVariant]
-    public let admissionGates: [ScenarioAdmissionGate]
-
-    public init(
-        schema: Int = currentSchema,
-        format: String = formatIdentifier,
-        id: String,
-        proposalReference: String,
-        availability: ScenarioAvailability,
-        execution: ScenarioExecutionLevel,
-        kind: ScenarioKind,
-        recipe: String? = nil,
-        proposedRecipe: String? = nil,
-        fixture: String? = nil,
-        variants: [ScenarioManifestVariant] = [],
-        admissionGates: [ScenarioAdmissionGate] = []
-    ) {
-        self.schema = schema
-        self.format = format
-        self.id = id
-        self.proposalReference = proposalReference
-        self.availability = availability
-        self.execution = execution
-        self.kind = kind
-        self.recipe = recipe
-        self.proposedRecipe = proposedRecipe
-        self.fixture = fixture
-        self.variants = variants.sorted { $0.id < $1.id }
-        self.admissionGates = admissionGates.sorted { $0.rawValue < $1.rawValue }
-    }
-
-    public static func load(from url: URL) throws -> ScenarioManifest {
-        let data = try Data(contentsOf: url)
-        let raw = try YAMLDecoder().decode([String: IntentValue].self, from: data)
-        try rejectUnknown(raw, allowed: [
-            "schema", "format", "id", "proposalReference", "availability",
-            "execution", "kind", "recipe", "proposedRecipe", "fixture", "variants", "admissionGates",
-        ], context: "scenario")
-        guard raw["schema"] == .integer(currentSchema),
-              raw["format"] == .string(formatIdentifier),
-              let id = raw["id"]?.string,
-              let proposalReference = raw["proposalReference"]?.string,
-              let availabilityValue = raw["availability"]?.string,
-              let availability = ScenarioAvailability(rawValue: availabilityValue),
-              let executionValue = raw["execution"]?.string,
-              let execution = ScenarioExecutionLevel(rawValue: executionValue),
-              let kindValue = raw["kind"]?.string,
-              let kind = ScenarioKind(rawValue: kindValue) else {
-            throw ScenarioCatalogError.invalidManifest("required identity and enum fields are missing or invalid")
-        }
-        let variants = try parseVariants(raw["variants"])
-        let gates = try parseGates(raw["admissionGates"])
-        let manifest = ScenarioManifest(
-            id: id,
-            proposalReference: proposalReference,
-            availability: availability,
-            execution: execution,
-            kind: kind,
-            recipe: raw["recipe"]?.string,
-            proposedRecipe: raw["proposedRecipe"]?.string,
-            fixture: raw["fixture"]?.string,
-            variants: variants,
-            admissionGates: gates
-        )
-        try manifest.validatePaths(relativeTo: url.deletingLastPathComponent())
-        return manifest
-    }
-
-    public func validate(against descriptor: EngineeringScenarioDescriptor) throws {
-        guard id == descriptor.id,
-              proposalReference == descriptor.proposalReference,
-              availability == descriptor.availability,
-              execution == descriptor.execution,
-              kind == descriptor.kind,
-              recipe == descriptor.recipe,
-              proposedRecipe == descriptor.proposedRecipe,
-              admissionGates == descriptor.admissionGates else {
-            throw ScenarioCatalogError.invalidManifest("manifest '\(id)' does not match the executable catalog descriptor")
-        }
-        if kind != .recipe, variants.contains(where: { $0.intent != nil }) {
-            throw ScenarioCatalogError.invalidManifest("non-installed scenario '\(id)' cannot contain an executable intent")
-        }
-        let descriptorVariants = Set(descriptor.variants.map(\.id))
-        let manifestVariants = Set(variants.map(\.id))
-        guard descriptorVariants == manifestVariants else {
-            throw ScenarioCatalogError.invalidManifest("manifest '\(id)' variant set does not match the catalog")
-        }
-    }
-
-    private func validatePaths(relativeTo root: URL) throws {
-        for relative in ([fixture].compactMap { $0 } + variants.flatMap {
-            [$0.intent, $0.expected, $0.overlay].compactMap { $0 }
-        }) {
-                guard !relative.hasPrefix("/"), !relative.contains("\\") else {
-                    throw ScenarioCatalogError.invalidManifest("scenario paths must be normalized relative paths")
-                }
-                let components = relative.split(separator: "/", omittingEmptySubsequences: false)
-                guard !components.isEmpty,
-                      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
-                    throw ScenarioCatalogError.invalidManifest("scenario path '\(relative)' is unsafe")
-                }
-                let resolved = root.appendingPathComponent(relative).standardizedFileURL
-                guard resolved.path.hasPrefix(root.standardizedFileURL.path + "/") else {
-                    throw ScenarioCatalogError.invalidManifest("scenario path '\(relative)' escapes its directory")
-                }
-        }
-    }
-
-    private static func parseVariants(_ value: IntentValue?) throws -> [ScenarioManifestVariant] {
-        guard let value else { return [] }
-        guard let entries = value.array else {
-            throw ScenarioCatalogError.invalidManifest("variants must be an array")
-        }
-        return try entries.map { entry in
-            guard let object = entry.object else {
-                throw ScenarioCatalogError.invalidManifest("each variant must be an object")
-            }
-            try rejectUnknown(
-                object,
-                allowed: ["id", "intent", "expected", "overlay", "approvals"],
-                context: "variant"
-            )
-            guard let id = object["id"]?.string else {
-                throw ScenarioCatalogError.invalidManifest("variant.id is required")
-            }
-            return ScenarioManifestVariant(
-                id: id,
-                intent: object["intent"]?.string,
-                expected: object["expected"]?.string,
-                overlay: object["overlay"]?.string,
-                approvals: try parseApprovals(object["approvals"])
-            )
-        }
-    }
-
-    private static func parseApprovals(_ value: IntentValue?) throws -> [String: String] {
-        guard let value else { return [:] }
-        guard let object = value.object,
-              object.values.allSatisfy({ $0.string != nil }) else {
-            throw ScenarioCatalogError.invalidManifest("variant.approvals must map IDs to string provenance")
-        }
-        var approvals: [String: String] = [:]
-        for key in object.keys.sorted() {
-            guard let provenance = object[key]?.string else {
-                throw ScenarioCatalogError.invalidManifest("variant.approvals must map IDs to string provenance")
-            }
-            approvals[key] = provenance
-        }
-        return approvals
-    }
-
-    private static func parseGates(_ value: IntentValue?) throws -> [ScenarioAdmissionGate] {
-        guard let value else { return [] }
-        guard let entries = value.array else {
-            throw ScenarioCatalogError.invalidManifest("admissionGates must be an array")
-        }
-        return try entries.map { entry in
-            guard let raw = entry.string, let gate = ScenarioAdmissionGate(rawValue: raw) else {
-                throw ScenarioCatalogError.invalidManifest("admissionGates contains an unknown gate")
-            }
-            return gate
-        }.sorted { $0.rawValue < $1.rawValue }
-    }
-
-    private static func rejectUnknown(
-        _ object: [String: IntentValue],
-        allowed: Set<String>,
-        context: String
-    ) throws {
-        let unknown = Set(object.keys).subtracting(allowed)
-        guard unknown.isEmpty else {
-            throw ScenarioCatalogError.invalidManifest(
-                "unknown \(context) key(s): \(unknown.sorted().joined(separator: ", "))"
-            )
-        }
-    }
-}
-
-public struct ScenarioCatalogManifest: Codable, Hashable, Sendable {
-    public static let currentSchema = 1
-    public static let formatIdentifier = "swiftassist-acceptance-scenario-catalog"
-
-    public let schema: Int
-    public let format: String
-    public let proposal: String
-    public let scenarios: [String]
-
-    public init(
-        schema: Int = currentSchema,
-        format: String = formatIdentifier,
-        proposal: String,
-        scenarios: [String]
-    ) {
-        self.schema = schema
-        self.format = format
-        self.proposal = proposal
-        self.scenarios = scenarios
-    }
-
-    public static func load(from url: URL) throws -> ScenarioCatalogManifest {
-        let raw = try YAMLDecoder().decode(
-            [String: IntentValue].self,
-            from: Data(contentsOf: url)
-        )
-        let allowed: Set<String> = ["schema", "format", "proposal", "scenarios"]
-        let unknown = Set(raw.keys).subtracting(allowed)
-        guard unknown.isEmpty else {
-            throw ScenarioCatalogError.invalidManifest(
-                "unknown catalog key(s): \(unknown.sorted().joined(separator: ", "))"
-            )
-        }
-        guard raw["schema"] == .integer(currentSchema),
-              raw["format"] == .string(formatIdentifier),
-              let proposal = raw["proposal"]?.string,
-              let entries = raw["scenarios"]?.array,
-              entries.allSatisfy({ $0.string != nil }) else {
-            throw ScenarioCatalogError.invalidManifest("catalog identity, proposal, and scenario paths are required")
-        }
-        let scenarios = entries.compactMap(\.string)
-        guard !scenarios.isEmpty, Set(scenarios).count == scenarios.count else {
-            throw ScenarioCatalogError.invalidManifest("catalog scenario paths must be non-empty and unique")
-        }
-        for relative in [proposal] + scenarios {
-            try validatePortableRelativePath(relative)
-        }
-        return ScenarioCatalogManifest(proposal: proposal, scenarios: scenarios)
-    }
-
-    public func loadAndValidateScenarios(
-        catalogURL: URL,
-        against catalog: EngineeringScenarioCatalog
-    ) throws -> [ScenarioManifest] {
-        let root = catalogURL.deletingLastPathComponent().standardizedFileURL
-        let manifests = try scenarios.map { relative -> ScenarioManifest in
-            let url = root.appendingPathComponent(relative).standardizedFileURL
-            guard url.path.hasPrefix(root.path + "/"),
-                  FileManager.default.fileExists(atPath: url.path) else {
-                throw ScenarioCatalogError.invalidManifest("scenario '\(relative)' is missing or escapes the catalog")
-            }
-            let manifest = try ScenarioManifest.load(from: url)
-            guard let descriptor = catalog.descriptor(for: manifest.proposalReference) else {
-                throw ScenarioCatalogError.invalidManifest("manifest '\(manifest.id)' has no catalog descriptor")
-            }
-            try manifest.validate(against: descriptor)
-            return manifest
-        }
-        guard Set(manifests.map(\.proposalReference)) == Set(catalog.descriptors.map(\.proposalReference)) else {
-            throw ScenarioCatalogError.invalidManifest("manifest set does not exactly cover the executable scenario catalog")
-        }
-        return manifests.sorted { $0.proposalReference < $1.proposalReference }
-    }
-
-    private static func validatePortableRelativePath(_ value: String) throws {
-        guard !value.hasPrefix("/"), !value.contains("\\") else {
-            throw ScenarioCatalogError.invalidManifest("catalog paths must be portable relative paths")
-        }
-        let components = value.split(separator: "/", omittingEmptySubsequences: false)
-        guard !components.isEmpty,
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
-            throw ScenarioCatalogError.invalidManifest("catalog path '\(value)' is unsafe")
-        }
     }
 }
 
@@ -785,23 +474,23 @@ private enum BuiltInEngineeringScenarios {
             proves: ["Generated transition code corresponds to the explicit validated table"],
             limitations: ["Does not choose product states, events, transitions, or side effects"]
         ),
-        proposed(
-            number: 7, id: "propagate-dependency", recipe: "propagate-dependency@1",
-            title: "Propagate a dependency through declared roots", class: .explicitPolicy,
+        recipeScenario(
+            identity: .init(number: 7, id: "propagate-dependency", recipeVersion: 1, title: "Propagate a dependency through declared roots"),
+            class: .explicitPolicy,
             contract: .refactor, ownership: [.inPlace],
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier],
             summary: "Propagates an explicitly named dependency through exact composition and forwarding sites without inventing a dependency-injection architecture."
         ),
-        proposed(
-            number: 8, id: "derive-representation-adapter", recipe: "derive-representation-adapter@1",
-            title: "Derive an explicit representation adapter", class: .constrainedSynthesis,
+        recipeScenario(
+            identity: .init(number: 8, id: "derive-representation-adapter", recipeVersion: 1, title: "Derive an explicit representation adapter"),
+            class: .constrainedSynthesis,
             contract: .managedGeneration, ownership: [.managed, .oneShot],
             gates: [.strictIntent, .ownership, .recipeVerifier, .historicalFixtures],
             summary: "Generates a field-complete adapter from explicit direct, renamed, transformed, defaulted, omitted, and lossy mapping policy."
         ),
-        proposed(
-            number: 9, id: "migrate-callback-to-async", recipe: "migrate-callback-to-async@1",
-            title: "Migrate a callback API to async and throws", class: .semanticJudgement,
+        recipeScenario(
+            identity: .init(number: 9, id: "migrate-callback-to-async", recipeVersion: 1, title: "Migrate a callback API to async and throws"),
+            class: .semanticJudgement,
             contract: .refactor, ownership: [.inPlace], availability: .evidenceMilestone,
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier, .cancellation],
             summary: "Records continuation, cancellation, isolation, compatibility, and error-mapping decisions before any callback migration can write source."
@@ -823,65 +512,65 @@ private enum BuiltInEngineeringScenarios {
             proves: ["Capture strength remains an explicit decision", "Declared task lifecycle statements pass the recipe-specific verifier"],
             limitations: ["Does not redesign task hierarchy or infer whether work should keep its owner alive"]
         ),
-        proposed(
-            number: 11, id: "harden-actor-reentrancy", recipe: "harden-actor-reentrancy@1",
-            title: "Harden actor reentrancy", class: .semanticJudgement,
+        recipeScenario(
+            identity: .init(number: 11, id: "harden-actor-reentrancy", recipeVersion: 1, title: "Harden actor reentrancy"),
+            class: .semanticJudgement,
             contract: .refactor, ownership: [.inPlace], availability: .evidenceMilestone,
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier],
             summary: "Exposes explicit consistency strategies for actor state crossing suspension points without selecting one automatically."
         ),
-        proposed(
-            number: 12, id: "propagate-concurrency-contract", recipe: "propagate-concurrency-contract@1",
-            title: "Propagate Sendable and isolation contracts", class: .semanticJudgement,
+        recipeScenario(
+            identity: .init(number: 12, id: "propagate-concurrency-contract", recipeVersion: 1, title: "Propagate Sendable and isolation contracts"),
+            class: .semanticJudgement,
             contract: .refactor, ownership: [.inPlace], availability: .evidenceMilestone,
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier],
             summary: "Propagates an approved compiler-backed concurrency boundary while requiring separate approval for every unchecked conformance."
         ),
-        proposed(
-            number: 13, id: "correct-swiftui-state-ownership", recipe: "correct-swiftui-state-ownership@1",
-            title: "Correct SwiftUI state ownership", class: .semanticJudgement,
+        recipeScenario(
+            identity: .init(number: 13, id: "correct-swiftui-state-ownership", recipeVersion: 1, title: "Correct SwiftUI state ownership"),
+            class: .semanticJudgement,
             contract: .refactor, ownership: [.inPlace], availability: .evidenceMilestone,
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier],
             summary: "Captures source-of-truth, creation-site, lifetime, identity, and mutation-right decisions before changing property wrappers."
         ),
-        proposed(
-            number: 14, id: "scaffold-swiftui-feature", recipe: "scaffold-swiftui-feature@1",
-            title: "Scaffold a cohesive SwiftUI feature slice", class: .constrainedSynthesis,
+        recipeScenario(
+            identity: .init(number: 14, id: "scaffold-swiftui-feature", recipeVersion: 1, title: "Scaffold a cohesive SwiftUI feature slice"),
+            class: .constrainedSynthesis,
             contract: .additive, ownership: [.managed, .oneShot],
             gates: [.strictIntent, .ownership, .compilerIdentity],
             summary: "Creates a budgeted SwiftUI slice around explicit state, actions, existing domain behavior, previews, and focused tests."
         ),
-        proposed(
-            number: 15, id: "evolve-persistence-schema", recipe: "evolve-persistence-schema@1",
-            title: "Evolve a persistence schema", class: .semanticJudgement,
+        recipeScenario(
+            identity: .init(number: 15, id: "evolve-persistence-schema", recipeVersion: 1, title: "Evolve a persistence schema"),
+            class: .semanticJudgement,
             contract: .migration, ownership: [.inPlace], availability: .evidenceMilestone,
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier, .historicalFixtures],
             summary: "Requires old stores, explicit schema policy, isolated migration, round trips, and CloudKit constraints before publication."
         ),
-        proposed(
-            number: 16, id: "evolve-codable-model", recipe: "evolve-codable-model@1",
-            title: "Evolve a Codable model compatibly", class: .explicitPolicy,
+        recipeScenario(
+            identity: .init(number: 16, id: "evolve-codable-model", recipeVersion: 1, title: "Evolve a Codable model compatibly"),
+            class: .explicitPolicy,
             contract: .migration, ownership: [.inPlace],
             gates: [.strictIntent, .recipeVerifier, .historicalFixtures],
             summary: "Admits only explicitly bounded coding-key, default, unknown-value, old-payload, and round-trip policy."
         ),
-        proposed(
-            number: 17, id: "add-app-intent", recipe: "add-app-intent@1",
-            title: "Add an App Intent that reuses domain behavior", class: .constrainedSynthesis,
+        recipeScenario(
+            identity: .init(number: 17, id: "add-app-intent", recipeVersion: 1, title: "Add an App Intent that reuses domain behavior"),
+            class: .constrainedSynthesis,
             contract: .additive, ownership: [.managed, .oneShot, .inPlace],
             gates: [.strictIntent, .ownership, .compilerIdentity, .recipeVerifier],
             summary: "Adds a bounded App Intent surface that delegates to an existing domain command and validates target/availability evidence."
         ),
-        proposed(
-            number: 18, id: "add-navigation-destination", recipe: "add-navigation-destination@1",
-            title: "Add a typed destination and deep link", class: .explicitPolicy,
+        recipeScenario(
+            identity: .init(number: 18, id: "add-navigation-destination", recipeVersion: 1, title: "Add a typed destination and deep link"),
+            class: .explicitPolicy,
             contract: .additive, ownership: [.inPlace],
             gates: [.strictIntent, .compilerIdentity, .recipeVerifier],
             summary: "Propagates an explicit route, payload, URL pattern, parser, router, platform presentation, and restoration policy."
         ),
-        proposed(
-            number: 19, id: "optimize-measured-hot-path", recipe: "optimize-measured-hot-path@1",
-            title: "Optimize a measured hot path", class: .semanticJudgement,
+        recipeScenario(
+            identity: .init(number: 19, id: "optimize-measured-hot-path", recipeVersion: 1, title: "Optimize a measured hot path"),
+            class: .semanticJudgement,
             contract: .refactor, ownership: [.inPlace], availability: .evidenceMilestone,
             gates: [.strictIntent, .recipeVerifier, .runtimeMeasurement],
             summary: "Requires a bound workload, behavioral equivalence, and runtime improvement gate before any measured optimization claim."
@@ -1028,33 +717,44 @@ private enum BuiltInEngineeringScenarios {
         )
     }
 
-    private static func proposed(
-        number: Int,
-        id: String,
-        recipe: String,
-        title: String,
+    private struct RecipeScenarioIdentity {
+        let proposalReference: String
+        let id: String
+        let recipe: String
+        let title: String
+
+        init(number: Int, id: String, recipeVersion: Int, title: String) {
+            proposalReference = String(format: "SA-SCENARIO-%02d", number)
+            self.id = id
+            recipe = "\(id)@\(recipeVersion)"
+            self.title = title
+        }
+    }
+
+    private static func recipeScenario(
+        identity: RecipeScenarioIdentity,
         class transformationClass: TransformationClass,
         contract: ChangeContract,
         ownership: [SourceOwnershipMode],
-        availability: ScenarioAvailability = .recipeCandidate,
+        availability: ScenarioAvailability = .implemented,
         gates: [ScenarioAdmissionGate],
         summary: String
     ) -> EngineeringScenarioDescriptor {
         EngineeringScenarioDescriptor(
-            id: id,
-            proposalReference: String(format: "SA-SCENARIO-%02d", number),
-            title: title,
+            id: identity.id,
+            proposalReference: identity.proposalReference,
+            title: identity.title,
             summary: summary,
-            availability: availability == .recipeCandidate ? .implemented : availability,
-            execution: availability == .recipeCandidate ? .planApply : .planOnly,
+            availability: availability,
+            execution: availability == .implemented ? .planApply : .planOnly,
             kind: .recipe,
-            recipe: recipe,
+            recipe: identity.recipe,
             transformationClass: transformationClass,
             changeContract: contract,
             ownership: ownership,
             allowedAssessments: reviewAssessments,
             admissionGates: gates,
-            variants: availability == .recipeCandidate
+            variants: availability == .implemented
                 ? [
                     variant("abstention", "Refuse an unsupported or incomplete bounded shape", .planStatus, "decisions-required"),
                     variant("success", "Plan and verify the admitted bounded shape", .proofStatus, "passed"),
@@ -1063,10 +763,10 @@ private enum BuiltInEngineeringScenarios {
                     variant("complete-packet", "Block mutation after all decisions until the evidence gate exists", .planStatus, "blocked"),
                     variant("decision-packet", "Return the missing typed semantic decisions", .planStatus, "decisions-required"),
                 ],
-            proves: availability == .recipeCandidate
+            proves: availability == .implemented
                 ? ["The admitted bounded recipe plans deterministically and passes its recipe-specific verifier"]
                 : ["The typed evidence packet is executable while source mutation remains impossible"],
-            limitations: availability == .recipeCandidate
+            limitations: availability == .implemented
                 ? ["Only the explicitly admitted v1 shape is supported"]
                 : ["This evidence-milestone recipe never emits source operations"]
         )

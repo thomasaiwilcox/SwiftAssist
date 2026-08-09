@@ -4,9 +4,9 @@ import SwiftSyntax
 import SwiftParser
 
 final class HotPathAnnotationTests: XCTestCase {
-    
+
     // MARK: - HotPathAnnotation Detection Tests
-    
+
     func testDetectsHotPathAttribute() {
         let sourceCode = """
         @hotPath
@@ -14,15 +14,15 @@ final class HotPathAnnotationTests: XCTestCase {
             // Performance critical code
         }
         """
-        
+
         let tree = Parser.parse(source: sourceCode)
         let collector = HotPathCollector()
         collector.walk(tree)
-        
+
         XCTAssertEqual(collector.hotPathFunctions.count, 1, "Should detect one @hotPath function")
         XCTAssertEqual(collector.hotPathFunctions.first?.name, "criticalFunction")
     }
-    
+
     func testDetectsHotPathWithReason() {
         let sourceCode = """
         @hotPath("Called 10000x per frame")
@@ -30,81 +30,81 @@ final class HotPathAnnotationTests: XCTestCase {
             // Hot rendering code
         }
         """
-        
+
         let tree = Parser.parse(source: sourceCode)
         let collector = HotPathCollector()
         collector.walk(tree)
-        
+
         XCTAssertEqual(collector.hotPathFunctions.count, 1)
         XCTAssertEqual(collector.hotPathFunctions.first?.reason, "Called 10000x per frame")
     }
-    
+
     func testDetectsMultipleHotPathFunctions() {
         let sourceCode = """
         @hotPath
         func function1() {}
-        
+
         func normalFunction() {}
-        
+
         @hotPath
         func function2() {}
-        
+
         @HotPath
         func function3() {}
         """
-        
+
         let tree = Parser.parse(source: sourceCode)
         let collector = HotPathCollector()
         collector.walk(tree)
-        
+
         XCTAssertEqual(collector.hotPathFunctions.count, 3, "Should detect all @hotPath functions")
     }
-    
+
     func testDetectsAsyncHotPath() {
         let sourceCode = """
         @hotPath
         func syncFunction() {}
-        
+
         @hotPath
         func asyncFunction() async {}
         """
-        
+
         let tree = Parser.parse(source: sourceCode)
         let collector = HotPathCollector()
         collector.walk(tree)
-        
+
         let asyncFuncs = collector.hotPathFunctions.filter { $0.isAsync }
         let syncFuncs = collector.hotPathFunctions.filter { !$0.isAsync }
-        
+
         XCTAssertEqual(asyncFuncs.count, 1, "Should detect one async hot path")
         XCTAssertEqual(syncFuncs.count, 1, "Should detect one sync hot path")
     }
-    
+
     func testAlternativeAnnotationNames() {
         let sourceCode = """
         @performanceCritical
         func func1() {}
-        
+
         @PerformanceCritical
         func func2() {}
-        
+
         @hot_path
         func func3() {}
         """
-        
+
         let tree = Parser.parse(source: sourceCode)
         let collector = HotPathCollector()
         collector.walk(tree)
-        
+
         XCTAssertEqual(collector.hotPathFunctions.count, 3, "Should detect alternative annotation names")
     }
-    
+
     // MARK: - HotPathValidationRule Tests
-    
+
     func testValidationRuleDetectsAsyncInHotPath() async throws {
         let sourceCode = """
         import Foundation
-        
+
         class AsyncTest {
             @hotPath
             func shouldNotBeAsync() async {
@@ -112,29 +112,19 @@ final class HotPathAnnotationTests: XCTestCase {
             }
         }
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = HotPathValidationRule()
-        
+
         var config = Configuration()
         config.setRuleParameter("hot-path-validation", "flagAsyncInHotPath", value: true)
-        
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: config
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+        let violations = await analyzeValidation(sourceCode, configuration: config)
+
         XCTAssertFalse(violations.isEmpty, "Should detect async in hot path")
         XCTAssertTrue(violations.contains { $0.message.contains("async") })
     }
-    
+
     func testValidationRuleDetectsHighComplexity() async throws {
         let sourceCode = """
         import Foundation
-        
+
         class ComplexityTest {
             @hotPath
             func tooComplex(value: Int) {
@@ -154,29 +144,19 @@ final class HotPathAnnotationTests: XCTestCase {
             }
         }
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = HotPathValidationRule()
-        
+
         var config = Configuration()
         config.setRuleParameter("hot-path-validation", "maxComplexityInHotPath", value: 5)
-        
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: config
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+        let violations = await analyzeValidation(sourceCode, configuration: config)
+
         let complexityViolations = violations.filter { $0.message.contains("complexity") }
         XCTAssertFalse(complexityViolations.isEmpty, "Should detect high complexity in hot path")
     }
-    
+
     func testValidationRuleDetectsDeepNesting() async throws {
         let sourceCode = """
         import Foundation
-        
+
         class NestingTest {
             @hotPath
             func deeplyNested(values: [[Int]]) {
@@ -192,29 +172,19 @@ final class HotPathAnnotationTests: XCTestCase {
             }
         }
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = HotPathValidationRule()
-        
+
         var config = Configuration()
         config.setRuleParameter("hot-path-validation", "maxNestingInHotPath", value: 3)
-        
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: config
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+        let violations = await analyzeValidation(sourceCode, configuration: config)
+
         let nestingViolations = violations.filter { $0.message.contains("Nesting") || $0.message.contains("nesting") }
         XCTAssertFalse(nestingViolations.isEmpty, "Should detect deep nesting in hot path")
     }
-    
+
     func testValidationRuleDetectsHeapAllocations() async throws {
         let sourceCode = """
         import Foundation
-        
+
         class AllocationTest {
             @hotPath
             func allocatesHeap() {
@@ -226,30 +196,20 @@ final class HotPathAnnotationTests: XCTestCase {
             }
         }
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = HotPathValidationRule()
-        
+
         var config = Configuration()
         config.setRuleParameter("hot-path-validation", "flagHeapAllocations", value: true)
-        
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: config
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+        let violations = await analyzeValidation(sourceCode, configuration: config)
+
         // Closure detection should work
         let closureViolations = violations.filter { $0.message.contains("Closure") || $0.message.contains("closure") }
         XCTAssertFalse(closureViolations.isEmpty, "Should detect closure allocations in hot path")
     }
-    
+
     func testValidationRuleDetectsClosuresInHotPath() async throws {
         let sourceCode = """
         import Foundation
-        
+
         class ClosureTest {
             @hotPath
             func usesClosures() {
@@ -258,29 +218,19 @@ final class HotPathAnnotationTests: XCTestCase {
             }
         }
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = HotPathValidationRule()
-        
+
         var config = Configuration()
         config.setRuleParameter("hot-path-validation", "flagHeapAllocations", value: true)
-        
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: config
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+        let violations = await analyzeValidation(sourceCode, configuration: config)
+
         let closureViolations = violations.filter { $0.message.contains("Closure") || $0.message.contains("closure") }
         XCTAssertFalse(closureViolations.isEmpty, "Should detect closures in hot path")
     }
-    
+
     func testValidationRuleDetectsLongFunctions() async throws {
         let sourceCode = """
         import Foundation
-        
+
         class LengthTest {
             @hotPath
             func veryLongFunction() {
@@ -307,29 +257,19 @@ final class HotPathAnnotationTests: XCTestCase {
             }
         }
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = HotPathValidationRule()
-        
+
         var config = Configuration()
         config.setRuleParameter("hot-path-validation", "maxLengthInHotPath", value: 10)
-        
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: config
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+        let violations = await analyzeValidation(sourceCode, configuration: config)
+
         let lengthViolations = violations.filter { $0.message.contains("lines") }
         XCTAssertFalse(lengthViolations.isEmpty, "Should detect long functions in hot path")
     }
-    
+
     func testNoViolationsForNonHotPath() async throws {
         let sourceCode = """
         import Foundation
-        
+
         class NormalClass {
             func normalFunction() async {
                 let array = Array<Int>()
@@ -339,39 +279,49 @@ final class HotPathAnnotationTests: XCTestCase {
             }
         }
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = HotPathValidationRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = await analyzeValidation(sourceCode)
+
         XCTAssertTrue(violations.isEmpty, "Should not flag non-@hotPath functions")
     }
-    
+
     // MARK: - HotPathConfiguration Tests
-    
+
     func testConfigurationThresholdAdjustment() {
         let config = HotPathConfiguration()
-        
+
         // Default multiplier is 0.5
         XCTAssertEqual(config.adjustedThreshold(10), 5)
         XCTAssertEqual(config.adjustedThreshold(100), 50)
     }
-    
+
     func testConfigurationSeverityElevation() {
         var config = HotPathConfiguration()
         config.elevateToError = true
-        
+
         XCTAssertEqual(config.severity(for: .warning), .error)
         XCTAssertEqual(config.severity(for: .error), .error)
         XCTAssertEqual(config.severity(for: .info), .info)
-        
+
         config.elevateToError = false
         XCTAssertEqual(config.severity(for: .warning), .warning)
+    }
+
+    private func analyzeValidation(
+        _ source: String,
+        configuration: Configuration = Configuration()
+    ) async -> [Violation] {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/hot-path-validation.swift"),
+            source: source
+        )
+        return await HotPathValidationRule().analyze(
+            sourceFile,
+            in: AnalysisContext(
+                sourceFiles: [sourceFile],
+                workspace: URL(fileURLWithPath: "/tmp"),
+                configuration: configuration
+            )
+        )
     }
 }

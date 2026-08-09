@@ -8,7 +8,6 @@ func testConfigurationAPI() {
 
     // Test setRuleParameter - this should compile now
     config.setRuleParameter("escaping-reference", "maxClosureCaptureCount", value: 3)
-    config.setRuleParameter("exclusive-access", "checkInOutParameters", value: true)
     config.setRuleParameter("cyclomatic-complexity", "maxComplexity", value: 10)
 
     // Test enableRule - this should compile now
@@ -42,7 +41,7 @@ func testOwnershipGraphLocation() {
         column: location.column
     )
 
-    if violationLocation.line == 10 && violationLocation.column == 25 {
+    if violationLocation.line == 10, violationLocation.column == 25 {
         print("✅ Location conversion preserves real data")
     } else {
         print("❌ Location conversion failed - got line: \(violationLocation.line), column: \(violationLocation.column)")
@@ -79,7 +78,7 @@ func testOwnershipAnalysisResult() {
     )
 
     // Verify issues are populated
-    if result.issues.count == 1 && result.issues.first?.location.line == 5 {
+    if result.issues.count == 1, result.issues.first?.location.line == 5 {
         print("✅ OwnershipAnalysisResult.issues populated correctly")
         print("   - Issue count: \(result.issues.count)")
         print("   - Issue location: line \(result.issues.first!.location.line), column \(result.issues.first!.location.column)")
@@ -111,7 +110,7 @@ func testEnumFixes() {
 }
 
 // Main test runner
-struct Phase3FixesTests {
+enum Phase3FixesTests {
     static func main() {
         print("🚀 Testing Phase 3 Core Fixes")
         print("=" * 60)

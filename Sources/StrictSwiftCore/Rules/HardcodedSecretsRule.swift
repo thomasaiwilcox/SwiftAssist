@@ -1,215 +1,256 @@
 import Foundation
+import SwiftParser
 import SwiftSyntax
 
-/// Detects hardcoded secrets, API keys, tokens, and passwords in source code
+/// Reports source literals that have a credential-specific shape or are bound to a sensitive name.
 public final class HardcodedSecretsRule: Rule {
+    public static let version = "1.1.0"
     public var id: String { "hardcoded-secrets" }
     public var name: String { "Hardcoded Secrets" }
-    public var description: String { "Detects hardcoded secrets, API keys, and sensitive credentials in source code" }
+    public var description: String {
+        "Reports secret-shaped literals and sensitive literal bindings for credential review"
+    }
     public var category: RuleCategory { .security }
     public var defaultSeverity: DiagnosticSeverity { .error }
     public var enabledByDefault: Bool { true }
 
+    static var compiledProviderPatternCount: Int {
+        HardcodedSecretsVisitor.compiledPatternCount
+    }
+
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        var violations: [Violation] = []
-        let tree = sourceFile.tree
-
-        let visitor = HardcodedSecretsVisitor(sourceFile: sourceFile)
-        visitor.walk(tree)
-        violations = visitor.violations
-
-        return violations
-    }
-
-    public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        let ruleConfiguration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        let visitor = HardcodedSecretsVisitor(
+            sourceFile: sourceFile,
+            severity: ruleConfiguration.severity
+        )
+        visitor.walk(sourceFile.tree)
+        return visitor.violations
     }
 }
 
-/// Patterns for detecting various types of secrets
 private struct SecretPattern {
-    let name: String
+    let kind: String
     let regex: NSRegularExpression
-    let message: String
-    
-    /// Create a SecretPattern. Returns nil if the regex pattern is invalid.
-    init?(name: String, pattern: String, message: String) {
-        self.name = name
-        // Pattern validation - returns nil if invalid
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
-            return nil
-        }
+    let candidateCaptureGroup: Int
+
+    init?(kind: String, pattern: String, candidateCaptureGroup: Int = 0) {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        self.kind = kind
         self.regex = regex
-        self.message = message
+        self.candidateCaptureGroup = candidateCaptureGroup
+    }
+
+    func candidates(in text: String) -> [String] {
+        let searchRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.matches(in: text, range: searchRange).compactMap { match in
+            let candidateRange = match.range(at: candidateCaptureGroup)
+            guard candidateRange.location != NSNotFound,
+                  let swiftCandidateRange = Swift.Range<String.Index>(candidateRange, in: text) else {
+                return nil
+            }
+            return String(text[swiftCandidateRange])
+        }
     }
 }
 
-/// Syntax visitor that finds hardcoded secrets
 private final class HardcodedSecretsVisitor: SyntaxVisitor {
-    let sourceFile: SourceFile
+    private let sourceFile: SourceFile
+    private let severity: DiagnosticSeverity
     var violations: [Violation] = []
-    
-    /// Known secret patterns to detect
+
     private static let secretPatterns: [SecretPattern] = [
-        SecretPattern(name: "AWS Access Key", pattern: #"AKIA[0-9A-Z]{16}"#, message: "Hardcoded AWS Access Key ID detected"),
-        SecretPattern(name: "GitHub Token", pattern: #"ghp_[A-Za-z0-9]{36}"#, message: "Hardcoded GitHub Personal Access Token detected"),
-        SecretPattern(name: "GitHub Fine-grained Token", pattern: #"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"#, message: "Hardcoded GitHub Fine-grained Token detected"),
-        SecretPattern(name: "Slack Token", pattern: #"xox[baprs]-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*"#, message: "Hardcoded Slack token detected"),
-        SecretPattern(name: "Stripe Key", pattern: #"sk_live_[0-9a-zA-Z]{24}"#, message: "Hardcoded Stripe live API key detected"),
-        SecretPattern(name: "Stripe Test Key", pattern: #"sk_test_[0-9a-zA-Z]{24}"#, message: "Hardcoded Stripe test API key detected"),
-        SecretPattern(name: "Generic API Key", pattern: #"(?i)(api[_-]?key|apikey)\s*[=:]\s*['\"][A-Za-z0-9]{20,}['\"]"#, message: "Potential hardcoded API key detected"),
-        SecretPattern(name: "Private Key", pattern: #"-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"#, message: "Hardcoded private key detected"),
-        SecretPattern(name: "JWT Token", pattern: #"eyJ[A-Za-z0-9-_]+\.eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+"#, message: "Hardcoded JWT token detected"),
-        SecretPattern(name: "Google API Key", pattern: #"AIza[0-9A-Za-z\-_]{35}"#, message: "Hardcoded Google API key detected"),
-        SecretPattern(name: "Firebase Key", pattern: #"AAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{140}"#, message: "Hardcoded Firebase key detected"),
-        SecretPattern(name: "Twilio Key", pattern: #"SK[0-9a-fA-F]{32}"#, message: "Hardcoded Twilio API key detected"),
-        SecretPattern(name: "SendGrid Key", pattern: #"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}"#, message: "Hardcoded SendGrid API key detected"),
-        SecretPattern(name: "Heroku Key", pattern: #"[hH]eroku[a-zA-Z0-9]{25,40}"#, message: "Potential hardcoded Heroku API key detected"),
-        SecretPattern(name: "MailChimp Key", pattern: #"[0-9a-f]{32}-us[0-9]{1,2}"#, message: "Hardcoded MailChimp API key detected"),
-        SecretPattern(name: "Square Token", pattern: #"sq0atp-[0-9A-Za-z\-_]{22}"#, message: "Hardcoded Square access token detected"),
-        SecretPattern(name: "Square OAuth", pattern: #"sq0csp-[0-9A-Za-z\-_]{43}"#, message: "Hardcoded Square OAuth secret detected"),
         SecretPattern(
-            name: "Telegram Token",
-            pattern: #"(?<![A-Za-z0-9:_-])[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9:_-])"#,
-            message: "Hardcoded Telegram bot token detected"
+            kind: "AWS access key ID",
+            pattern: #"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"#
+        ),
+        SecretPattern(
+            kind: "GitHub token",
+            pattern: #"(?<![A-Za-z0-9_])gh[oprsu]_[A-Za-z0-9_]{36,255}(?![A-Za-z0-9_])"#
+        ),
+        SecretPattern(
+            kind: "GitHub fine-grained token",
+            pattern: #"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}(?![A-Za-z0-9_])"#
+        ),
+        SecretPattern(
+            kind: "Slack token",
+            pattern: #"(?<![A-Za-z0-9-])xox[baprs]-[0-9]{10,13}-[0-9]{10,13}[A-Za-z0-9-]*(?![A-Za-z0-9-])"#
+        ),
+        SecretPattern(
+            kind: "Stripe secret key",
+            pattern: #"(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{24,}(?![A-Za-z0-9_])"#
+        ),
+        SecretPattern(
+            kind: "generic API key",
+            pattern: #"(?i)(?:api[_-]?key|apikey)\s*[=:]\s*['\"]?([A-Za-z0-9+/=_-]{20,})"#,
+            candidateCaptureGroup: 1
+        ),
+        SecretPattern(
+            kind: "private key",
+            pattern: #"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]{64,}?-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"#
+        ),
+        SecretPattern(
+            kind: "JWT",
+            pattern: #"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"#
+        ),
+        SecretPattern(
+            kind: "Google API key",
+            pattern: #"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"#
+        ),
+        SecretPattern(
+            kind: "Firebase server key",
+            pattern: #"(?<![A-Za-z0-9_-])AAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{140}(?![A-Za-z0-9_-])"#
+        ),
+        SecretPattern(
+            kind: "Twilio API key",
+            pattern: #"(?<![0-9A-Fa-f])SK[0-9A-Fa-f]{32}(?![0-9A-Fa-f])"#
+        ),
+        SecretPattern(
+            kind: "SendGrid API key",
+            pattern: #"(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"#
+        ),
+        SecretPattern(
+            kind: "Mailchimp API key",
+            pattern: #"(?<![0-9A-Fa-f])[0-9a-f]{32}-us[0-9]{1,2}(?![A-Za-z0-9])"#
+        ),
+        SecretPattern(
+            kind: "Square access token",
+            pattern: #"(?<![A-Za-z0-9_-])sq0atp-[0-9A-Za-z_-]{22}(?![A-Za-z0-9_-])"#
+        ),
+        SecretPattern(
+            kind: "Square OAuth secret",
+            pattern: #"(?<![A-Za-z0-9_-])sq0csp-[0-9A-Za-z_-]{43}(?![A-Za-z0-9_-])"#
+        ),
+        SecretPattern(
+            kind: "Telegram bot token",
+            pattern: #"(?<![A-Za-z0-9:_-])[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9:_-])"#
         ),
     ].compactMap { $0 }
-    
-    /// Variable names that suggest password/secret storage
-    private static let sensitiveVariablePatterns: [String] = [
-        "password", "passwd", "pwd", "secret", "apikey", "api_key",
-        "auth_token", "authtoken", "access_token", "accesstoken",
-        "private_key", "privatekey", "secret_key", "secretkey",
-        "credentials", "bearer"
+
+    fileprivate static var compiledPatternCount: Int { secretPatterns.count }
+
+    private static let sensitiveNameSuffixes: Set<String> = [
+        "password", "passwd", "apikey", "apitoken", "authtoken", "accesstoken",
+        "refreshtoken", "clientsecret", "privatekey", "secretkey", "signingkey",
+        "credentials", "bearertoken",
     ]
 
-    init(sourceFile: SourceFile) {
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity) {
         self.sourceFile = sourceFile
+        self.severity = severity
         super.init(viewMode: .sourceAccurate)
     }
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        // Skip raw string literals (used for regex patterns)
-        // Raw strings have a non-empty openingPounds token
-        if node.openingPounds != nil {
+        guard let value = node.representedLiteralValue else { return .visitChildren }
+        reportProviderCandidates(in: value, at: node)
+        return .visitChildren
+    }
+
+    override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
+        guard let identifier = node.pattern.as(IdentifierPatternSyntax.self),
+              isSensitiveBindingName(identifier.identifier.text),
+              let literal = node.initializer?.value.as(StringLiteralExprSyntax.self),
+              let value = literal.representedLiteralValue,
+              value.count >= 4,
+              !isClearlyPlaceholder(value),
+              !containsProviderCandidate(value) else {
             return .visitChildren
         }
-        
-        let stringContent = extractStringContent(from: node)
-        
-        // Skip empty or very short strings
-        guard stringContent.count >= 10 else {
-            return .visitChildren
-        }
-        
-        // Skip regex patterns - these are patterns for detecting secrets, not secrets themselves
-        if isRegexPattern(stringContent) {
-            return .visitChildren
-        }
-        
-        // Check against known patterns
+
+        violations.append(
+            ViolationBuilder(
+                ruleId: "hardcoded-secrets",
+                category: .security,
+                location: sourceFile.location(of: node)
+            )
+            .message("Sensitive binding '\(identifier.identifier.text)' contains a source literal")
+            .suggestFix(remediation)
+            .severity(severity)
+            .matchedConstruct("binding \(identifier.identifier.text) = <redacted literal>")
+            .addSupportingContext(key: "detection", value: "sensitive-binding")
+            .addSupportingContext(key: "candidateLength", value: String(value.count))
+            .build()
+        )
+        return .visitChildren
+    }
+
+    private func reportProviderCandidates(in text: String, at node: StringLiteralExprSyntax) {
+        guard text.count >= 10 else { return }
         for pattern in Self.secretPatterns {
-            let range = NSRange(stringContent.startIndex..<stringContent.endIndex, in: stringContent)
-            if pattern.regex.firstMatch(in: stringContent, options: [], range: range) != nil {
-                let location = sourceFile.location(of: node)
-                
+            for candidate in pattern.candidates(in: text)
+            where !isClearlySynthetic(candidate, kind: pattern.kind) {
                 violations.append(
                     ViolationBuilder(
                         ruleId: "hardcoded-secrets",
                         category: .security,
-                        location: location
+                        location: sourceFile.location(of: node)
                     )
-                    .message(pattern.message)
-                    .suggestFix("Move secrets to environment variables, secure configuration, or a secrets manager")
-                    .severity(.error)
+                    .message("\(pattern.kind)-shaped source literal requires credential review")
+                    .suggestFix(remediation)
+                    .severity(severity)
+                    .matchedConstruct("<redacted \(pattern.kind) literal>")
+                    .addSupportingContext(key: "detection", value: "credential-pattern")
+                    .addSupportingContext(key: "secretKind", value: pattern.kind)
+                    .addSupportingContext(key: "candidateLength", value: String(candidate.count))
                     .build()
                 )
-                return .visitChildren
             }
         }
-        
-        return .visitChildren
     }
-    
-    override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
-        // Check if variable name suggests sensitive data
-        guard let identifier = node.pattern.as(IdentifierPatternSyntax.self) else {
-            return .visitChildren
-        }
-        
-        let varName = identifier.identifier.text.lowercased()
-        
-        // Check if this is a sensitive variable with a string literal value
-        for pattern in Self.sensitiveVariablePatterns {
-            if varName.contains(pattern) {
-                // Check if assigned a non-empty string literal
-                if let initializer = node.initializer,
-                   let stringLiteral = initializer.value.as(StringLiteralExprSyntax.self) {
-                    let stringContent = extractStringContent(from: stringLiteral)
-                    
-                    // Skip if it's clearly a placeholder or empty
-                    if !stringContent.isEmpty && 
-                       !isPlaceholder(stringContent) &&
-                       stringContent.count >= 4 {
-                        let location = sourceFile.location(of: node)
-                        
-                        violations.append(
-                            ViolationBuilder(
-                                ruleId: "hardcoded-secrets",
-                                category: .security,
-                                location: location
-                            )
-                            .message("Sensitive variable '\(identifier.identifier.text)' contains hardcoded value")
-                            .suggestFix("Load sensitive values from environment variables or secure configuration")
-                            .severity(.error)
-                            .build()
-                        )
-                    }
-                }
-                break
+
+    private var remediation: String {
+        "If live, revoke or rotate the credential; load its replacement from secure configuration"
+    }
+
+    private func containsProviderCandidate(_ text: String) -> Bool {
+        return Self.secretPatterns.contains { pattern in
+            pattern.candidates(in: text).contains {
+                !isClearlySynthetic($0, kind: pattern.kind)
             }
         }
-        
-        return .visitChildren
     }
-    
-    /// Extract string content from a string literal expression
-    private func extractStringContent(from node: StringLiteralExprSyntax) -> String {
-        return node.segments.compactMap { segment -> String? in
-            if let stringSegment = segment.as(StringSegmentSyntax.self) {
-                return stringSegment.content.text
-            }
-            return nil
-        }.joined()
-    }
-    
-    /// Check if string is a regex pattern (for detecting secrets, not a secret itself)
-    private func isRegexPattern(_ string: String) -> Bool {
-        // Note: We check for single backslash because Swift string escaping has already been processed
-        let regexMetacharacters = ["[", "]", "{", "}", "|", "+", "*", "?", "\\", "(", ")"]
-        var metacharCount = 0
-        for meta in regexMetacharacters {
-            if string.contains(meta) {
-                metacharCount += 1
-            }
+
+    private func isSensitiveBindingName(_ name: String) -> Bool {
+        let compact = name.lowercased().filter(\.isLetter)
+        if compact == "pwd" || compact == "secret" || compact == "bearer" {
+            return true
         }
-        return metacharCount >= 3
+        return Self.sensitiveNameSuffixes.contains { compact.hasSuffix($0) }
     }
-    
-    /// Check if string is a placeholder value
-    private func isPlaceholder(_ string: String) -> Bool {
-        let lowercased = string.lowercased()
-        let placeholders = [
-            "<", ">", "your_", "your-", "xxx", "todo", "fixme",
-            "placeholder", "change_me", "replace", "insert"
+
+    private func isClearlySynthetic(_ candidate: String, kind: String) -> Bool {
+        let lowercased = candidate.lowercased()
+        if lowercased.contains("example") || isClearlyPlaceholder(candidate) {
+            return true
+        }
+
+        let material: Substring
+        if kind == "AWS access key ID" {
+            material = candidate.dropFirst(4)
+        } else if let separator = candidate.lastIndex(where: { $0 == "_" || $0 == "-" || $0 == ":" || $0 == "." }) {
+            material = candidate[candidate.index(after: separator)...]
+        } else {
+            material = Substring(candidate)
+        }
+        let alphanumeric = material.filter { $0.isLetter || $0.isNumber }
+        return alphanumeric.count >= 12 && Set(alphanumeric.map { $0.lowercased() }).count == 1
+    }
+
+    private func isClearlyPlaceholder(_ value: String) -> Bool {
+        let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return true }
+        let explicitPlaceholders = [
+            "placeholder", "change_me", "changeme", "replace_me", "redacted",
+            "your_api_key", "your-api-key", "not-a-real", "dummy-value",
         ]
-        for placeholder in placeholders {
-            if lowercased.contains(placeholder) {
-                return true
-            }
+        if explicitPlaceholders.contains(where: normalized.contains) ||
+            (normalized.hasPrefix("<") && normalized.hasSuffix(">")) {
+            return true
         }
-        return false
+        let visible = normalized.filter { !$0.isWhitespace }
+        return visible.count >= 4 && Set(visible).count == 1
     }
 }

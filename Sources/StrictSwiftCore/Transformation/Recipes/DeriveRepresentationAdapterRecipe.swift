@@ -108,13 +108,17 @@ struct DeriveRepresentationAdapterRecipe: TransformationRecipe {
             intent: intent,
             snapshot: snapshot,
             policy: policy,
-            output: output,
-            content: source,
-            ownership: ownership,
-            affectedSymbols: [domain, representation],
-            approvalID: "representation-adapter",
-            approvalReason: "Every field mapping and historical compatibility fixture is explicit.",
-            introducedTypes: 0
+            output: ManagedSourceOutput(
+                path: output,
+                content: source,
+                ownership: ownership,
+                affectedSymbols: [domain, representation],
+                introducedTypes: 0
+            ),
+            approval: TransformationApprovalRequirement(
+                id: "representation-adapter",
+                reason: "Every field mapping and historical compatibility fixture is explicit."
+            )
         )
     }
 

@@ -310,11 +310,11 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
         guard node.operator.as(AssignmentExprSyntax.self) != nil else {
             return .visitChildren
         }
-        
+
         let location = createLocation(from: node.position)
         let lhs = node.leftOperand
         let rhs = node.rightOperand
-        
+
         analyzeAssignment(lhs: lhs, rhs: rhs, location: location)
         return .visitChildren
     }
@@ -323,7 +323,7 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
 
     private func analyzeInitializer(_ value: ExprSyntax, variableNode: OwnershipGraph.Node, isWeak: Bool, isUnowned: Bool, location: Location) {
         let valueString = value.trimmedDescription
-        
+
         // Skip literal values - they don't create ownership relationships
         guard !isUnassignableLiteral(valueString) else {
             return
@@ -388,11 +388,11 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
         // 2. UnsafePointer types
         // 3. inout parameters (can't actually return these, but check anyway)
         let isClosureReturn = expression.is(ClosureExprSyntax.self)
-        let isUnsafePointer = returnValue.contains("UnsafePointer") || 
+        let isUnsafePointer = returnValue.contains("UnsafePointer") ||
                               returnValue.contains("UnsafeMutablePointer") ||
                               returnValue.contains("UnsafeBufferPointer") ||
                               returnValue.contains("UnsafeRawPointer")
-        
+
         let couldEscape = isClosureReturn || isUnsafePointer
 
         // Create return reference from current function to return value
@@ -412,13 +412,13 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
     private func analyzeAssignment(lhs: ExprSyntax, rhs: ExprSyntax, location: Location) {
         let lhsString = lhs.trimmedDescription
         let rhsString = rhs.trimmedDescription
-        
+
         // Skip if LHS is a literal value - you can't assign TO a literal
         // This filters out false positives from malformed AST parsing
         guard !isUnassignableLiteral(lhsString) else {
             return
         }
-        
+
         // Skip if RHS is nil - assigning nil doesn't create ownership relationships
         // that could cause exclusive access violations
         if rhsString == "nil" {
@@ -435,29 +435,29 @@ private class OwnershipAnalyzerVisitor: SyntaxAnyVisitor {
 
         collectedReferences.append(reference)
     }
-    
+
     /// Checks if a string represents a value that cannot be assigned to (LHS of assignment)
     private func isUnassignableLiteral(_ value: String) -> Bool {
         // Nil literal - cannot assign TO nil
         if value == "nil" { return true }
-        
+
         // Boolean literals
         if value == "true" || value == "false" { return true }
-        
+
         // Numeric literals (integers and floating point)
-        if let _ = Int(value) { return true }
-        if let _ = Double(value) { return true }
-        
+        if Int(value) != nil { return true }
+        if Double(value) != nil { return true }
+
         // Empty collection literals
         if value == "[]" || value == "[:]" || value == "()" { return true }
-        
+
         // String literals - cannot assign to a string literal
         if (value.hasPrefix("\"") && value.hasSuffix("\"")) ||
            (value.hasPrefix("#\"") && value.hasSuffix("\"#")) ||
            (value.hasPrefix("\"\"\"") && value.hasSuffix("\"\"\"")) {
             return true
         }
-        
+
         return false
     }
 

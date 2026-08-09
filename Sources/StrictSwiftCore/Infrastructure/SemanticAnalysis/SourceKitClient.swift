@@ -13,6 +13,8 @@ import Foundation
 ///
 /// The client uses caching to avoid redundant queries for the same location.
 public actor SourceKitClient {
+    private static let defaultRequestTimeout: TimeInterval = 5.0
+
     typealias QueryExecutor = @Sendable (
         _ offset: Int64,
         _ file: String,
@@ -20,9 +22,9 @@ public actor SourceKitClient {
         _ compilerArguments: [String],
         _ timeout: TimeInterval
     ) async throws -> CursorInfoResult
-    
+
     // MARK: - Types
-    
+
     /// Result of a cursor info query
     public struct CursorInfo: Sendable {
         /// SourceKit's resolved declaration name.
@@ -30,25 +32,45 @@ public actor SourceKitClient {
 
         /// The fully qualified type name (e.g., "Swift.String", "MyModule.MyClass")
         public let typeName: String?
-        
+
         /// The USR (Unified Symbol Resolution) identifier
         public let usr: String?
-        
+
         /// The kind of symbol (function, property, class, etc.)
         public let kind: SymbolKind?
-        
+
         /// Whether the symbol is defined in the project or external
         public let isInternal: Bool
-        
+
         /// The module where the symbol is defined
         public let moduleName: String?
-        
+
         /// Declaration text (for functions, includes signature)
         public let declaration: String?
-        
+
         /// Documentation comment if available
         public let documentation: String?
-        
+
+        public init(
+            name: String?,
+            typeName: String? = nil,
+            usr: String?,
+            kind: SymbolKind? = nil,
+            isInternal: Bool,
+            moduleName: String?,
+            declaration: String?,
+            documentation: String? = nil
+        ) {
+            self.name = name
+            self.typeName = typeName
+            self.usr = usr
+            self.kind = kind
+            self.isInternal = isInternal
+            self.moduleName = moduleName
+            self.declaration = declaration
+            self.documentation = documentation
+        }
+
         public enum SymbolKind: String, Sendable {
             case `class` = "source.lang.swift.decl.class"
             case `struct` = "source.lang.swift.decl.struct"
@@ -101,9 +123,13 @@ public actor SourceKitClient {
                 Self.deinit.rawValue: .deinit,
                 Self.subscript.rawValue: .subscript
             ]
-            
+
             public init(rawValue: String) {
-                if let knownKind = Self.knownKinds[rawValue] {
+                let declarationKind = rawValue.replacingOccurrences(
+                    of: ".ref.",
+                    with: ".decl."
+                )
+                if let knownKind = Self.knownKinds[declarationKind] {
                     self = knownKind
                 } else {
                     self = rawValue.contains("accessor") ? .accessor : .unknown
@@ -111,20 +137,20 @@ public actor SourceKitClient {
             }
         }
     }
-    
+
     /// Query location
     public struct Location: Hashable, Sendable {
         public let file: String
         public let line: Int
         public let column: Int
-        
+
         public init(file: String, line: Int, column: Int) {
             self.file = file
             self.line = line
             self.column = column
         }
     }
-    
+
     /// Error types for SourceKit operations
     public enum SourceKitError: Error, Sendable {
         case notAvailable(String)
@@ -143,39 +169,43 @@ public actor SourceKitClient {
             self.degradationReason = degradationReason
         }
     }
-    
+
     // MARK: - State
-    
+
     private let projectRoot: URL
     private let compilerArguments: [String]
     private let buildContext: SwiftPMBuildContext
     private let sourceFilesByPath: [String: SourceFile]
+    private let queryContextsByPath: [String: QueryFileContext]
+    private let projectModuleNames: Set<String>
+    private let packageManifestText: String?
     private let totalBudget: TimeInterval?
     private let queryExecutor: QueryExecutor?
     private var semanticDeadline: Date?
-    
+
     /// The underlying SourceKit service (uses C API)
     private var service: SourceKitDService?
-    
+
     /// Cache of cursor info queries
     private enum CursorCacheEntry: Sendable {
         case hit(CursorInfo)
         case miss
     }
     private var cursorCache: [Location: CursorCacheEntry] = [:]
+    private var indexCache: [String: [SourceKitIndexReference]] = [:]
     private var fallbackSourceCache: [String: (text: String, lineStarts: [Int])] = [:]
-    
+
     /// Cache hit/miss statistics
     private var cacheHits: Int = 0
     private var cacheMisses: Int = 0
     private var consecutiveFailures: Int = 0
     private var disabledReason: String?
-    
+
     /// Whether SourceKit has been initialized
     private var isInitialized: Bool = false
-    
+
     // MARK: - Initialization
-    
+
     /// Initialize the SourceKit client
     /// - Parameters:
     ///   - projectRoot: Root of the Swift project
@@ -184,15 +214,20 @@ public actor SourceKitClient {
         projectRoot: URL,
         compilerArguments: [String] = []
     ) {
+        // strictswift:ignore code-duplication -- deprecated compatibility initializer intentionally mirrors this designated initializer
+        let buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
         self.projectRoot = projectRoot.standardizedFileURL
         self.compilerArguments = compilerArguments
-        self.buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
+        self.buildContext = buildContext
         self.sourceFilesByPath = [:]
+        self.queryContextsByPath = [:]
+        self.projectModuleNames = buildContext.moduleNames
+        self.packageManifestText = Self.loadPackageManifest(projectRoot: projectRoot)
         self.totalBudget = nil
         self.semanticDeadline = nil
         self.queryExecutor = nil
     }
-    
+
     /// Legacy initializer for compatibility
     /// - Parameters:
     ///   - sourceKitPath: Path to sourcekit (ignored, uses C API now)
@@ -204,10 +239,14 @@ public actor SourceKitClient {
         projectRoot: URL,
         compilerArguments: [String] = []
     ) {
+        let buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
         self.projectRoot = projectRoot.standardizedFileURL
         self.compilerArguments = compilerArguments
-        self.buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
+        self.buildContext = buildContext
         self.sourceFilesByPath = [:]
+        self.queryContextsByPath = [:]
+        self.projectModuleNames = buildContext.moduleNames
+        self.packageManifestText = Self.loadPackageManifest(projectRoot: projectRoot)
         self.totalBudget = nil
         self.semanticDeadline = nil
         self.queryExecutor = nil
@@ -220,23 +259,31 @@ public actor SourceKitClient {
         totalBudget: TimeInterval?,
         queryExecutor: QueryExecutor? = nil
     ) {
-        self.projectRoot = projectRoot.standardizedFileURL
-        self.compilerArguments = []
-        self.buildContext = buildContext
-        self.sourceFilesByPath = Dictionary(
+        let sourceFilesByPath = Dictionary(
             uniqueKeysWithValues: sourceFiles.map {
                 ($0.url.standardizedFileURL.path, $0)
             }
         )
+        self.projectRoot = projectRoot.standardizedFileURL
+        self.compilerArguments = []
+        self.buildContext = buildContext
+        self.sourceFilesByPath = sourceFilesByPath
+        self.queryContextsByPath = Self.makeQueryContexts(
+            sourceFilesByPath: sourceFilesByPath,
+            buildContext: buildContext
+        )
+        self.projectModuleNames = buildContext.moduleNames
+        self.packageManifestText = Self.loadPackageManifest(projectRoot: projectRoot)
         self.totalBudget = totalBudget
         self.queryExecutor = queryExecutor
         self.semanticDeadline = nil
     }
-    
+
     /// Create a SourceKitClient using auto-detected configuration
     public static func create(
         for projectRoot: URL,
         capabilities: SemanticCapabilities,
+        buildPath: URL? = nil,
         sourceFiles: [SourceFile] = [],
         totalBudget: TimeInterval? = nil
     ) throws -> SourceKitClient? {
@@ -244,8 +291,11 @@ public actor SourceKitClient {
         guard capabilities.sourceKitAvailable else {
             return nil
         }
-        
-        let buildContext = SwiftPMBuildContext.load(projectRoot: projectRoot)
+
+        let buildContext = SwiftPMBuildContext.load(
+            projectRoot: projectRoot,
+            buildPath: buildPath
+        )
         return SourceKitClient(
             projectRoot: projectRoot,
             sourceFiles: sourceFiles,
@@ -260,6 +310,22 @@ public actor SourceKitClient {
         sourceFilesByPath.keys.contains {
             buildContext.arguments(for: URL(fileURLWithPath: $0)) != nil
         }
+    }
+
+    /// Whether every admitted source is covered by the exact SwiftPM build
+    /// metadata used for SourceKit queries.
+    public var hasCompleteBuildContext: Bool {
+        !sourceFilesByPath.isEmpty && sourceFilesByPath.keys.allSatisfy {
+            buildContext.arguments(for: URL(fileURLWithPath: $0)) != nil
+        }
+    }
+
+    /// Admitted sources for which the selected build metadata has no compiler
+    /// invocation. A complete semantic export must reject this condition.
+    public var sourcePathsWithoutBuildContext: [String] {
+        sourceFilesByPath.keys.filter {
+            buildContext.arguments(for: URL(fileURLWithPath: $0)) == nil
+        }.sorted()
     }
 
     /// Executes one real declaration query before semantic capabilities are
@@ -298,7 +364,7 @@ public actor SourceKitClient {
             degradationReason: disabledReason
         )
     }
-    
+
     /// Initialize the SourceKit service (lazy initialization)
     private func ensureInitialized() async throws {
         guard !isInitialized else { return }
@@ -306,15 +372,15 @@ public actor SourceKitClient {
             isInitialized = true
             return
         }
-        
+
         let svc = SourceKitDService()
         try await svc.initialize()
         self.service = svc
         self.isInitialized = true
     }
-    
+
     // MARK: - Queries
-    
+
     /// Get type information for a location in a source file
     /// - Parameters:
     ///   - file: Path to the source file
@@ -327,7 +393,7 @@ public actor SourceKitClient {
         column: Int
     ) async throws -> CursorInfo? {
         let location = Location(file: file, line: line, column: column)
-        
+
         // Check cache first
         if let cached = cursorCache[location] {
             cacheHits += 1
@@ -336,13 +402,13 @@ public actor SourceKitClient {
             case .miss: return nil
             }
         }
-        
+
         cacheMisses += 1
         try checkRuntimeAvailability()
-        
+
         // Ensure SourceKit is initialized
         try await ensureInitialized()
-        
+
         do {
             let result = try await runCursorInfoQuery(location: location)
             try checkRuntimeAvailability()
@@ -354,14 +420,12 @@ public actor SourceKitClient {
             throw error
         }
     }
-    
+
     /// Batch query for multiple locations (more efficient than individual queries)
     public func batchCursorInfo(
         locations: [Location]
     ) async throws -> [Location: CursorInfo] {
         var results: [Location: CursorInfo] = [:]
-        
-        // First check cache for all locations
         var uncachedLocations: [Location] = []
         for location in locations {
             if let cached = cursorCache[location] {
@@ -383,30 +447,113 @@ public actor SourceKitClient {
                 results[location] = info
             }
         }
-        
+
         return results
     }
-    
+
+    /// Resolve all declaration-bound references in one source file with a
+    /// single SourceKit compiler request. Graph enrichment uses this bulk path;
+    /// cursor info remains authoritative for clients needing declaration text.
+    func indexedReferences(in file: String) async throws -> [SourceKitIndexReference] {
+        let path = URL(fileURLWithPath: file).standardizedFileURL.path
+        if let cached = indexCache[path] {
+            cacheHits += 1
+            return cached
+        }
+
+        cacheMisses += 1
+        try checkRuntimeAvailability()
+        try await ensureInitialized()
+        guard let service else {
+            throw SourceKitError.notAvailable("SourceKit service not initialized")
+        }
+
+        let sourceText: String
+        let resolvedArguments: [String]
+        if let context = queryContextsByPath[path] {
+            sourceText = context.sourceText
+            resolvedArguments = context.compilerArguments
+        } else {
+            sourceText = try String(contentsOfFile: path, encoding: .utf8)
+            resolvedArguments = compilerArguments
+        }
+
+        var arguments = [path]
+        arguments.append(contentsOf: resolvedArguments)
+        do {
+            let references = try await service.indexSource(
+                in: path,
+                sourceText: sourceText,
+                compilerArgs: arguments,
+                timeout: requestTimeout()
+            )
+            try checkRuntimeAvailability()
+            indexCache[path] = references
+            consecutiveFailures = 0
+            return references
+        } catch {
+            registerFailure(error)
+            throw error
+        }
+    }
+
+    /// Returns candidate locations that SourceKit proves share the queried
+    /// file-local binding. `nil` means the optimization is unavailable and no
+    /// related-identifiers request was made.
+    func relatedIdentifierLocations(
+        at location: Location,
+        identifier: String,
+        among candidates: [Location]
+    ) async throws -> Set<Location>? {
+        guard queryExecutor == nil else { return nil }
+        try checkRuntimeAvailability()
+        try await ensureInitialized()
+        let input = try queryInput(for: location)
+        guard let service else {
+            throw SourceKitError.notAvailable("SourceKit service not initialized")
+        }
+        var arguments = [location.file]
+        arguments.append(contentsOf: input.compilerArguments)
+        let related = try await service.relatedIdentifiers(
+            at: Int64(input.offset),
+            in: location.file,
+            sourceText: input.sourceText,
+            compilerArgs: arguments,
+            timeout: requestTimeout()
+        )
+        guard related.name == identifier else { return [] }
+
+        var matches = Set<Location>()
+        matches.reserveCapacity(min(candidates.count, related.offsets.count))
+        for candidate in candidates where candidate.file == location.file {
+            if related.offsets.contains(try queryInput(for: candidate).offset) {
+                matches.insert(candidate)
+            }
+        }
+        return matches
+    }
+
     /// Clear the query cache
     public func clearCache() {
         cursorCache.removeAll()
+        indexCache.removeAll()
         cacheHits = 0
         cacheMisses = 0
     }
-    
+
     /// Get cache statistics
     public var cacheStatistics: (hits: Int, misses: Int, hitRate: Double) {
         let total = cacheHits + cacheMisses
         let rate = total > 0 ? Double(cacheHits) / Double(total) : 0.0
         return (cacheHits, cacheMisses, rate)
     }
-    
+
     // MARK: - Private Query Implementation (C API)
-    
+
     private func runCursorInfoQuery(location: Location) async throws -> CursorInfo? {
         let input = try queryInput(for: location)
-        var args = [location.file]
-        args.append(contentsOf: input.compilerArguments)
+        var arguments = [location.file]
+        arguments.append(contentsOf: input.compilerArguments)
 
         let result: CursorInfoResult
         if let queryExecutor {
@@ -414,7 +561,7 @@ public actor SourceKitClient {
                 Int64(input.offset),
                 location.file,
                 input.sourceText,
-                args,
+                arguments,
                 requestTimeout()
             )
         } else {
@@ -425,21 +572,19 @@ public actor SourceKitClient {
                 at: Int64(input.offset),
                 in: location.file,
                 sourceText: input.sourceText,
-                compilerArgs: args,
+                compilerArgs: arguments,
                 timeout: requestTimeout()
             )
         }
-        
-        // Convert to our CursorInfo type
         return convertToCursorInfo(result)
     }
-    
+
     private func convertToCursorInfo(_ result: CursorInfoResult) -> CursorInfo? {
         // Only return if we got meaningful info
         guard result.hasData else { return nil }
-        
+
         let kind: CursorInfo.SymbolKind? = result.kind.flatMap { CursorInfo.SymbolKind(rawValue: $0) }
-        
+
         // Determine if internal
         let isInternal: Bool
         if let module = result.moduleName {
@@ -447,7 +592,7 @@ public actor SourceKitClient {
         } else {
             isInternal = !result.isSystem
         }
-        
+
         return CursorInfo(
             name: result.name,
             typeName: result.typeName,
@@ -459,8 +604,13 @@ public actor SourceKitClient {
             documentation: result.docFullAsXML
         )
     }
-    
-    private struct QueryInput {
+
+    private struct QueryFileContext: Sendable {
+        let sourceText: String
+        let compilerArguments: [String]
+    }
+
+    private struct QueryInput: Sendable {
         let sourceText: String
         let offset: Int
         let compilerArguments: [String]
@@ -469,7 +619,7 @@ public actor SourceKitClient {
     private func queryInput(for location: Location) throws -> QueryInput {
         let standardizedPath = URL(fileURLWithPath: location.file).standardizedFileURL.path
         if let sourceFile = sourceFilesByPath[standardizedPath] {
-            guard let arguments = buildContext.arguments(for: sourceFile.url) else {
+            guard let context = queryContextsByPath[standardizedPath] else {
                 throw SourceKitError.notAvailable(
                     "No existing SwiftPM build context for '\(standardizedPath)'"
                 )
@@ -481,10 +631,9 @@ public actor SourceKitClient {
                 throw SourceKitError.parseError("Invalid source location \(location)")
             }
             return QueryInput(
-                sourceText: sourceFile.source(),
+                sourceText: context.sourceText,
                 offset: offset,
-                compilerArguments: arguments.compilerArguments +
-                    arguments.moduleSources.filter { $0 != standardizedPath }
+                compilerArguments: context.compilerArguments
             )
         }
 
@@ -512,49 +661,70 @@ public actor SourceKitClient {
             compilerArguments: compilerArguments
         )
     }
-    
+
     private func isProjectModule(_ moduleName: String) -> Bool {
-        // Check if module is part of this project
-        // This is a heuristic - could be improved with build system info
-        
-        // Check Package.swift for target names
-        let packagePath = projectRoot.appendingPathComponent("Package.swift")
-        if FileManager.default.fileExists(atPath: packagePath.path) {
-            if let content = try? String(contentsOf: packagePath, encoding: .utf8) {
-                // Simple check - look for target name in Package.swift
-                return content.contains("\"\(moduleName)\"")
-            }
+        if projectModuleNames.contains(moduleName) {
+            return true
         }
-        
+        if packageManifestText?.contains("\"\(moduleName)\"") == true {
+            return true
+        }
+
         // Check if there's a source directory with this name
         let sourcesPath = projectRoot.appendingPathComponent("Sources/\(moduleName)")
         if FileManager.default.fileExists(atPath: sourcesPath.path) {
             return true
         }
-        
+
         return false
     }
-    
+
+    private static func makeQueryContexts(
+        sourceFilesByPath: [String: SourceFile],
+        buildContext: SwiftPMBuildContext
+    ) -> [String: QueryFileContext] {
+        var contexts: [String: QueryFileContext] = [:]
+        contexts.reserveCapacity(sourceFilesByPath.count)
+        for (path, sourceFile) in sourceFilesByPath {
+            guard let arguments = buildContext.arguments(for: sourceFile.url) else {
+                continue
+            }
+            contexts[path] = QueryFileContext(
+                sourceText: sourceFile.source(),
+                compilerArguments: arguments.compilerArguments +
+                    arguments.moduleSources.filter { $0 != path }
+            )
+        }
+        return contexts
+    }
+
+    private static func loadPackageManifest(projectRoot: URL) -> String? {
+        try? String(
+            contentsOf: projectRoot.appendingPathComponent("Package.swift"),
+            encoding: .utf8
+        )
+    }
+
     private func checkRuntimeAvailability() throws {
         if let disabledReason {
             throw SourceKitError.notAvailable(disabledReason)
         }
         if let semanticDeadline, Date() >= semanticDeadline {
-            let reason = "One-second total semantic budget exhausted"
+            let reason = "Total semantic budget exhausted"
             disabledReason = reason
             throw SourceKitError.timeout
         }
     }
 
     private func requestTimeout() -> TimeInterval {
-        guard let semanticDeadline else { return 1.0 }
+        guard let semanticDeadline else { return Self.defaultRequestTimeout }
         return max(0.001, min(1.0, semanticDeadline.timeIntervalSinceNow))
     }
 
     private func registerFailure(_ error: Error) {
         consecutiveFailures += 1
         if semanticDeadline.map({ Date() >= $0 }) == true {
-            disabledReason = "One-second total semantic budget exhausted"
+            disabledReason = "Total semantic budget exhausted"
         } else if consecutiveFailures >= 3 {
             disabledReason = "SourceKit disabled after three consecutive request failures: \(error)"
         }
@@ -565,6 +735,7 @@ public actor SourceKitClient {
         if lhs.line != rhs.line { return lhs.line < rhs.line }
         return lhs.column < rhs.column
     }
+
 }
 
 // MARK: - Convenience Extensions
@@ -579,7 +750,7 @@ extension SourceKitClient.CursorInfo {
             return false
         }
     }
-    
+
     /// Whether this is a function or method
     public var isCallable: Bool {
         switch kind {
@@ -589,7 +760,7 @@ extension SourceKitClient.CursorInfo {
             return false
         }
     }
-    
+
     /// Whether this is a property or variable
     public var isVariable: Bool {
         switch kind {

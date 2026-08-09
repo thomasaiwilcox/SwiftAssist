@@ -116,15 +116,6 @@ final class FireAndForgetTaskRuleTests: XCTestCase {
     }
 
     private func analyze(_ source: String) async throws -> [Violation] {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let fileURL = directory.appendingPathComponent("Input.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        let sourceFile = try SourceFile(url: fileURL)
-        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: directory)
-        return await FireAndForgetTaskRule().analyze(sourceFile, in: context)
+        try await analyzeTemporarySource(with: FireAndForgetTaskRule(), source: source)
     }
 }

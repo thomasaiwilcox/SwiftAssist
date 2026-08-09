@@ -1,223 +1,310 @@
-import Foundation
 import SwiftSyntax
 
-/// Rule that detects delegate properties that are not marked as weak
-/// Non-weak delegates in classes can create retain cycles
-public final class WeakDelegateRule: Rule, @unchecked Sendable {
-    public var id: String { "weak-delegate" }
-    public var name: String { "Weak Delegate" }
-    public var description: String { "Detects delegate properties that should be weak to avoid retain cycles" }
-    public var category: RuleCategory { .memory }
-    public var defaultSeverity: DiagnosticSeverity { .warning }
-    public var enabledByDefault: Bool { true }
-    
+/// Reports strong delegate-like stored properties as ownership-review leads.
+public final class WeakDelegateRule: Rule {
+    public static let version = "1.1.0"
+
+    public let id = "weak-delegate"
+    public let name = "Weak Delegate"
+    public let description =
+        "Reports strong stored instance properties with delegate-like names or types for ownership review"
+    public let category = RuleCategory.memory
+    public let defaultSeverity = DiagnosticSeverity.warning
+    public let enabledByDefault = true
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
-        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
-        guard ruleConfig.enabled else { return [] }
-        
-        let analyzer = WeakDelegateAnalyzer(sourceFile: sourceFile)
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              configuration.enabled else { return [] }
+
+        let inventory = DelegateTypeInventory()
+        inventory.walk(sourceFile.tree)
+
+        let analyzer = WeakDelegateAnalyzer(
+            sourceFile: sourceFile,
+            severity: configuration.severity,
+            typeEvidence: inventory.resolvedEvidence()
+        )
         analyzer.walk(sourceFile.tree)
-        
         return analyzer.violations
-    }
-    
-    public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
     }
 }
 
-/// Analyzes delegate property patterns
-private class WeakDelegateAnalyzer: SyntaxAnyVisitor {
-    private let sourceFile: SourceFile
-    var violations: [Violation] = []
-    
-    // Track type context - only report for classes
-    private var isInClass = false
-    private var currentTypeName: String?
-    private var isInStruct = false
-    private var isInEnum = false
-    
-    init(sourceFile: SourceFile) {
-        self.sourceFile = sourceFile
+private enum DelegateReferenceEvidence: String {
+    case localReferenceType = "local-reference-type"
+    case localClassBoundProtocol = "local-class-bound-protocol"
+    case unresolved = "unresolved-reference-semantics"
+    case knownValueOrNonClassBound = "known-value-or-non-class-bound"
+}
+
+private final class DelegateTypeInventory: SyntaxVisitor {
+    private struct ProtocolDeclaration {
+        let inheritedNames: Set<String>
+        let isObjectiveC: Bool
+    }
+
+    private var referenceTypes: Set<String> = []
+    private var valueTypes: Set<String> = []
+    private var protocols: [String: ProtocolDeclaration] = [:]
+
+    init() {
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        isInClass = true
-        currentTypeName = node.name.text
+        referenceTypes.insert(node.name.text)
         return .visitChildren
     }
-    
-    override func visitPost(_ node: ClassDeclSyntax) {
-        isInClass = false
-        currentTypeName = nil
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        referenceTypes.insert(node.name.text)
+        return .visitChildren
     }
-    
+
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        isInStruct = true
+        valueTypes.insert(node.name.text)
         return .visitChildren
     }
-    
-    override func visitPost(_ node: StructDeclSyntax) {
-        isInStruct = false
-    }
-    
+
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        isInEnum = true
+        valueTypes.insert(node.name.text)
         return .visitChildren
     }
-    
-    override func visitPost(_ node: EnumDeclSyntax) {
-        isInEnum = false
-    }
-    
-    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        // Only check class properties (structs/enums don't have retain cycles)
-        guard isInClass && !isInStruct && !isInEnum else {
-            return .visitChildren
-        }
-        
-        // Skip if already weak
-        if hasWeakModifier(node) {
-            return .visitChildren
-        }
-        
-        // Check each binding
-        for binding in node.bindings {
-            if let pattern = binding.pattern.as(IdentifierPatternSyntax.self) {
-                let propertyName = pattern.identifier.text.lowercased()
-                
-                // Check if name suggests it's a delegate
-                if isDelegateName(propertyName) {
-                    reportDelegateViolation(node: node, binding: binding, propertyName: pattern.identifier.text)
-                    continue
-                }
-                
-                // Check if type suggests it's a delegate
-                if let typeAnnotation = binding.typeAnnotation {
-                    let typeName = typeAnnotation.type.trimmedDescription
-                    if isDelegateType(typeName) {
-                        reportDelegateViolation(node: node, binding: binding, propertyName: pattern.identifier.text)
-                    }
-                }
+
+    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        protocols[node.name.text] = ProtocolDeclaration(
+            inheritedNames: Set(
+                node.inheritanceClause?.inheritedTypes.map {
+                    Self.nominalName(in: $0.type) ?? $0.type.trimmedDescription
+                } ?? []
+            ),
+            isObjectiveC: node.attributes.contains { element in
+                guard case .attribute(let attribute) = element else { return false }
+                return attribute.attributeName.trimmedDescription == "objc"
             }
-        }
-        
-        return .visitChildren
-    }
-    
-    private func hasWeakModifier(_ node: VariableDeclSyntax) -> Bool {
-        for modifier in node.modifiers {
-            if modifier.name.text == "weak" {
-                return true
-            }
-        }
-        return false
-    }
-    
-    private func isDelegateName(_ name: String) -> Bool {
-        // Common delegate/dataSource property names
-        let delegatePatterns = [
-            "delegate",
-            "datasource",
-            "data_source",
-        ]
-        
-        for pattern in delegatePatterns {
-            if name.contains(pattern) {
-                return true
-            }
-        }
-        
-        return false
-    }
-    
-    private func isDelegateType(_ typeName: String) -> Bool {
-        // Check if type name ends with Delegate or DataSource
-        let cleanType = typeName
-            .replacingOccurrences(of: "?", with: "")
-            .replacingOccurrences(of: "!", with: "")
-            .trimmingCharacters(in: .whitespaces)
-        
-        return cleanType.hasSuffix("Delegate") ||
-               cleanType.hasSuffix("DataSource") ||
-               cleanType.hasSuffix("Delegating")
-    }
-    
-    private func reportDelegateViolation(node: VariableDeclSyntax, binding: PatternBindingSyntax, propertyName: String) {
-        let location = sourceFile.location(for: binding.position)
-        let className = currentTypeName ?? "class"
-        
-        // Determine the type for the message
-        let typeDesc: String
-        if let typeAnnotation = binding.typeAnnotation {
-            typeDesc = typeAnnotation.type.trimmedDescription
-        } else {
-            typeDesc = "(inferred type)"
-        }
-        
-        // Check if this is a let binding - weak only works with var
-        let bindingKeyword = node.bindingSpecifier
-        let isLetBinding = bindingKeyword.tokenKind == .keyword(.let)
-        
-        // Create structured fix to add weak modifier
-        var fixBuilder = StructuredFixBuilder(
-            title: "Make delegate weak",
-            kind: .addAnnotation,
-            ruleId: "weak-delegate"
         )
-        
-        // Find the keyword location
-        let keywordLocation = sourceFile.location(for: bindingKeyword.position)
-        let keywordEndColumn = keywordLocation.column + bindingKeyword.text.count
-        
-        if isLetBinding {
-            // Replace 'let' with 'weak var' (weak requires var, not let)
-            fixBuilder.addEdit(TextEdit(
-                range: SourceRange(
-                    startLine: keywordLocation.line,
-                    startColumn: keywordLocation.column,
-                    endLine: keywordLocation.line,
-                    endColumn: keywordEndColumn,
-                    file: sourceFile.url.path
-                ),
-                newText: "weak var"
-            ))
-            fixBuilder.setDescription("Change 'let' to 'weak var' to prevent retain cycles (weak requires var)")
-        } else {
-            // Insert 'weak ' before 'var'
-            fixBuilder.addEdit(TextEdit(
-                range: SourceRange(
-                    startLine: keywordLocation.line,
-                    startColumn: keywordLocation.column,
-                    endLine: keywordLocation.line,
-                    endColumn: keywordLocation.column,
-                    file: sourceFile.url.path
-                ),
-                newText: "weak "
-            ))
-            fixBuilder.setDescription("Add 'weak' modifier to prevent retain cycles")
+        return .visitChildren
+    }
+
+    func resolvedEvidence() -> [String: DelegateReferenceEvidence] {
+        var classBoundProtocols = Set(
+            protocols.compactMap { name, declaration in
+                declaration.isObjectiveC ||
+                    !declaration.inheritedNames.isDisjoint(with: ["AnyObject", "Actor", "NSObjectProtocol"])
+                    ? name
+                    : nil
+            }
+        )
+
+        var changed = true
+        while changed {
+            changed = false
+            for (name, declaration) in protocols where !classBoundProtocols.contains(name) {
+                if !declaration.inheritedNames.isDisjoint(with: classBoundProtocols) {
+                    changed = classBoundProtocols.insert(name).inserted || changed
+                }
+            }
         }
-        
-        fixBuilder.setSafety(.reviewRequired)
-        fixBuilder.markPreferred()
-        
-        let violation = ViolationBuilder(
+
+        var evidence = Dictionary(
+            uniqueKeysWithValues: referenceTypes.map { ($0, DelegateReferenceEvidence.localReferenceType) }
+        )
+        evidence["AnyObject"] = .localClassBoundProtocol
+        evidence["Actor"] = .localClassBoundProtocol
+        evidence["NSObjectProtocol"] = .localClassBoundProtocol
+        for name in valueTypes {
+            evidence[name] = .knownValueOrNonClassBound
+        }
+        for name in protocols {
+            evidence[name.key] = classBoundProtocols.contains(name.key)
+                ? .localClassBoundProtocol
+                : .knownValueOrNonClassBound
+        }
+        return evidence
+    }
+
+    static func nominalName(in type: TypeSyntax) -> String? {
+        if let identifier = type.as(IdentifierTypeSyntax.self) { return identifier.name.text }
+        if let member = type.as(MemberTypeSyntax.self) { return member.name.text }
+        return nil
+    }
+}
+
+private final class WeakDelegateAnalyzer: SyntaxVisitor {
+    private let sourceFile: SourceFile
+    private let severity: DiagnosticSeverity
+    private let typeEvidence: [String: DelegateReferenceEvidence]
+    private(set) var violations: [Violation] = []
+
+    init(
+        sourceFile: SourceFile,
+        severity: DiagnosticSeverity,
+        typeEvidence: [String: DelegateReferenceEvidence]
+    ) {
+        self.sourceFile = sourceFile
+        self.severity = severity
+        self.typeEvidence = typeEvidence
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        for member in node.memberBlock.members {
+            guard let declaration = member.decl.as(VariableDeclSyntax.self) else { continue }
+            analyze(declaration, owner: node.name.text)
+        }
+        return .visitChildren
+    }
+
+    private func analyze(_ declaration: VariableDeclSyntax, owner: String) {
+        guard !hasModifier(in: declaration, named: ["weak", "unowned", "static", "class"]),
+              declaration.attributes.isEmpty else { return }
+
+        for binding in declaration.bindings {
+            guard let identifier = binding.pattern.as(IdentifierPatternSyntax.self),
+                  isStored(binding.accessorBlock),
+                  let annotation = binding.typeAnnotation else { continue }
+
+            let property = identifier.identifier.text
+            let type = annotation.type
+            guard let typeNames = referenceTypeNames(in: type) else { continue }
+            let delegateTypeNames = typeNames.filter {
+                $0.hasSuffix("Delegate") || $0.hasSuffix("DataSource")
+            }
+            let hasNameEvidence = isDelegatePropertyName(property)
+            guard hasNameEvidence || !delegateTypeNames.isEmpty else { continue }
+
+            let referenceEvidence = strongestReferenceEvidence(for: typeNames)
+            guard referenceEvidence != .knownValueOrNonClassBound else { continue }
+
+            violations.append(
+                finding(
+                    declaration: declaration,
+                    binding: binding,
+                    owner: owner,
+                    property: property,
+                    type: type.trimmedDescription,
+                    nameEvidence: hasNameEvidence,
+                    typeNames: delegateTypeNames,
+                    referenceEvidence: referenceEvidence
+                )
+            )
+        }
+    }
+
+    private func finding(
+        declaration: VariableDeclSyntax,
+        binding: PatternBindingSyntax,
+        owner: String,
+        property: String,
+        type: String,
+        nameEvidence: Bool,
+        typeNames: [String],
+        referenceEvidence: DelegateReferenceEvidence
+    ) -> Violation {
+        ViolationBuilder(
             ruleId: "weak-delegate",
             category: .memory,
-            location: location
+            location: sourceFile.location(of: binding)
         )
-        .message("Property '\(propertyName)' of type '\(typeDesc)' in '\(className)' should be weak to avoid retain cycles")
-        .suggestFix("Add 'weak' modifier: weak var \(propertyName): ...")
-        .severity(.warning)
-        .addStructuredFix(fixBuilder.build())
-        .addContext(key: "propertyName", value: propertyName)
-        .addContext(key: "className", value: className)
+        .message(
+            "Strong stored property '\(property)' in '\(owner)' has delegate-like type '\(type)'; " +
+                "ownership direction and cycle risk require review"
+        )
+        .suggestFix(
+            "Confirm the value is a class-bound back-reference and review its lifetime; use weak " +
+                "only when non-ownership is the intended contract"
+        )
+        .severity(severity)
+        .matchedConstruct(declaration.trimmedDescription)
+        .addSupportingContext(key: "owner", value: owner)
+        .addSupportingContext(key: "property", value: property)
+        .addSupportingContext(key: "type", value: type)
+        .addSupportingContext(key: "nameEvidence", value: nameEvidence ? "delegate-like" : "none")
+        .addSupportingContext(key: "typeEvidence", value: typeNames.joined(separator: ","))
+        .addSupportingContext(key: "referenceEvidence", value: referenceEvidence.rawValue)
+        .addSupportingContext(key: "cycleEvidence", value: "unproven")
+        .addSupportingContext(key: "requiredFollowUp", value: "ownership-graph-and-lifetime-contract")
+        .stableIdentityKey("\(owner)|\(property)|\(type)")
         .build()
-        
-        violations.append(violation)
+    }
+
+    private func strongestReferenceEvidence(
+        for delegateTypeNames: [String]
+    ) -> DelegateReferenceEvidence {
+        guard !delegateTypeNames.isEmpty else { return .unresolved }
+        let evidence = delegateTypeNames.map { typeEvidence[$0, default: .unresolved] }
+        if evidence.contains(.localReferenceType) { return .localReferenceType }
+        if evidence.contains(.localClassBoundProtocol) { return .localClassBoundProtocol }
+        if evidence.allSatisfy({ $0 == .knownValueOrNonClassBound }) {
+            return .knownValueOrNonClassBound
+        }
+        return .unresolved
+    }
+
+    /// Returns nil for value containers, functions, metatypes, and tuple values that cannot be weak.
+    private func referenceTypeNames(in type: TypeSyntax) -> [String]? {
+        if let attributed = type.as(AttributedTypeSyntax.self) {
+            return referenceTypeNames(in: attributed.baseType)
+        }
+        if let optional = type.as(OptionalTypeSyntax.self) {
+            return referenceTypeNames(in: optional.wrappedType)
+        }
+        if let implicitlyUnwrapped = type.as(ImplicitlyUnwrappedOptionalTypeSyntax.self) {
+            return referenceTypeNames(in: implicitlyUnwrapped.wrappedType)
+        }
+        if let someOrAny = type.as(SomeOrAnyTypeSyntax.self) {
+            return referenceTypeNames(in: someOrAny.constraint)
+        }
+        if let composition = type.as(CompositionTypeSyntax.self) {
+            var names: [String] = []
+            for element in composition.elements {
+                guard let elementNames = referenceTypeNames(in: element.type) else { return nil }
+                names.append(contentsOf: elementNames)
+            }
+            return names
+        }
+        if let tuple = type.as(TupleTypeSyntax.self) {
+            guard tuple.elements.count == 1, let element = tuple.elements.first else { return nil }
+            return referenceTypeNames(in: element.type)
+        }
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            if identifier.name.text == "Optional",
+               let arguments = identifier.genericArgumentClause?.arguments,
+               arguments.count == 1,
+               let argument = arguments.first {
+                return referenceTypeNames(in: argument.argument)
+            }
+            guard identifier.genericArgumentClause == nil else { return nil }
+            return [identifier.name.text]
+        }
+        if let member = type.as(MemberTypeSyntax.self) {
+            guard member.genericArgumentClause == nil else { return nil }
+            return [member.name.text]
+        }
+        return nil
+    }
+
+    private func isDelegatePropertyName(_ name: String) -> Bool {
+        let normalized = name.replacingOccurrences(of: "_", with: "").lowercased()
+        return normalized == "delegate" || normalized == "datasource" ||
+            normalized.hasSuffix("delegate") || normalized.hasSuffix("datasource")
+    }
+
+    private func hasModifier(in declaration: VariableDeclSyntax, named names: Set<String>) -> Bool {
+        declaration.modifiers.contains { names.contains($0.name.text) }
+    }
+
+    private func isStored(_ accessorBlock: AccessorBlockSyntax?) -> Bool {
+        guard let accessorBlock else { return true }
+        switch accessorBlock.accessors {
+        case .getter:
+            return false
+        case .accessors(let accessors):
+            return accessors.allSatisfy {
+                $0.accessorSpecifier.text == "willSet" || $0.accessorSpecifier.text == "didSet"
+            }
+        }
     }
 }

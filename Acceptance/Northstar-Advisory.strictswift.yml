@@ -27,6 +27,7 @@ advanced:
     deprecated-api: { enabled: false, severity: warning }
     exclusive-access: { enabled: false, severity: warning }
     fatal-error: { enabled: false, severity: warning }
+    file-length: { enabled: false, severity: warning }
     force-cast: { enabled: false, severity: warning }
     force-try: { enabled: false, severity: warning }
     force-unwrap: { enabled: false, severity: warning }
@@ -43,6 +44,7 @@ advanced:
     nesting-depth: { enabled: false, severity: warning }
     non-sendable-capture: { enabled: false, severity: warning }
     optional-chaining-depth: { enabled: false, severity: warning }
+    parameter-count: { enabled: false, severity: warning }
     print-in-production: { enabled: false, severity: warning }
     unimplemented-code: { enabled: false, severity: warning }
     unsafe-documentation: { enabled: false, severity: warning }

@@ -18,7 +18,11 @@ public final class TestIsolationRule: Rule {
 
         let visitor = TestIsolationVisitor(
             sourceFile: sourceFile,
-            temporaryPaths: TemporaryPathEvidence(tree: tree)
+            temporaryPaths: TemporaryPathEvidence(
+                tree: tree,
+                projectEvidence: context.temporaryPathEvidence(),
+                module: sourceFile.moduleName
+            )
         )
         visitor.walk(tree)
         violations = visitor.violations
@@ -36,7 +40,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
     let temporaryPaths: TemporaryPathEvidence
     var violations: [Violation] = []
-    
+
     /// Track if we're in a test class
     private var inTestClass = false
     private var testClassStack: [Bool] = []
@@ -46,18 +50,18 @@ private final class TestIsolationVisitor: SyntaxVisitor {
         self.temporaryPaths = temporaryPaths
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         let isTestClass = isXCTestCaseSubclass(node.inheritanceClause)
         testClassStack.append(inTestClass)
         inTestClass = isTestClass
         return .visitChildren
     }
-    
+
     override func visitPost(_ node: ClassDeclSyntax) {
         inTestClass = testClassStack.popLast() ?? false
     }
-    
+
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         // Check for static var in test classes
         if inTestClass {
@@ -65,12 +69,12 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 modifier.name.tokenKind == .keyword(.static) ||
                 modifier.name.tokenKind == .keyword(.class)
             }
-            
+
             let isVar = node.bindingSpecifier.tokenKind == .keyword(.var)
-            
+
             if isStatic && isVar {
                 let location = sourceFile.location(of: node)
-                
+
                 violations.append(
                     ViolationBuilder(
                         ruleId: "test-isolation",
@@ -84,18 +88,18 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 )
             }
         }
-        
+
         return .visitChildren
     }
-    
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let fullExpr = node.calledExpression.description.trimmingCharacters(in: .whitespaces)
-        
+
         // Check for UserDefaults.standard mutations
         if fullExpr.contains("UserDefaults.standard") {
             let functionName = extractFunctionName(from: node.calledExpression)
             let mutatingMethods = ["set", "setValue", "setObject", "setBool", "setInteger", "setFloat", "setDouble", "removeObject"]
-            
+
             if mutatingMethods.contains(functionName) {
                 let location = sourceFile.location(of: node)
                 violations.append(
@@ -111,7 +115,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 )
             }
         }
-        
+
         // Check for FileManager default operations
         if fullExpr.contains("FileManager.default") {
             let functionName = extractFunctionName(from: node.calledExpression)
@@ -119,7 +123,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 "createFile", "createDirectory", "removeItem", "moveItem",
                 "copyItem", "trashItem", "setAttributes"
             ]
-            
+
             if mutatingMethods.contains(functionName) {
                 // Check if it's writing to a non-temp directory
                 if !isWritingToTempDirectory(node, functionName: functionName) {
@@ -138,7 +142,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 }
             }
         }
-        
+
         // Check for singleton access patterns that might share state
         if fullExpr.contains(".shared") || fullExpr.contains(".default") || fullExpr.contains(".current") {
             // Only flag if it's an assignment or mutation
@@ -159,14 +163,14 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 }
             }
         }
-        
+
         return .visitChildren
     }
-    
+
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         // Check for accessing global mutable state
         let memberName = node.declName.baseName.text
-        
+
         // Check for environment variable mutations
         if let base = node.base, base.description.contains("ProcessInfo") {
             if memberName == "environment" {
@@ -174,10 +178,10 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 // (e.g., via setenv)
             }
         }
-        
+
         return .visitChildren
     }
-    
+
     private func extractFunctionName(from expr: ExprSyntax) -> String {
         if let declRef = expr.as(DeclReferenceExprSyntax.self) {
             return declRef.baseName.text
@@ -187,22 +191,22 @@ private final class TestIsolationVisitor: SyntaxVisitor {
         }
         return ""
     }
-    
+
     private func isXCTestCaseSubclass(_ inheritanceClause: InheritanceClauseSyntax?) -> Bool {
         guard let inheritance = inheritanceClause else {
             return false
         }
-        
+
         for inheritedType in inheritance.inheritedTypes {
             let typeName = inheritedType.type.description.trimmingCharacters(in: .whitespaces)
             if typeName == "XCTestCase" || typeName.hasSuffix("TestCase") {
                 return true
             }
         }
-        
+
         return false
     }
-    
+
     private func isWritingToTempDirectory(
         _ node: FunctionCallExprSyntax,
         functionName: String
@@ -233,7 +237,7 @@ private final class TestIsolationVisitor: SyntaxVisitor {
         }
         return !targets.isEmpty && targets.allSatisfy(temporaryPaths.provesTemporary)
     }
-    
+
     private func isInMutatingContext(_ node: Syntax, parent: Syntax) -> Bool {
         // Check if the node is on the left side of an assignment
         if let infixOp = parent.as(InfixOperatorExprSyntax.self) {
@@ -243,14 +247,14 @@ private final class TestIsolationVisitor: SyntaxVisitor {
                 return infixOp.leftOperand.description.contains(node.description)
             }
         }
-        
+
         // Check if it's in a function call that mutates
         if let funcCall = parent.as(FunctionCallExprSyntax.self) {
             let funcName = extractFunctionName(from: funcCall.calledExpression)
             let mutatingFuncs = ["set", "update", "remove", "add", "insert", "delete", "clear", "reset"]
             return mutatingFuncs.contains(where: { funcName.lowercased().contains($0) })
         }
-        
+
         return false
     }
 }

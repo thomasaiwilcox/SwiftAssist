@@ -246,11 +246,13 @@ public struct RuntimeMemoryEvidenceStore: Sendable {
         from url: URL,
         expectedSourceSnapshotSHA256: String? = nil
     ) throws -> RuntimeMemoryEvidenceStore {
-        guard let data = try? Data(contentsOf: url) else {
-            throw RuntimeMemoryEvidenceError.unreadable(url.path)
-        }
-        guard data.count <= 32 * 1_024 * 1_024 else {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(from: url, maximumBytes: 32 * 1_024 * 1_024)
+        } catch BoundedFileReadError.exceedsMaximumBytes {
             throw RuntimeMemoryEvidenceError.invalidManifest("manifest exceeds 32 MiB")
+        } catch {
+            throw RuntimeMemoryEvidenceError.unreadable(url.path)
         }
         try validateJSONShape(data)
         let manifest: RuntimeMemoryEvidenceManifest
@@ -306,6 +308,22 @@ public struct RuntimeMemoryEvidenceStore: Sendable {
     }
 
     public static func validate(_ manifest: RuntimeMemoryEvidenceManifest) throws {
+        try validateManifestIdentityAndScenario(manifest)
+        try validateMetrics(
+            manifest.metrics,
+            measuredIterations: manifest.scenario.measuredIterations
+        )
+        try validateRetainedRoots(manifest.retainedRoots)
+        try validateExecutionEnvelope(
+            outcome: manifest.outcome,
+            rawArtifacts: manifest.rawArtifacts,
+            privacy: manifest.privacy
+        )
+    }
+
+    private static func validateManifestIdentityAndScenario(
+        _ manifest: RuntimeMemoryEvidenceManifest
+    ) throws {
         guard manifest.schema == RuntimeMemoryEvidenceManifest.currentSchemaVersion else {
             throw RuntimeMemoryEvidenceError.unsupportedSchema(manifest.schema)
         }
@@ -331,17 +349,23 @@ public struct RuntimeMemoryEvidenceStore: Sendable {
                 throw RuntimeMemoryEvidenceError.invalidManifest("scenario identities must be lowercase SHA-256 values")
             }
         }
-        guard !manifest.metrics.isEmpty, manifest.metrics.count <= 1_024,
-              Set(manifest.metrics.map(\.id)).count == manifest.metrics.count else {
+    }
+
+    private static func validateMetrics(
+        _ metrics: [RuntimeMemoryMetric],
+        measuredIterations: Int
+    ) throws {
+        guard !metrics.isEmpty, metrics.count <= 1_024,
+              Set(metrics.map(\.id)).count == metrics.count else {
             throw RuntimeMemoryEvidenceError.invalidManifest("metrics must have unique IDs within bounds")
         }
-        for metric in manifest.metrics {
+        for metric in metrics {
             try bounded(metric.id, name: "metric.id", maximum: 256)
             try bounded(metric.unit, name: "metric.unit", maximum: 64)
             if let interval = metric.signpostInterval {
                 try bounded(interval, name: "metric.signpostInterval", maximum: 512)
             }
-            guard metric.samples.count == scenario.measuredIterations,
+            guard metric.samples.count == measuredIterations,
                   metric.samples.allSatisfy({ $0.isFinite && $0 >= 0 }),
                   metric.summary.value.isFinite,
                   metric.summary.value >= 0 else {
@@ -353,11 +377,16 @@ public struct RuntimeMemoryEvidenceStore: Sendable {
                 throw RuntimeMemoryEvidenceError.invalidManifest("metric '\(metric.id)' summary does not match raw samples")
             }
         }
-        guard manifest.retainedRoots.count <= 10_000,
-              Set(manifest.retainedRoots.map(\.id)).count == manifest.retainedRoots.count else {
+    }
+
+    private static func validateRetainedRoots(
+        _ retainedRoots: [RuntimeRetainedRootObservation]
+    ) throws {
+        guard retainedRoots.count <= 10_000,
+              Set(retainedRoots.map(\.id)).count == retainedRoots.count else {
             throw RuntimeMemoryEvidenceError.invalidManifest("retained-root observations must have unique bounded IDs")
         }
-        for root in manifest.retainedRoots {
+        for root in retainedRoots {
             try bounded(root.id, name: "retainedRoot.id", maximum: 512)
             try bounded(root.rootKind, name: "retainedRoot.rootKind", maximum: 256)
             guard isSHA256Value(root.typeNameSHA256),
@@ -368,22 +397,29 @@ public struct RuntimeMemoryEvidenceStore: Sendable {
                 try bounded(site, name: "retainedRoot.allocationSiteIdentity", maximum: 4_096)
             }
         }
-        guard manifest.outcome.memoryPressureEvents >= 0 else {
+    }
+
+    private static func validateExecutionEnvelope(
+        outcome: RuntimeMemoryOutcome,
+        rawArtifacts: [RuntimeMemoryRawArtifact],
+        privacy: RuntimeMemoryPrivacyDeclaration
+    ) throws {
+        guard outcome.memoryPressureEvents >= 0 else {
             throw RuntimeMemoryEvidenceError.invalidManifest("memoryPressureEvents must not be negative")
         }
-        guard !manifest.rawArtifacts.isEmpty, manifest.rawArtifacts.count <= 1_024 else {
+        guard !rawArtifacts.isEmpty, rawArtifacts.count <= 1_024 else {
             throw RuntimeMemoryEvidenceError.invalidManifest("at least one bounded raw artifact identity is required")
         }
-        for artifact in manifest.rawArtifacts {
+        for artifact in rawArtifacts {
             try bounded(artifact.kind, name: "rawArtifact.kind", maximum: 256)
             guard isSHA256Value(artifact.sha256) else {
                 throw RuntimeMemoryEvidenceError.invalidManifest("raw artifact identities must be SHA-256 values")
             }
         }
-        guard manifest.privacy.redacted,
-              !manifest.privacy.containsUserData,
-              !manifest.privacy.containsRawMemoryAddresses,
-              !manifest.privacy.containsEnvironmentDump else {
+        guard privacy.redacted,
+              !privacy.containsUserData,
+              !privacy.containsRawMemoryAddresses,
+              !privacy.containsEnvironmentDump else {
             throw RuntimeMemoryEvidenceError.invalidManifest("durable runtime evidence must be redacted and contain no user data, raw addresses, or environment dump")
         }
     }

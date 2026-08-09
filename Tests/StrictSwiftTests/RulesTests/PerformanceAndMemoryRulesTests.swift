@@ -1,11 +1,10 @@
-import XCTest
 @testable import SwiftAssistCore
-import SwiftSyntax
 import SwiftParser
+import SwiftSyntax
+import XCTest
 
 /// Tests for RepeatedAllocationRule
 final class RepeatedAllocationRuleTests: XCTestCase {
-
     func testAllocationTrackerMarksLoopBodyAllocationsAsRepeated() throws {
         let sourceFile = SourceFile(
             url: URL(fileURLWithPath: "/tmp/loop-allocation.swift"),
@@ -105,7 +104,7 @@ final class RepeatedAllocationRuleTests: XCTestCase {
 
         XCTAssertTrue(secondViolations.isEmpty)
     }
-    
+
     func testDetectsAllocationInLoop() async throws {
         let sourceCode = """
         func processItems() {
@@ -116,7 +115,7 @@ final class RepeatedAllocationRuleTests: XCTestCase {
             }
         }
         """
-        
+
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
         let rule = RepeatedAllocationRule()
         let context = AnalysisContext(
@@ -124,27 +123,27 @@ final class RepeatedAllocationRuleTests: XCTestCase {
             workspace: URL(fileURLWithPath: "/tmp"),
             configuration: Configuration()
         )
-        
+
         let violations = await rule.analyze(sourceFile, in: context)
-        
+
         // Should detect allocation in loop
         XCTAssertFalse(violations.isEmpty, "Should detect allocation in loop")
         XCTAssertEqual(violations.first?.ruleId, "repeated-allocation")
         XCTAssertEqual(violations.first?.category, .performance)
     }
-    
+
     func testNoFalsePositiveOnHoistedAllocation() async throws {
         let sourceCode = """
         func processItemsOptimized() {
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd"
-            
+
             for i in 0..<1000 {
                 print(formatter.string(from: Date()))
             }
         }
         """
-        
+
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
         let rule = RepeatedAllocationRule()
         let context = AnalysisContext(
@@ -152,9 +151,9 @@ final class RepeatedAllocationRuleTests: XCTestCase {
             workspace: URL(fileURLWithPath: "/tmp"),
             configuration: Configuration()
         )
-        
+
         let violations = await rule.analyze(sourceFile, in: context)
-        
+
         // Hoisted allocation should be fine
         let loopAllocationViolations = violations.filter {
             $0.message.lowercased().contains("loop")
@@ -359,23 +358,23 @@ final class RepeatedAllocationRuleTests: XCTestCase {
 
 /// Tests for the consolidated large-value advisory rule.
 final class ConsolidatedLargeValueTypeRuleTests: XCTestCase {
-    
     func testDetectsLargeStructCopy() async throws {
         var properties = ""
-        for i in 1...30 {
+        for i in 1 ... 30 {
             properties += "    var property\(i): String = \"\"\n"
         }
-        
+
         let sourceCode = """
         struct LargeStruct {
         \(properties)}
-        
+
+        @HotPath
         func processLargeStruct(_ s: LargeStruct) {
             let copy = s  // This is a copy of a large struct
             print(copy.property1)
         }
         """
-        
+
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
         let rule = LargeValueTypeRule()
         let context = AnalysisContext(
@@ -383,26 +382,26 @@ final class ConsolidatedLargeValueTypeRuleTests: XCTestCase {
             workspace: URL(fileURLWithPath: "/tmp"),
             configuration: Configuration()
         )
-        
+
         let violations = await rule.analyze(sourceFile, in: context)
-        
+
         // Should detect large struct (may or may not detect the copy depending on analysis depth)
         XCTAssertEqual(violations.first?.ruleId, "large-value-type")
     }
-    
+
     func testNoFalsePositiveOnSmallStruct() async throws {
         let sourceCode = """
         struct SmallStruct {
             var x: Int
             var y: Int
         }
-        
+
         func processSmallStruct(_ s: SmallStruct) {
             let copy = s
             print(copy.x)
         }
         """
-        
+
         let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
         let rule = LargeValueTypeRule()
         let context = AnalysisContext(
@@ -410,9 +409,9 @@ final class ConsolidatedLargeValueTypeRuleTests: XCTestCase {
             workspace: URL(fileURLWithPath: "/tmp"),
             configuration: Configuration()
         )
-        
+
         let violations = await rule.analyze(sourceFile, in: context)
-        
+
         // Small struct should not trigger
         XCTAssertEqual(violations.count, 0, "Should not flag small struct")
     }
@@ -565,39 +564,5 @@ final class EscapingReferenceRuleTests: XCTestCase {
             configuration: configuration
         )
         return await EscapingReferenceRule().analyze(sourceFile, in: context)
-    }
-}
-
-/// Tests for ExclusiveAccessRule
-final class ExclusiveAccessRuleTests: XCTestCase {
-    
-    func testRuleInitializes() async throws {
-        let rule = ExclusiveAccessRule()
-        XCTAssertEqual(rule.id, "exclusive-access")
-        XCTAssertEqual(rule.category, .memory)
-    }
-    
-    func testAnalyzesWithoutCrash() async throws {
-        let sourceCode = """
-        struct Container {
-            var values: [Int] = []
-            
-            mutating func append(_ value: Int) {
-                values.append(value)
-            }
-        }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = ExclusiveAccessRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
-        )
-        
-        // Should not crash
-        let violations = await rule.analyze(sourceFile, in: context)
-        XCTAssertNotNil(violations)
     }
 }

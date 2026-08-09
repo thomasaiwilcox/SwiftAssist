@@ -256,7 +256,10 @@ private func loadRecompositionConfiguration(
 }
 
 private func decodeRecompositionPlan(at path: String) throws -> RecompositionPlan {
-    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let data = try BoundedFileReader.read(
+        from: URL(fileURLWithPath: path),
+        maximumBytes: StructuredDocumentLimits.evidenceOrState
+    )
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
     return try decoder.decode(RecompositionPlan.self, from: data)

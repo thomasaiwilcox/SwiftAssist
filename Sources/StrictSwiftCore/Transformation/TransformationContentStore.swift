@@ -24,8 +24,7 @@ struct TransformationContentStore {
         let hash = SHA256Digest.hexDigest(data)
         let url = blobsDirectory.appendingPathComponent(hash)
         if FileManager.default.fileExists(atPath: url.path) {
-            let existing = try Data(contentsOf: url)
-            guard SHA256Digest.hexDigest(existing) == hash else {
+            guard try SHA256Digest.hexDigest(contentsOf: url) == hash else {
                 throw TransformationError.tamperedBlob(hash)
             }
         } else {

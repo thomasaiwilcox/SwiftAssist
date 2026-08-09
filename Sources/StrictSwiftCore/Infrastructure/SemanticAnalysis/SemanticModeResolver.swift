@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Semantic Mode Resolver
 
 /// Resolves the effective semantic mode from layered configuration sources
-/// 
+///
 /// Configuration precedence (highest to lowest):
 /// 1. CLI flags (--semantic, --semantic-strict)
 /// 2. Environment variables (STRICTSWIFT_SEMANTIC_MODE, STRICTSWIFT_SEMANTIC_STRICT)
@@ -14,7 +14,7 @@ import Foundation
 public final class SemanticModeResolver: Sendable {
     private let capabilities: SemanticCapabilities
     private let projectRoot: URL
-    
+
     /// Configuration sources with their resolved values
     public struct ResolvedConfiguration: Sendable {
         /// The mode selected before capability degradation.
@@ -22,19 +22,19 @@ public final class SemanticModeResolver: Sendable {
 
         /// The final resolved mode after layering
         public let effectiveMode: SemanticMode
-        
+
         /// Whether strict mode is enabled (fail on degradation)
         public let isStrict: Bool
-        
+
         /// The source that determined the mode
         public let modeSource: ConfigurationSource
-        
+
         /// Any degradation that occurred
         public let degradation: Degradation?
-        
+
         /// All sources that were checked
         public let checkedSources: [SourceResult]
-        
+
         public init(
             effectiveMode: SemanticMode,
             isStrict: Bool,
@@ -50,20 +50,20 @@ public final class SemanticModeResolver: Sendable {
             self.degradation = degradation
             self.checkedSources = checkedSources
         }
-        
+
         public struct Degradation: Sendable {
             public let requestedMode: SemanticMode
             public let actualMode: SemanticMode
             public let reason: String
         }
-        
+
         public struct SourceResult: Sendable {
             public let source: ConfigurationSource
             public let value: SemanticMode?
             public let isStrict: Bool?
         }
     }
-    
+
     /// Where a configuration value came from
     public enum ConfigurationSource: String, Sendable, CaseIterable {
         case cli = "CLI"
@@ -72,7 +72,7 @@ public final class SemanticModeResolver: Sendable {
         case perRuleYAML = "Per-rule YAML"
         case projectYAML = "Project YAML"
         case autoDetected = "Auto-detected"
-        
+
         public var priority: Int {
             switch self {
             case .cli: return 100
@@ -84,14 +84,14 @@ public final class SemanticModeResolver: Sendable {
             }
         }
     }
-    
+
     public init(capabilities: SemanticCapabilities, projectRoot: URL) {
         self.capabilities = capabilities
         self.projectRoot = projectRoot
     }
-    
+
     // MARK: - Resolution
-    
+
     /// Resolve the effective semantic mode from all configuration sources
     /// - Parameters:
     ///   - cliMode: Mode specified on CLI (--semantic flag)
@@ -106,29 +106,29 @@ public final class SemanticModeResolver: Sendable {
         yamlConfig: SemanticModeYAMLConfig? = nil
     ) -> ResolvedConfiguration {
         var checkedSources: [ResolvedConfiguration.SourceResult] = []
-        
+
         // 1. Check CLI (highest priority)
         let cliResult = checkCLI(mode: cliMode, strict: cliStrict)
         checkedSources.append(cliResult)
-        
+
         // 2. Check environment variables
         let envResult = checkEnvironment()
         checkedSources.append(envResult)
-        
+
         // 3. Check VS Code settings
         let vsCodeResult = checkVSCodeSettings()
         checkedSources.append(vsCodeResult)
-        
+
         // 4. Check per-rule YAML (if rule name provided)
         if let ruleName = ruleName {
             let perRuleResult = checkPerRuleYAML(ruleName: ruleName, config: yamlConfig)
             checkedSources.append(perRuleResult)
         }
-        
+
         // 5. Check project YAML
         let yamlResult = checkProjectYAML(config: yamlConfig)
         checkedSources.append(yamlResult)
-        
+
         // 6. Auto-detect
         let autoResult = ResolvedConfiguration.SourceResult(
             source: .autoDetected,
@@ -136,15 +136,15 @@ public final class SemanticModeResolver: Sendable {
             isStrict: false
         )
         checkedSources.append(autoResult)
-        
+
         // Find the highest-priority source with a value
         let sortedSources = checkedSources
             .filter { $0.value != nil }
             .sorted { $0.source.priority > $1.source.priority }
-        
+
         let winningSouce = sortedSources.first ?? autoResult
         let requestedMode = winningSouce.value ?? .auto
-        
+
         // Determine strict mode (also layered)
         // IMPORTANT: Check ALL sources for strict flag, not just those with a mode value.
         // This allows --semantic-strict to work even when mode comes from YAML/auto-detect.
@@ -152,10 +152,10 @@ public final class SemanticModeResolver: Sendable {
             .sorted { $0.source.priority > $1.source.priority }
             .first { $0.isStrict == true }
             .map { _ in true } ?? false
-        
+
         // Apply degradation if necessary
         let (effectiveMode, degradationReason) = capabilities.degrade(requestedMode)
-        
+
         let degradation: ResolvedConfiguration.Degradation?
         if let reason = degradationReason {
             degradation = ResolvedConfiguration.Degradation(
@@ -166,7 +166,7 @@ public final class SemanticModeResolver: Sendable {
         } else {
             degradation = nil
         }
-        
+
         return ResolvedConfiguration(
             effectiveMode: effectiveMode,
             isStrict: isStrict,
@@ -176,9 +176,9 @@ public final class SemanticModeResolver: Sendable {
             requestedMode: requestedMode
         )
     }
-    
+
     // MARK: - Source Checking
-    
+
     private func checkCLI(mode: SemanticMode?, strict: Bool) -> ResolvedConfiguration.SourceResult {
         return ResolvedConfiguration.SourceResult(
             source: .cli,
@@ -186,38 +186,38 @@ public final class SemanticModeResolver: Sendable {
             isStrict: strict ? true : nil
         )
     }
-    
+
     private func checkEnvironment() -> ResolvedConfiguration.SourceResult {
         let env = ProcessInfo.processInfo.environment
-        
+
         let mode: SemanticMode?
         if let modeStr = env["STRICTSWIFT_SEMANTIC_MODE"]?.lowercased() {
             mode = SemanticMode(rawValue: modeStr)
         } else {
             mode = nil
         }
-        
+
         let isStrict: Bool?
         if let strictStr = env["STRICTSWIFT_SEMANTIC_STRICT"]?.lowercased() {
             isStrict = ["1", "true", "yes"].contains(strictStr)
         } else {
             isStrict = nil
         }
-        
+
         return ResolvedConfiguration.SourceResult(
             source: .environment,
             value: mode,
             isStrict: isStrict
         )
     }
-    
+
     private func checkVSCodeSettings() -> ResolvedConfiguration.SourceResult {
         // VS Code extension can pass settings via:
         // 1. Environment variables prefixed with VSCODE_
         // 2. A settings file in .vscode/ directory
-        
+
         let env = ProcessInfo.processInfo.environment
-        
+
         // Check VS Code-specific environment variables
         let mode: SemanticMode?
         if let modeStr = env["VSCODE_STRICTSWIFT_SEMANTIC_MODE"]?.lowercased() {
@@ -225,14 +225,14 @@ public final class SemanticModeResolver: Sendable {
         } else {
             mode = nil
         }
-        
+
         let isStrict: Bool?
         if let strictStr = env["VSCODE_STRICTSWIFT_SEMANTIC_STRICT"]?.lowercased() {
             isStrict = ["1", "true", "yes"].contains(strictStr)
         } else {
             isStrict = nil
         }
-        
+
         // If not in env, check VS Code settings file
         if mode == nil && isStrict == nil {
             if let settings = loadVSCodeSettings() {
@@ -243,14 +243,14 @@ public final class SemanticModeResolver: Sendable {
                 )
             }
         }
-        
+
         return ResolvedConfiguration.SourceResult(
             source: .vsCodeSettings,
             value: mode,
             isStrict: isStrict
         )
     }
-    
+
     private func checkPerRuleYAML(ruleName: String, config: SemanticModeYAMLConfig?) -> ResolvedConfiguration.SourceResult {
         guard let config = config else {
             return ResolvedConfiguration.SourceResult(
@@ -259,17 +259,17 @@ public final class SemanticModeResolver: Sendable {
                 isStrict: nil
             )
         }
-        
+
         let mode = config.perRuleModes[ruleName]
         let isStrict = config.perRuleStrict[ruleName]
-        
+
         return ResolvedConfiguration.SourceResult(
             source: .perRuleYAML,
             value: mode,
             isStrict: isStrict
         )
     }
-    
+
     private func checkProjectYAML(config: SemanticModeYAMLConfig?) -> ResolvedConfiguration.SourceResult {
         return ResolvedConfiguration.SourceResult(
             source: .projectYAML,
@@ -277,23 +277,26 @@ public final class SemanticModeResolver: Sendable {
             isStrict: config?.projectStrict
         )
     }
-    
+
     // MARK: - VS Code Settings Parsing
-    
+
     private struct VSCodeStrictSwiftSettings {
         let mode: SemanticMode?
         let strict: Bool?
     }
-    
+
     private func loadVSCodeSettings() -> VSCodeStrictSwiftSettings? {
         let settingsPath = projectRoot.appendingPathComponent(".vscode/settings.json")
-        
+
         guard FileManager.default.fileExists(atPath: settingsPath.path) else {
             return nil
         }
-        
+
         do {
-            let data = try Data(contentsOf: settingsPath)
+            let data = try BoundedFileReader.read(
+                from: settingsPath,
+                maximumBytes: StructuredDocumentLimits.control
+            )
             if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 // Look for strictswift.semanticMode and strictswift.semanticStrict
                 let mode: SemanticMode?
@@ -302,18 +305,18 @@ public final class SemanticModeResolver: Sendable {
                 } else {
                     mode = nil
                 }
-                
+
                 let strict = json["strictswift.semanticStrict"] as? Bool
-                
+
                 if mode != nil || strict != nil {
                     return VSCodeStrictSwiftSettings(mode: mode, strict: strict)
                 }
             }
         } catch {
-            // VS Code settings are optional, log for debugging
+            // Best-effort: unreadable editor settings do not override the remaining configuration sources.
             StrictSwiftLogger.debug("Failed to parse VS Code settings: \(error)")
         }
-        
+
         return nil
     }
 }
@@ -324,16 +327,16 @@ public final class SemanticModeResolver: Sendable {
 public struct SemanticModeYAMLConfig: Sendable {
     /// Project-level semantic mode
     public let projectMode: SemanticMode?
-    
+
     /// Project-level strict setting
     public let projectStrict: Bool?
-    
+
     /// Per-rule semantic modes (rule name -> mode)
     public let perRuleModes: [String: SemanticMode]
-    
+
     /// Per-rule strict settings (rule name -> strict)
     public let perRuleStrict: [String: Bool]
-    
+
     public init(
         projectMode: SemanticMode? = nil,
         projectStrict: Bool? = nil,
@@ -345,11 +348,11 @@ public struct SemanticModeYAMLConfig: Sendable {
         self.perRuleModes = perRuleModes
         self.perRuleStrict = perRuleStrict
     }
-    
+
     /// Parse from the main Configuration object
     public static func from(_ config: SemanticConfigurable?) -> SemanticModeYAMLConfig? {
         guard let config = config else { return nil }
-        
+
         return SemanticModeYAMLConfig(
             projectMode: config.semanticMode,
             projectStrict: config.semanticStrict,
@@ -374,37 +377,37 @@ extension SemanticModeResolver.ResolvedConfiguration {
     public var hasSemantic: Bool {
         effectiveMode == .hybrid || effectiveMode == .full
     }
-    
+
     /// Whether full type information is available
     public var hasFullTypeInfo: Bool {
         effectiveMode == .full
     }
-    
+
     /// Human-readable description of the resolution
     public var description: String {
         var parts: [String] = []
-        
+
         parts.append("Semantic mode: \(effectiveMode.displayName)")
         parts.append("Source: \(modeSource.rawValue)")
-        
+
         if isStrict {
             parts.append("Strict: enabled")
         }
-        
+
         if let degradation = degradation {
             parts.append("Degraded from \(degradation.requestedMode.rawValue): \(degradation.reason)")
         }
-        
+
         return parts.joined(separator: "\n")
     }
-    
+
     /// Check if strict mode requirements are met
     /// - Returns: nil if requirements met, error message if not
     public func checkStrictRequirements() -> String? {
         guard isStrict, let degradation = degradation else {
             return nil
         }
-        
+
         return "Strict semantic mode enabled but \(degradation.requestedMode.rawValue) mode unavailable: \(degradation.reason)"
     }
 }
@@ -418,11 +421,11 @@ extension SemanticModeResolver.ResolvedConfiguration {
         StrictSwiftLogger.debug("  Effective: \(effectiveMode.rawValue)")
         StrictSwiftLogger.debug("  Source: \(modeSource.rawValue)")
         StrictSwiftLogger.debug("  Strict: \(isStrict)")
-        
+
         if let degradation = degradation {
             StrictSwiftLogger.debug("  Degraded from \(degradation.requestedMode.rawValue): \(degradation.reason)")
         }
-        
+
         StrictSwiftLogger.debug("  Checked sources:")
         for source in checkedSources {
             let valueStr = source.value?.rawValue ?? "not set"

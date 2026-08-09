@@ -9,7 +9,7 @@ private struct RecompositionJournalEntry: Codable {
     let posixPermissions: Int?
 }
 
-private struct RecompositionRollbackJournal: Codable {
+private struct RecompositionRollbackJournal: Codable, ProjectBoundTransactionJournal {
     static let currentSchema = 1
 
     let schema: Int
@@ -43,11 +43,11 @@ enum RecompositionTransaction {
             let path = operations.first(where: { operation in
                 let url = projectRoot.appendingPathComponent(operation.path)
                 guard let expected = operation.expectedSHA256,
-                      let data = try? Data(contentsOf: url) else {
+                      let digest = try? SHA256Digest.hexDigest(contentsOf: url) else {
                     return operation.expectedSHA256 == nil &&
                         FileManager.default.fileExists(atPath: url.path)
                 }
-                return SHA256Digest.hexDigest(data) != expected
+                return digest != expected
             })?.path ?? "unknown"
             throw RecompositionError.staleSource(path)
         } catch {
@@ -73,31 +73,26 @@ enum RecompositionTransaction {
                 throw RecompositionError.transactionFailed(error.localizedDescription)
             }
         }
-        let journalURL = directory.appendingPathComponent("journal.json")
-        guard FileManager.default.fileExists(atPath: journalURL.path) else {
-            if FileManager.default.fileExists(atPath: directory.path) {
-                // Publication never starts before the journal is durable, so
-                // an unjournaled preparation directory can be discarded.
-                try FileManager.default.removeItem(at: directory)
-                return true
-            }
+        let journalURL: URL
+        switch try TransactionJournalReader.locate(in: directory) {
+        case .absent:
             return false
+        case .discardedPreparation:
+            return true
+        case .journal(let locatedURL):
+            journalURL = locatedURL
         }
-        let data = try Data(contentsOf: journalURL)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let journal = try decoder.decode(
+        let journal = try TransactionJournalReader.read(
             RecompositionRollbackJournal.self,
-            from: data
-        )
-        guard journal.schema == RecompositionRollbackJournal.currentSchema,
-              journal.projectRootSHA256 ==
-                SHA256Digest.hexDigest(projectRoot.standardizedFileURL.path),
-              journal.projectRoot == projectRoot.standardizedFileURL.path else {
-            throw RecompositionError.transactionFailed(
-                "rollback journal does not belong to this project"
+            from: journalURL,
+            policy: TransactionJournalReadPolicy(
+                expectedSchema: RecompositionRollbackJournal.currentSchema,
+                expectedProjectRoot: projectRoot,
+                oversizedMessage: "rollback journal exceeds 64 MiB",
+                invalidBindingMessage: "rollback journal does not belong to this project",
+                failure: RecompositionError.transactionFailed
             )
-        }
+        )
         try restore(journal: journal, journalDirectory: directory)
         return true
     }
@@ -112,38 +107,22 @@ enum RecompositionTransaction {
             configuration: RecompositionConfiguration()
         )
         let backupDirectory = journalDirectory.appendingPathComponent("backups")
-        for entry in journal.entries.reversed() {
-            let url = try resolver.containedURL(for: entry.path, allowMissingLeaf: true)
-            if entry.existed {
-                guard let backupFile = entry.backupFile else {
-                    throw RecompositionError.transactionFailed(
-                        "missing backup metadata for '\(entry.path)'"
-                    )
-                }
-                let data = try Data(
-                    contentsOf: backupDirectory.appendingPathComponent(backupFile)
+        try TransactionBackupRestorer.restore(
+            entries: journal.entries.reversed().map {
+                TransactionBackupRestoreEntry(
+                    path: $0.path,
+                    existed: $0.existed,
+                    originalSHA256: $0.originalSHA256,
+                    backupFile: $0.backupFile,
+                    permissions: $0.posixPermissions
                 )
-                if let expected = entry.originalSHA256,
-                   SHA256Digest.hexDigest(data) != expected {
-                    throw RecompositionError.transactionFailed(
-                        "rollback backup hash mismatch for '\(entry.path)'"
-                    )
-                }
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try data.write(to: url, options: .atomic)
-                if let permissions = entry.posixPermissions {
-                    try FileManager.default.setAttributes(
-                        [.posixPermissions: permissions],
-                        ofItemAtPath: url.path
-                    )
-                }
-            } else if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
-            }
-        }
+            },
+            backupDirectory: backupDirectory,
+            destinationURL: {
+                try resolver.containedURL(for: $0, allowMissingLeaf: true)
+            },
+            failure: RecompositionError.transactionFailed
+        )
         try FileManager.default.removeItem(at: journalDirectory)
     }
 

@@ -1,184 +1,173 @@
 import Foundation
 import SwiftSyntax
 
-/// Detects potential SQL injection vulnerabilities from string interpolation
+/// Reports interpolated SQL statement literals without claiming input provenance.
 public final class SQLInjectionPatternRule: Rule {
-    public var id: String { "sql-injection-pattern" }
-    public var name: String { "SQL Injection Pattern" }
-    public var description: String { "Detects string interpolation in SQL queries. Requires SQL structure (keyword + clause like SELECT...FROM, UPDATE...SET) to avoid false positives on Swift keywords" }
-    public var category: RuleCategory { .security }
-    public var defaultSeverity: DiagnosticSeverity { .error }
-    public var enabledByDefault: Bool { true }
+    public static let version = "1.1.0"
+
+    public let id = "sql-injection-pattern"
+    public let name = "SQL Injection Pattern"
+    public let description =
+        "Reports interpolated SQL statement literals whose parameter binding and input trust are unproven"
+    public let category = RuleCategory.security
+    public let defaultSeverity = DiagnosticSeverity.error
+    public let enabledByDefault = true
 
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        var violations: [Violation] = []
-        let tree = sourceFile.tree
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              configuration.enabled else { return [] }
 
-        let visitor = SQLInjectionVisitor(sourceFile: sourceFile)
-        visitor.walk(tree)
-        violations = visitor.violations
-
-        return violations
-    }
-
-    public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        let visitor = SQLInjectionVisitor(
+            sourceFile: sourceFile,
+            severity: configuration.severity
+        )
+        visitor.walk(sourceFile.tree)
+        return visitor.violations
     }
 }
 
-/// Syntax visitor that finds SQL injection patterns
 private final class SQLInjectionVisitor: SyntaxVisitor {
-    let sourceFile: SourceFile
-    var violations: [Violation] = []
-    
-    /// Statement-shaped SQL, anchored at the start of the literal. Requiring
-    /// command-specific structure prevents prose such as "Drop projects here"
-    /// or "Create task from capture" from becoming security findings.
+    private struct LiteralContext {
+        let kind: String
+        let detail: String
+    }
+
+    /// Statement-shaped SQL anchored at the beginning of the literal. Command-specific
+    /// structure avoids treating ordinary Swift prose containing words such as "drop",
+    /// "update", or "select" as a query.
     private static let sqlStatementRegex = try? NSRegularExpression(
-        pattern: #"^\s*(?:SELECT\b[\s\S]*\bFROM\b|INSERT\b[\s\S]*\b(?:INTO|VALUES)\b|UPDATE\b[\s\S]*\bSET\b|DELETE\b[\s\S]*\bFROM\b|(?:CREATE|DROP|ALTER|TRUNCATE)\b\s+(?:TABLE|INDEX|VIEW|DATABASE)\b|(?:MERGE|REPLACE)\b[\s\S]*\bINTO\b|EXEC(?:UTE)?\b)"#,
+        pattern: #"^\s*(?:SELECT\b[\s\S]*\bFROM\b|INSERT\b[\s\S]*\b(?:INTO|VALUES)\b|UPDATE\b[\s\S]*\bSET\b|DELETE\b[\s\S]*\bFROM\b|WITH\b[\s\S]*\bAS\s*\([\s\S]*\)\s*(?:SELECT\b[\s\S]*\bFROM\b|INSERT\b[\s\S]*\bINTO\b|UPDATE\b[\s\S]*\bSET\b|DELETE\b[\s\S]*\bFROM\b)|(?:CREATE|DROP|ALTER|TRUNCATE)\b\s+(?:TABLE|INDEX|VIEW|DATABASE)\b|(?:MERGE|REPLACE)\b[\s\S]*\bINTO\b|EXEC(?:UTE)?\b)"#,
         options: [.caseInsensitive]
     )
+    private static let databaseCallNames: Set<String> = [
+        "execute", "execsql", "performquery", "query", "raw", "rawquery", "rawsql",
+        "runsql", "sql",
+    ]
 
-    init(sourceFile: SourceFile) {
+    private let sourceFile: SourceFile
+    private let severity: DiagnosticSeverity
+    private(set) var violations: [Violation] = []
+
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity) {
         self.sourceFile = sourceFile
+        self.severity = severity
         super.init(viewMode: .sourceAccurate)
     }
 
     override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check if this string looks like SQL
-        guard containsSQLKeywords(node) else {
+        let interpolationCount = node.segments.count(where: { $0.is(ExpressionSegmentSyntax.self) })
+        guard interpolationCount > 0,
+              let statementKind = Self.statementKind(in: Self.staticContent(of: node)) else {
             return .visitChildren
         }
-        
-        // Check for string interpolation in SQL
-        if hasInterpolation(node) {
-            let location = sourceFile.location(of: node)
-            
-            violations.append(
-                ViolationBuilder(
-                    ruleId: "sql-injection-pattern",
-                    category: .security,
-                    location: location
-                )
-                .message("Potential SQL injection: string interpolation in SQL query")
-                .suggestFix("Use parameterized queries or prepared statements instead of string interpolation")
-                .severity(.error)
-                .build()
+
+        let context = literalContext(for: node)
+        violations.append(
+            ViolationBuilder(
+                ruleId: "sql-injection-pattern",
+                category: .security,
+                location: sourceFile.location(of: node)
             )
-        }
-        
+            .message(
+                "Interpolated SQL \(statementKind) statement has no visible parameter binding; " +
+                    "input trust and escaping are unproven"
+            )
+            .suggestFix(
+                "Trace each interpolated value; bind data values through typed parameters and " +
+                    "allowlist dynamic identifiers using database-specific APIs"
+            )
+            .severity(severity)
+            .matchedConstruct(node.trimmedDescription)
+            .addSupportingContext(key: "statementKind", value: statementKind)
+            .addSupportingContext(key: "interpolationCount", value: String(interpolationCount))
+            .addSupportingContext(key: "inputTrustEvidence", value: "unproven")
+            .addSupportingContext(key: "escapingEvidence", value: "unproven")
+            .addSupportingContext(key: "parameterBindingEvidence", value: "none-visible-in-literal")
+            .addSupportingContext(key: "sourceContext", value: context.kind)
+            .addSupportingContext(key: "sourceContextDetail", value: context.detail)
+            .addSupportingContext(key: "transformationAuthority", value: "database-api-specific-review")
+            .stableIdentityKey(
+                "\(statementKind)|\(context.kind)|\(context.detail)|" +
+                    "\(node.positionAfterSkippingLeadingTrivia.utf8Offset)"
+            )
+            .build()
+        )
         return .visitChildren
     }
-    
-    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check for common database query functions
-        let functionName = extractFunctionName(from: node.calledExpression).lowercased()
-        
-        let queryFunctions = [
-            "execute", "query", "rawquery", "execsql", "rawsql",
-            "raw", "execute", "performquery", "runsql", "sql"
-        ]
-        
-        guard queryFunctions.contains(functionName) else {
-            return .visitChildren
-        }
-        
-        // Check arguments for interpolated SQL
-        for argument in node.arguments {
-            if let stringLiteral = argument.expression.as(StringLiteralExprSyntax.self) {
-                if hasInterpolation(stringLiteral) && containsSQLKeywords(stringLiteral) {
-                    let location = sourceFile.location(of: node)
-                    
-                    violations.append(
-                        ViolationBuilder(
-                            ruleId: "sql-injection-pattern",
-                            category: .security,
-                            location: location
-                        )
-                        .message("Potential SQL injection: interpolated string passed to database query function")
-                        .suggestFix("Use parameterized queries with placeholders (?, $1, :name) instead")
-                        .severity(.error)
-                        .build()
-                    )
-                    break
+
+    private func literalContext(for literal: StringLiteralExprSyntax) -> LiteralContext {
+        var current = Syntax(literal).parent
+        while let candidate = current {
+            if let call = candidate.as(FunctionCallExprSyntax.self) {
+                let function = Self.functionName(of: call.calledExpression)
+                if Self.databaseCallNames.contains(function.lowercased()) {
+                    return LiteralContext(kind: "database-call", detail: function)
                 }
             }
-        }
-        
-        return .visitChildren
-    }
-    
-    override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
-        // Check for SQL query assignments with interpolation
-        guard let identifier = node.pattern.as(IdentifierPatternSyntax.self) else {
-            return .visitChildren
-        }
-        
-        let varName = identifier.identifier.text.lowercased()
-        let sqlVarNames = ["query", "sql", "statement", "sqlquery", "sqlstatement", "rawsql"]
-        
-        guard sqlVarNames.contains(where: { varName.contains($0) }) else {
-            return .visitChildren
-        }
-        
-        // Check if assigned an interpolated string
-        if let initializer = node.initializer,
-           let stringLiteral = initializer.value.as(StringLiteralExprSyntax.self) {
-            if hasInterpolation(stringLiteral) && containsSQLKeywords(stringLiteral) {
-                let location = sourceFile.location(of: node)
-                
-                violations.append(
-                    ViolationBuilder(
-                        ruleId: "sql-injection-pattern",
-                        category: .security,
-                        location: location
-                    )
-                    .message("Potential SQL injection: SQL variable contains interpolated values")
-                    .suggestFix("Use parameterized queries with placeholders instead of string interpolation")
-                    .severity(.error)
-                    .build()
-                )
+            if let binding = candidate.as(PatternBindingSyntax.self),
+               let identifier = binding.pattern.as(IdentifierPatternSyntax.self) {
+                return LiteralContext(kind: "binding", detail: identifier.identifier.text)
             }
+            if candidate.is(ReturnStmtSyntax.self) {
+                return LiteralContext(kind: "return", detail: "direct")
+            }
+            if candidate.is(CodeBlockItemSyntax.self) { break }
+            current = candidate.parent
         }
-        
-        return .visitChildren
+        return LiteralContext(kind: "literal", detail: "standalone")
     }
-    
-    private func extractFunctionName(from expr: ExprSyntax) -> String {
-        if let declRef = expr.as(DeclReferenceExprSyntax.self) {
-            return declRef.baseName.text
+
+    private static func functionName(of expression: ExprSyntax) -> String {
+        if let reference = expression.as(DeclReferenceExprSyntax.self) {
+            return reference.baseName.text
         }
-        if let memberAccess = expr.as(MemberAccessExprSyntax.self) {
-            return memberAccess.declName.baseName.text
+        if let member = expression.as(MemberAccessExprSyntax.self) {
+            return member.declName.baseName.text
         }
-        return ""
+        return expression.trimmedDescription
     }
-    
-    /// Checks whether a literal begins with a recognizable SQL statement shape.
-    private func containsSQLKeywords(_ stringLiteral: StringLiteralExprSyntax) -> Bool {
-        let content = extractStringContent(from: stringLiteral)
-        guard let regex = Self.sqlStatementRegex else { return false }
+
+    private static func staticContent(of literal: StringLiteralExprSyntax) -> String {
+        literal.segments.compactMap { segment in
+            segment.as(StringSegmentSyntax.self)?.content.text
+        }.joined(separator: " ")
+    }
+
+    private static func statementKind(in content: String) -> String? {
+        let content = removingLeadingSQLTrivia(from: content)
+        guard let regex = sqlStatementRegex else { return nil }
         let range = NSRange(content.startIndex..., in: content)
-        return regex.firstMatch(in: content, options: [], range: range) != nil
-    }
-    
-    private func hasInterpolation(_ stringLiteral: StringLiteralExprSyntax) -> Bool {
-        for segment in stringLiteral.segments {
-            if segment.is(ExpressionSegmentSyntax.self) {
-                return true
-            }
+        guard regex.firstMatch(in: content, options: [], range: range) != nil else { return nil }
+
+        let uppercase = content.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        for keyword in [
+            "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "CREATE", "DROP", "ALTER",
+            "TRUNCATE", "MERGE", "REPLACE", "EXECUTE", "EXEC",
+        ] where uppercase.hasPrefix(keyword) {
+            return keyword
         }
-        return false
+        return "SQL"
     }
-    
-    private func extractStringContent(from node: StringLiteralExprSyntax) -> String {
-        return node.segments.compactMap { segment -> String? in
-            if let stringSegment = segment.as(StringSegmentSyntax.self) {
-                return stringSegment.content.text
+
+    private static func removingLeadingSQLTrivia(from content: String) -> String {
+        var remainder = content[...]
+
+        while true {
+            remainder = remainder.drop(while: { $0.isWhitespace })
+            if remainder.hasPrefix("--") {
+                guard let newline = remainder.firstIndex(of: "\n") else { return "" }
+                remainder = remainder[remainder.index(after: newline)...]
+                continue
             }
-            return nil
-        }.joined()
+            if remainder.hasPrefix("/*") {
+                guard let end = remainder.range(of: "*/")?.upperBound else { return "" }
+                remainder = remainder[end...]
+                continue
+            }
+            return String(remainder)
+        }
     }
 }

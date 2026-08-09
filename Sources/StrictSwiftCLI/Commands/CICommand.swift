@@ -32,18 +32,24 @@ struct CICommand: AsyncParsableCommand {
 
     @Option(name: .long, help: "Path to baseline file")
     var baseline: String?
-    
+
     // Semantic analysis options
     @Option(name: .long, help: "Semantic analysis mode (off|hybrid|full|auto). Default: auto")
     var semantic: String?
-    
+
     @Flag(name: .long, help: "Fail if requested semantic mode is unavailable")
     var semanticStrict: Bool = false
+
+    @Option(name: .long, help: "SwiftPM scratch/build directory containing semantic build metadata")
+    var semanticBuildPath: String?
 
     @Option(name: .long, help: "Comma-separated capabilities required for this CI run")
     var requireCapabilities: String?
 
-    @Option(name: .long, help: "Path to a schema-v2 compiler evidence manifest")
+    @Option(
+        name: .long,
+        help: "Path to a compiler evidence manifest, bundle, or schema-2/schema-3 resolved-call export"
+    )
     var compilerEvidence: String?
 
     @Option(name: .long, help: "Path to a schema-v2 Apple project evidence manifest")
@@ -80,6 +86,7 @@ struct CICommand: AsyncParsableCommand {
                 baselinePath: baseline,
                 semanticMode: semantic,
                 semanticStrict: semanticStrict,
+                semanticBuildPath: semanticBuildPath,
                 requiredCapabilities: requireCapabilities,
                 compilerEvidence: compilerEvidence,
                 projectEvidence: projectEvidence,

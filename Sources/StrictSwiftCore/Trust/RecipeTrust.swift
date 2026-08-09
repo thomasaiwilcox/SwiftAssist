@@ -369,9 +369,13 @@ public enum TrustedJSON {
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
             throw RecipeTrustError.invalidDocument("document must be a regular non-symlink file")
         }
-        let data = try Data(contentsOf: url)
-        guard data.count <= 2_000_000 else {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(from: url, maximumBytes: 2_000_000)
+        } catch BoundedFileReadError.exceedsMaximumBytes {
             throw RecipeTrustError.invalidDocument("document exceeds 2 MB")
+        } catch let error as BoundedFileReadError {
+            throw RecipeTrustError.invalidDocument(error.localizedDescription)
         }
         guard let source = String(data: data, encoding: .utf8) else {
             throw RecipeTrustError.invalidDocument("document is not valid UTF-8")

@@ -4,7 +4,7 @@ import XCTest
 
 final class MemoryReviewTests: XCTestCase {
     func testProtectedHotPathChangeFailsWhenRequiredEvidenceIsMissing() async throws {
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: "struct Evaluator { func evaluate() { _ = 1 } }\n",
             candidate: "struct Evaluator { func evaluate() { _ = [1, 2, 3] } }\n",
             policy: """
@@ -33,9 +33,37 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertTrue(report.changedSymbols.contains("Evaluator.evaluate"))
     }
 
+    func testProtectedHotPathReportsMissingCompilerAndRuntimeEvidenceIndependently() async throws {
+        let fixture = try MemoryReviewFixture(
+            baseline: "struct Evaluator { func evaluate() { _ = 1 } }\n",
+            candidate: "struct Evaluator { func evaluate() { _ = [1, 2, 3] } }\n",
+            policy: """
+            schema: 1
+            format: swiftassist-memory-policy
+            hotPaths:
+              - id: task-availability
+                symbols: [Evaluator.evaluate]
+                requireCompilerOwnershipEvidenceOnChange: true
+                runtimeScenarios: [availability-20000]
+            """
+        )
+        defer { fixture.remove() }
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        let missingEvidence = report.findings.filter { $0.id == "memory-evidence-missing" }
+        XCTAssertTrue(missingEvidence.contains { $0.detail.contains("compiler-ownership") })
+        XCTAssertTrue(missingEvidence.contains { $0.detail.contains("runtime scenario") })
+    }
+
     func testUnchangedProtectedHotPathDoesNotInventEvidenceRequirement() async throws {
         let source = "struct Evaluator { func evaluate() { _ = 1 } }\n"
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -62,7 +90,7 @@ final class MemoryReviewTests: XCTestCase {
     }
 
     func testRemovedProtectedHotPathStillRequiresDeclaredEvidence() async throws {
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: "struct Evaluator { func evaluate() { _ = 1 } }\n",
             candidate: "struct Evaluator {}\n",
             policy: """
@@ -90,7 +118,7 @@ final class MemoryReviewTests: XCTestCase {
 
     func testExpiredUnsafeBoundaryIsAnExplicitPolicyFailure() async throws {
         let source = "struct Evaluator {}\n"
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -122,7 +150,7 @@ final class MemoryReviewTests: XCTestCase {
     }
 
     func testMatchedCompilerBudgetFailsOnlyOnDeclaredRegression() async throws {
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: "struct Evaluator { func evaluate() { _ = 1 } }\n",
             candidate: "struct Evaluator { func evaluate() { _ = [1] } }\n",
             policy: """
@@ -173,9 +201,125 @@ final class MemoryReviewTests: XCTestCase {
         )
     }
 
+    func testRuntimeBudgetReportsEachDeclaredFailureDimension() async throws {
+        let fixture = try MemoryReviewFixture(
+            baseline: "struct Evaluator { func evaluate() { _ = 1 } }\n",
+            candidate: "struct Evaluator { func evaluate() { _ = [1] } }\n",
+            policy: """
+            schema: 1
+            format: swiftassist-memory-policy
+            hotPaths:
+              - id: task-availability
+                symbols: [Evaluator.evaluate]
+                runtimeScenarios: [availability-20000]
+            runtimeBudgets:
+              - scenario: availability-20000
+                metric: peak-footprint-bytes
+                minimumSamples: 3
+                statistic: mean
+                maximumVariance: 100
+                maximumAbsoluteValue: 210
+                maximumAbsoluteRegression: 50
+                maximumRelativeRegression: 0.5
+            """
+        )
+        defer { fixture.remove() }
+        let baselineWorkspace = try await WorkspaceLoader().load(projectRoot: fixture.baseline)
+        let candidateWorkspace = try await WorkspaceLoader().load(projectRoot: fixture.candidate)
+        let baselineURL = fixture.candidate.appendingPathComponent("baseline-runtime.json")
+        let candidateURL = fixture.candidate.appendingPathComponent("candidate-runtime.json")
+        try encode(
+            makeRuntimeManifest(
+                sourceSnapshotSHA256: baselineWorkspace.sourceSnapshotSHA256,
+                samples: [100, 100, 100],
+                buildIdentity: "baseline"
+            ),
+            to: baselineURL
+        )
+        try encode(
+            makeRuntimeManifest(
+                sourceSnapshotSHA256: candidateWorkspace.sourceSnapshotSHA256,
+                samples: [200, 220, 240],
+                buildIdentity: "candidate"
+            ),
+            to: candidateURL
+        )
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL,
+            baselineRuntimeMemoryEvidenceURL: baselineURL,
+            candidateRuntimeMemoryEvidenceURL: candidateURL
+        ))
+
+        XCTAssertFalse(report.passed)
+        XCTAssertTrue(report.findings.contains { $0.detail.contains("exceeds absolute budget") })
+        XCTAssertTrue(report.findings.contains { $0.id == "runtime-memory-variance-exceeded" })
+        XCTAssertTrue(report.findings.contains { $0.detail.contains("Absolute regression") })
+        XCTAssertTrue(report.findings.contains { $0.detail.contains("Relative regression") })
+    }
+
+    func testRelativeRuntimeBudgetRejectsZeroBaseline() async throws {
+        let fixture = try MemoryReviewFixture(
+            baseline: "struct Evaluator { func evaluate() { _ = 0 } }\n",
+            candidate: "struct Evaluator { func evaluate() { _ = 1 } }\n",
+            policy: """
+            schema: 1
+            format: swiftassist-memory-policy
+            hotPaths:
+              - id: task-availability
+                symbols: [Evaluator.evaluate]
+                runtimeScenarios: [availability-20000]
+            runtimeBudgets:
+              - scenario: availability-20000
+                metric: peak-footprint-bytes
+                minimumSamples: 3
+                statistic: mean
+                maximumRelativeRegression: 0.1
+            """
+        )
+        defer { fixture.remove() }
+        let baselineWorkspace = try await WorkspaceLoader().load(projectRoot: fixture.baseline)
+        let candidateWorkspace = try await WorkspaceLoader().load(projectRoot: fixture.candidate)
+        let baselineURL = fixture.candidate.appendingPathComponent("baseline-runtime.json")
+        let candidateURL = fixture.candidate.appendingPathComponent("candidate-runtime.json")
+        try encode(
+            makeRuntimeManifest(
+                sourceSnapshotSHA256: baselineWorkspace.sourceSnapshotSHA256,
+                samples: [0, 0, 0],
+                buildIdentity: "baseline"
+            ),
+            to: baselineURL
+        )
+        try encode(
+            makeRuntimeManifest(
+                sourceSnapshotSHA256: candidateWorkspace.sourceSnapshotSHA256,
+                samples: [1, 1, 1],
+                buildIdentity: "candidate"
+            ),
+            to: candidateURL
+        )
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL,
+            baselineRuntimeMemoryEvidenceURL: baselineURL,
+            candidateRuntimeMemoryEvidenceURL: candidateURL
+        ))
+
+        XCTAssertFalse(report.passed)
+        XCTAssertTrue(report.findings.contains {
+            $0.id == "runtime-memory-relative-baseline-zero" && $0.gateable
+        })
+    }
+
     func testStrictMemorySafetyTargetRequiresValidatedProjectEvidence() async throws {
         let source = "struct Evaluator {}\n"
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -200,9 +344,42 @@ final class MemoryReviewTests: XCTestCase {
         })
     }
 
+    func testStrictMemorySafetyReportsMissingEvidenceDomainsIndependently() async throws {
+        let source = "struct Evaluator {}\n"
+        let fixture = try MemoryReviewFixture(
+            baseline: source,
+            candidate: source,
+            policy: """
+            schema: 1
+            format: swiftassist-memory-policy
+            strictMemorySafety:
+              requiredTargets: [App]
+              permittedUnsafeBoundaries:
+                - id: sqlite-row-buffer
+                  symbol: SQLiteRowBuffer
+                  rationale: C adapter
+                  approvedBy: architecture-review
+                  reviewAfter: 2027-01-01
+            """
+        )
+        defer { fixture.remove() }
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        let missingPolicyIDs = Set(report.findings.compactMap { finding in
+            finding.id == "memory-evidence-missing" ? finding.policyID : nil
+        })
+        XCTAssertEqual(missingPolicyIDs, ["strict-memory-safety", "unsafe-boundaries"])
+    }
+
     func testStrictMemorySafetyTargetAcceptsExactEnabledProjectFact() async throws {
         let source = "struct Evaluator {}\n"
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -256,7 +433,7 @@ final class MemoryReviewTests: XCTestCase {
 
     func testCompilerUnsafeSiteOutsidePermittedBoundaryFailsPolicy() async throws {
         let source = "struct Evaluator { func unsafeWork() {} }\n"
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -307,7 +484,7 @@ final class MemoryReviewTests: XCTestCase {
             func importFinished() {}
         }
         """
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -356,7 +533,7 @@ final class MemoryReviewTests: XCTestCase {
             func importFinished() {}
         }
         """
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -391,7 +568,7 @@ final class MemoryReviewTests: XCTestCase {
             func rollback() {}
         }
         """
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -418,13 +595,60 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertFalse(report.findings.contains { $0.id == "resource-terminal-path-missing" })
     }
 
+    func testMissingRepositoryContractBoundariesRemainDistinct() async throws {
+        let source = """
+        struct Evaluator: ~Copyable {
+            func commit() {}
+        }
+        """
+        let fixture = try MemoryReviewFixture(
+            baseline: source,
+            candidate: source,
+            policy: """
+            schema: 1
+            format: swiftassist-memory-policy
+            lifecycles:
+              - id: evaluator-import
+                owner: Evaluator
+                member: importTask
+                kind: stored-task
+            uniqueResources:
+              - type: Evaluator
+                terminalOperations: [commit, rollback]
+            caches:
+              - symbol: Evaluator.resultCache
+                maximumCount: 4
+                eviction: least-recently-used
+            """
+        )
+        defer { fixture.remove() }
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        XCTAssertFalse(report.passed)
+        XCTAssertTrue(report.findings.contains {
+            $0.policyID == "evaluator-import" && $0.detail.contains("Lifecycle member")
+        })
+        XCTAssertTrue(report.findings.contains {
+            $0.id == "resource-terminal-path-missing" && $0.detail.contains("rollback")
+        })
+        XCTAssertTrue(report.findings.contains {
+            $0.policyID == "Evaluator.resultCache" && $0.detail.contains("missing or ambiguous")
+        })
+    }
+
     func testUndeclaredCacheIsAdvisoryRatherThanInventingAnEvictionPolicy() async throws {
         let source = """
         final class Evaluator {
             var resultCache: [String: Int] = [:]
         }
         """
-        let fixture = try Fixture(
+        let fixture = try MemoryReviewFixture(
             baseline: source,
             candidate: source,
             policy: """
@@ -503,6 +727,58 @@ final class MemoryReviewTests: XCTestCase {
         )
     }
 
+    private func makeRuntimeManifest(
+        sourceSnapshotSHA256: String,
+        samples: [Double],
+        buildIdentity: String
+    ) -> RuntimeMemoryEvidenceManifest {
+        RuntimeMemoryEvidenceManifest(
+            producer: "fixture-runtime-adapter",
+            producerVersion: "0.1",
+            scenario: RuntimeMemoryScenarioIdentity(
+                id: "availability-20000",
+                version: 1,
+                fixtureSHA256: hash("runtime-fixture"),
+                sourceSnapshotSHA256: sourceSnapshotSHA256,
+                buildArtifactSHA256: hash(buildIdentity),
+                configuration: "Release",
+                operatingSystem: "macOS 27.0",
+                architecture: "arm64",
+                deviceClass: "fixture-device",
+                launchState: "warm",
+                cacheState: "pinned",
+                warmupIterations: 2,
+                measuredIterations: samples.count
+            ),
+            metrics: [
+                RuntimeMemoryMetric(
+                    id: "peak-footprint-bytes",
+                    unit: "bytes",
+                    samples: samples,
+                    summary: RuntimeMemoryMetricSummary(
+                        statistic: .mean,
+                        value: RuntimeMemoryEvidenceStore.summary(samples, statistic: .mean)
+                    )
+                ),
+            ],
+            outcome: RuntimeMemoryOutcome(
+                completed: true,
+                memoryPressureEvents: 0,
+                processTerminated: false,
+                backgroundWorkCompleted: true
+            ),
+            rawArtifacts: [
+                RuntimeMemoryRawArtifact(kind: "fixture", sha256: hash("raw-\(buildIdentity)")),
+            ],
+            privacy: RuntimeMemoryPrivacyDeclaration(
+                redacted: true,
+                containsUserData: false,
+                containsRawMemoryAddresses: false,
+                containsEnvironmentDump: false
+            )
+        )
+    }
+
     private func encode<T: Encodable>(_ value: T, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -511,41 +787,5 @@ final class MemoryReviewTests: XCTestCase {
 
     private func hash(_ value: String) -> String {
         SHA256Digest.hexDigest(value)
-    }
-}
-
-private struct Fixture {
-    let root: URL
-    let baseline: URL
-    let candidate: URL
-    let policyURL: URL
-
-    init(baseline baselineSource: String, candidate candidateSource: String, policy: String) throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiftassist-memory-review-\(UUID().uuidString)")
-        baseline = root.appendingPathComponent("baseline")
-        candidate = root.appendingPathComponent("candidate")
-        for directory in [baseline, candidate] {
-            let source = directory.appendingPathComponent("Sources/App/Evaluator.swift")
-            try FileManager.default.createDirectory(
-                at: source.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try (directory == baseline ? baselineSource : candidateSource).write(
-                to: source,
-                atomically: true,
-                encoding: .utf8
-            )
-        }
-        policyURL = candidate.appendingPathComponent(".swiftassist/memory.yml")
-        try FileManager.default.createDirectory(
-            at: policyURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try policy.write(to: policyURL, atomically: true, encoding: .utf8)
-    }
-
-    func remove() {
-        try? FileManager.default.removeItem(at: root)
     }
 }

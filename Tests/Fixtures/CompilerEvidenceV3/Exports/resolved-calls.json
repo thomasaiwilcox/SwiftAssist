@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "format": "strictswift-resolved-call-export",
+  "calls": [
+    {
+      "ruleId": "main-actor-blocking",
+      "declarationUSR": "s:10Foundation6ThreadC5sleep8forTimeIntervalySd_tFZ",
+      "message": "Thread.sleep blocks a MainActor-isolated function",
+      "file": "Sources/App.swift",
+      "line": 5,
+      "column": 5,
+      "matchedConstruct": "Thread.sleep(forTimeInterval: 1)",
+      "supportingContext": {
+        "isMainActorIsolated": "true",
+        "knownBlockingAPI": "true"
+      }
+    }
+  ]
+}

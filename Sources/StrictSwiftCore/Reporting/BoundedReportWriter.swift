@@ -40,15 +40,21 @@ public struct BoundedReportWriter: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let full = try encoder.encode(value)
-        if full.count <= budgetBytes {
+        if full.count < budgetBytes {
             return String(decoding: full, as: UTF8.self) + "\n"
         }
 
-        let reference = BoundedArtifactReport(artifact: try persist(full, projectRoot: projectRoot))
+        let artifact = artifactReference(for: full)
+        let reference = BoundedArtifactReport(artifact: artifact)
         let bounded = try encoder.encode(reference)
-        guard bounded.count <= budgetBytes else {
-            throw WorkspaceError.invalidReportBudget(budgetBytes)
+        let requiredBudget = bounded.count + 1
+        guard requiredBudget <= budgetBytes else {
+            throw WorkspaceError.insufficientArtifactReferenceBudget(
+                actual: budgetBytes,
+                minimum: requiredBudget
+            )
         }
+        try persist(full, artifact: artifact, projectRoot: projectRoot)
         return String(decoding: bounded, as: UTF8.self) + "\n"
     }
 
@@ -58,17 +64,27 @@ public struct BoundedReportWriter: Sendable {
     ) throws -> AgentArtifactReference {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return try persist(encoder.encode(value), projectRoot: projectRoot)
+        let full = try encoder.encode(value)
+        let artifact = artifactReference(for: full)
+        try persist(full, artifact: artifact, projectRoot: projectRoot)
+        return artifact
     }
 
-    private func persist(_ full: Data, projectRoot: URL) throws -> AgentArtifactReference {
+    private func artifactReference(for full: Data) -> AgentArtifactReference {
         let hash = SHA256Digest.hexDigest(full)
         let relativePath = ".swiftassist/artifacts/reports/\(hash).json"
-        let url = projectRoot.appendingPathComponent(relativePath)
+        return AgentArtifactReference(path: relativePath, sha256: hash, byteCount: full.count)
+    }
+
+    private func persist(
+        _ full: Data,
+        artifact: AgentArtifactReference,
+        projectRoot: URL
+    ) throws {
+        let url = projectRoot.appendingPathComponent(artifact.path)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true
         )
         try full.write(to: url, options: .atomic)
-        return AgentArtifactReference(path: relativePath, sha256: hash, byteCount: full.count)
     }
 }

@@ -5,7 +5,7 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | Rule ID | Category | Roles | Evidence | Provenance | Required capabilities | Fix policy |
 | --- | --- | --- | --- | --- | --- | --- |
 | `actor-isolation` | concurrency | production, test | deterministic | compiler | compiler | none |
-| `actor-reentrancy-issue` | concurrency | production, test | advisory | syntax | syntax | review-only |
+| `actor-reentrancy-issue` | concurrency | production, test | advisory | syntax | syntax | none |
 | `api-availability` | safety | production, test | deterministic | compiler | compiler | none |
 | `app-extension-api` | safety | production, test | deterministic | compiler | compiler | none |
 | `apple-build-configuration` | architecture | production, test | deterministic | project-graph | project-evidence | none |
@@ -31,11 +31,13 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `deprecated-api` | safety | production, test | deterministic | compiler | compiler | none |
 | `deterministic-code` | testing | test | advisory | syntax | syntax | none |
 | `dynamic-cast` | safety | production, test | advisory | syntax | syntax | none |
+| `eager-file-materialization` | performance | production, test | advisory | syntax | syntax | none |
 | `escaping-reference` | memory | production, test | advisory | syntax | syntax | none |
 | `exclusive-access` | memory | production, test | deterministic | compiler | compiler | none |
 | `fatal-error` | safety | production, test | deterministic | syntax | syntax | none |
 | `file-family-drift` | architecture | production, test | deterministic | project-graph | project-graph, syntax | none |
 | `file-fragmentation` | architecture | production, test | advisory | project-graph | project-graph, syntax | none |
+| `file-length` | complexity | production, test | deterministic | syntax | syntax | none |
 | `fire-and-forget-task` | concurrency | production, test | advisory | syntax | syntax | none |
 | `flaky-test-pattern` | testing | test | advisory | syntax | syntax | none |
 | `force-cast` | safety | production, test | deterministic | syntax | syntax | review-only |
@@ -58,6 +60,8 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `nesting-depth` | complexity | production, test | deterministic | syntax | syntax | none |
 | `non-sendable-capture` | concurrency | production, test | deterministic | compiler | compiler | none |
 | `optional-chaining-depth` | complexity | production, test | deterministic | syntax | syntax | none |
+| `parameter-count` | complexity | production, test | deterministic | syntax | syntax | none |
+| `post-read-size-limit` | safety | production, test | advisory | syntax | syntax | none |
 | `print-in-production` | safety | production | deterministic | syntax | syntax | review-only |
 | `protocol-existential` | performance | production, test | advisory | syntax | syntax | none |
 | `regex-compilation-in-loop` | performance | production, test | advisory | syntax | syntax | none |
@@ -70,22 +74,23 @@ Generated from the executable registry. Do not edit rule counts by hand.
 | `strict-memory-safety-disabled` | safety | production, test | deterministic | project-graph | project-evidence | none |
 | `string-concatenation-loop` | performance | production, test | advisory | syntax | syntax | none |
 | `subscription-owner-cycle` | memory | production, test | advisory | syntax | syntax | none |
-| `swallowed-error` | safety | production, test | advisory | syntax | syntax | review-only |
+| `swallowed-error` | safety | production, test | advisory | syntax | syntax | none |
 | `swiftui-view-body-complexity` | complexity | production, test | advisory | syntax | syntax | none |
 | `task-detached` | concurrency | production, test | advisory | syntax | syntax | none |
 | `task-lifecycle-undeclared` | memory | production, test | advisory | syntax | syntax | none |
 | `test-isolation` | testing | test | advisory | syntax | syntax | none |
 | `try-optional-usage` | safety | production, test | advisory | syntax | syntax | none |
+| `unbounded-document-read` | safety | production, test | advisory | syntax | syntax | none |
 | `unimplemented-code` | safety | production, test | deterministic | syntax | syntax | none |
 | `unowned-async` | concurrency | production, test | advisory | syntax | syntax | review-only |
 | `unowned-capture` | safety | production, test | advisory | syntax | syntax | none |
 | `unowned-lifetime-unproven` | memory | production, test | advisory | syntax | syntax | none |
 | `unsafe-documentation` | safety | production, test | deterministic | syntax | syntax | none |
 | `unstructured-task` | concurrency | production, test | advisory | syntax | syntax | none |
-| `weak-delegate` | memory | production, test | advisory | syntax | syntax | review-only |
+| `weak-delegate` | memory | production, test | advisory | syntax | syntax | none |
 | `weak-self-capture` | memory | production, test | advisory | syntax | syntax | none |
 
-Total registered rules: 80
+Total registered rules: 85
 
 ## `actor-isolation`
 
@@ -101,7 +106,7 @@ Detects potential actor isolation violations
 
 ## `actor-reentrancy-issue`
 
-Detects reentrancy issues in actor-isolated code where mutable state is modified around suspension points
+Reports actor-state mutation followed by a branch-compatible suspension and later state access
 
 - Category: `concurrency`
 - Evidence: `advisory`
@@ -109,7 +114,7 @@ Detects reentrancy issues in actor-isolated code where mutable state is modified
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `warning` severity
-- Fix policy: `review-only`
+- Fix policy: `none`
 
 ## `api-availability`
 
@@ -302,6 +307,7 @@ Finds repeated implementation regions that may benefit from a shared abstraction
 
 | Option | Type | Default | Allowed values |
 | --- | --- | --- | --- |
+| `analyzeFuzzyTestMatches` | `boolean` | false | — |
 | `analyzeTests` | `boolean` | true | — |
 | `compareAcrossModules` | `boolean` | false | — |
 | `excludeGenerated` | `boolean` | true | — |
@@ -349,7 +355,7 @@ Detects errors that are caught but not properly handled; encourages explicit err
 
 ## `container-in-loop`
 
-Detects array, dictionary, or set initialization inside loops that can cause repeated allocations
+Reports non-empty standard-library container construction inside explicitly performance-critical loops
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -359,9 +365,13 @@ Detects array, dictionary, or set initialization inside loops that can cause rep
 - Default: disabled at `warning` severity
 - Fix policy: `none`
 
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requireHotPathAnnotation` | `boolean` | true | — |
+
 ## `copy-on-write`
 
-Reports copy-on-write collection aliases that are subsequently mutated within one covered function
+Reports undocumented copy-on-write collection aliases that are subsequently mutated within one covered function
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -391,7 +401,7 @@ Detects types with problematic coupling characteristics
 
 ## `critical-section-await`
 
-Detects await calls inside critical sections (locks, semaphores) that can cause deadlocks or performance issues
+Reports await expressions proven to execute while a resolved lock is held
 
 - Category: `concurrency`
 - Evidence: `deterministic`
@@ -419,11 +429,12 @@ Enforces an exact per-callable cyclomatic complexity limit
 | `checkInitializers` | `boolean` | true | — |
 | `excludeGenerated` | `boolean` | true | — |
 | `excludeTestFunctions` | `boolean` | true | — |
+| `ignoreSingleSwitchMappings` | `boolean` | true | — |
 | `maxComplexity` | `integer` | 10 | — |
 
 ## `data-race`
 
-Detects patterns that could lead to data races
+Reports compiler-diagnosed mutation of captured local state in concurrently executing code
 
 - Category: `concurrency`
 - Evidence: `deterministic`
@@ -482,7 +493,7 @@ Advises on implicit clocks and randomness in tests
 
 ## `dynamic-cast`
 
-Identifies files with repeated runtime casts and reports each cast boundary for review
+Identifies scopes that repeatedly inspect the same value with runtime type operations
 
 - Category: `safety`
 - Evidence: `advisory`
@@ -490,6 +501,18 @@ Identifies files with repeated runtime casts and reports each cast boundary for 
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `info` severity
+- Fix policy: `none`
+
+## `eager-file-materialization`
+
+Detects whole-file Data reads used only for hashing, byte equality, or unchanged file copying
+
+- Category: `performance`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
 - Fix policy: `none`
 
 ## `escaping-reference`
@@ -512,7 +535,7 @@ Identifies syntax-proven escaping closures whose captures may extend object life
 
 ## `exclusive-access`
 
-Detects overlapping mutable accesses to stored properties and variables that could cause data races. Only flags true concurrent access patterns, not sequential mutations.
+Reports compiler-diagnosed overlapping accesses that violate Swift's exclusivity law
 
 - Category: `memory`
 - Evidence: `deterministic`
@@ -521,12 +544,6 @@ Detects overlapping mutable accesses to stored properties and variables that cou
 - Source roles: `production`, `test`
 - Default: enabled at `error` severity
 - Fix policy: `none`
-
-| Option | Type | Default | Allowed values |
-| --- | --- | --- | --- |
-| `checkInOutParameters` | `boolean` | true | — |
-| `checkMutableGlobalState` | `boolean` | true | — |
-| `maxConcurrentAccess` | `integer` | 1 | — |
 
 ## `fatal-error`
 
@@ -563,6 +580,23 @@ Reports cohesive source families whose physical split increases navigation cost
 - Source roles: `production`, `test`
 - Default: enabled at `warning` severity
 - Fix policy: `none`
+
+## `file-length`
+
+Enforces an exact physical source-line limit per file
+
+- Category: `complexity`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `excludeGenerated` | `boolean` | true | — |
+| `maxFileLength` | `integer` | 400 | — |
 
 ## `fire-and-forget-task`
 
@@ -663,7 +697,7 @@ Enforces an exact physical source-line span for each callable
 
 ## `global-state`
 
-Detects use of global mutable state
+Detects compiler-diagnosed nonisolated mutable variables at file scope
 
 - Category: `architecture`
 - Evidence: `deterministic`
@@ -695,7 +729,7 @@ Advises when class metrics from multiple evidence dimensions corroborate an arch
 
 ## `hardcoded-secrets`
 
-Detects hardcoded secrets, API keys, and sensitive credentials in source code
+Reports secret-shaped literals and sensitive literal bindings for credential review
 
 - Category: `security`
 - Evidence: `advisory`
@@ -762,7 +796,7 @@ Reports semantically resolved references to explicitly prohibited cryptographic 
 
 ## `large-value-type`
 
-Estimates stored value-type layout and identifies large values passed or returned by value for measurement
+Reports duplicate bindings of large local value types inside explicitly performance-critical callables
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -775,6 +809,7 @@ Estimates stored value-type layout and identifies large values passed or returne
 | Option | Type | Default | Allowed values |
 | --- | --- | --- | --- |
 | `maxStructSize` | `integer` | 256 | — |
+| `requireHotPathAnnotation` | `boolean` | true | — |
 
 ## `layered-dependencies`
 
@@ -808,7 +843,7 @@ Detects blocking calls (sync I/O, sleep, etc.) on the main actor/thread
 
 ## `main-thread-ui`
 
-Detects UI mutations from non-main contexts; requires @MainActor or explicit main dispatch
+Detects compiler-diagnosed mutations of main actor-isolated AppKit or UIKit properties
 
 - Category: `concurrency`
 - Evidence: `deterministic`
@@ -839,7 +874,7 @@ Enforces configured forbidden modules and directed module import boundaries
 
 ## `mutable-static`
 
-Detects mutable static variables which can cause data races and global state issues
+Detects compiler-diagnosed nonisolated mutable static stored properties
 
 - Category: `safety`
 - Evidence: `deterministic`
@@ -896,6 +931,36 @@ Enforces an exact optional-chaining depth per postfix expression
 | --- | --- | --- | --- |
 | `maxDepth` | `integer` | 4 | — |
 
+## `parameter-count`
+
+Enforces an exact declared-parameter limit per callable
+
+- Category: `complexity`
+- Evidence: `deterministic`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: enabled at `warning` severity
+- Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `checkInitializers` | `boolean` | true | — |
+| `excludeTestFunctions` | `boolean` | true | — |
+| `maxParameterCount` | `integer` | 5 | — |
+
+## `post-read-size-limit`
+
+Detects Data(contentsOf:) reads followed by a guard size limit that cannot bound the read
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
 ## `print-in-production`
 
 Reports unqualified or Swift-qualified print, dump, and debugPrint calls in non-test source outside exact #if DEBUG clauses
@@ -910,7 +975,7 @@ Reports unqualified or Swift-qualified print, dump, and debugPrint calls in non-
 
 ## `protocol-existential`
 
-Flags existential types (any Protocol) that can impact performance; suggests using generics when possible
+Reports explicit existential types in declared hot paths where dispatch or boxing cost is unmeasured
 
 - Category: `performance`
 - Evidence: `advisory`
@@ -919,6 +984,10 @@ Flags existential types (any Protocol) that can impact performance; suggests usi
 - Source roles: `production`, `test`
 - Default: disabled at `info` severity
 - Fix policy: `none`
+
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `requireHotPathAnnotation` | `boolean` | true | — |
 
 ## `regex-compilation-in-loop`
 
@@ -954,7 +1023,7 @@ Detects repeated allocations and performance anti-patterns that can impact perfo
 
 ## `resource-leak`
 
-Enforces the use of defer blocks for resource cleanup to prevent leaks
+Reports opened Foundation streams and Swift System file descriptors without visible cleanup or ownership transfer
 
 - Category: `safety`
 - Evidence: `advisory`
@@ -978,7 +1047,7 @@ Detects logging of sensitive data like passwords, tokens, API keys, and PII
 
 ## `sql-injection-pattern`
 
-Detects string interpolation in SQL queries. Requires SQL structure (keyword + clause like SELECT...FROM, UPDATE...SET) to avoid false positives on Swift keywords
+Reports interpolated SQL statement literals whose parameter binding and input trust are unproven
 
 - Category: `security`
 - Evidence: `advisory`
@@ -1050,7 +1119,7 @@ Reports a closed static owner-to-subscription-to-callback-to-owner retaining pat
 
 ## `swallowed-error`
 
-Detects empty catch blocks or catch blocks that only log errors without handling them
+Reports unexplained empty and logging-only catch blocks for control-flow review
 
 - Category: `safety`
 - Evidence: `advisory`
@@ -1058,7 +1127,7 @@ Detects empty catch blocks or catch blocks that only log errors without handling
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `warning` severity
-- Fix policy: `review-only`
+- Fix policy: `none`
 
 ## `swiftui-view-body-complexity`
 
@@ -1114,7 +1183,19 @@ Detects shared mutable state between tests that can cause flaky or order-depende
 
 ## `try-optional-usage`
 
-Warns when try? results are unused or immediately discarded, suggesting proper error handling
+Reports discarded try? errors unless cleanup is proven or a best-effort reason is documented
+
+- Category: `safety`
+- Evidence: `advisory`
+- Provenance: `syntax`
+- Required capabilities: `syntax`
+- Source roles: `production`, `test`
+- Default: disabled at `warning` severity
+- Fix policy: `none`
+
+## `unbounded-document-read`
+
+Detects eager Data or String file reads passed to known structured-document decoders
 
 - Category: `safety`
 - Evidence: `advisory`
@@ -1186,7 +1267,7 @@ Requires documentation for unsafe operations explaining why they are safe
 
 | Option | Type | Default | Allowed values |
 | --- | --- | --- | --- |
-| `operations` | `string-array` | [force-cast, force-try, force-unwrap, unsafe-bit-cast, unsafe-pointer, unsafely-unwrapped] | force-cast, force-try, force-unwrap, unsafe-bit-cast, unsafe-pointer, unsafely-unwrapped |
+| `operations` | `string-array` | [force-cast, force-try, force-unwrap, unchecked-sendable, unsafe-bit-cast, unsafe-pointer, unsafely-unwrapped] | force-cast, force-try, force-unwrap, unchecked-sendable, unsafe-bit-cast, unsafe-pointer, unsafely-unwrapped |
 
 ## `unstructured-task`
 
@@ -1202,7 +1283,7 @@ Detects unstructured Task creation that should use structured concurrency
 
 ## `weak-delegate`
 
-Detects delegate properties that should be weak to avoid retain cycles
+Reports strong stored instance properties with delegate-like names or types for ownership review
 
 - Category: `memory`
 - Evidence: `advisory`
@@ -1210,7 +1291,7 @@ Detects delegate properties that should be weak to avoid retain cycles
 - Required capabilities: `syntax`
 - Source roles: `production`, `test`
 - Default: disabled at `warning` severity
-- Fix policy: `review-only`
+- Fix policy: `none`
 
 ## `weak-self-capture`
 

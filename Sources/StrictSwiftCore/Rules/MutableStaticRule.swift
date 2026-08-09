@@ -5,7 +5,7 @@ import SwiftSyntax
 public final class MutableStaticRule: Rule {
     public var id: String { "mutable-static" }
     public var name: String { "Mutable Static" }
-    public var description: String { "Detects mutable static variables which can cause data races and global state issues" }
+    public var description: String { "Detects compiler-diagnosed nonisolated mutable static stored properties" }
     public var category: RuleCategory { .safety }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
@@ -43,15 +43,15 @@ private final class MutableStaticVisitor: SyntaxVisitor {
         let hasStatic = node.modifiers.contains { modifier in
             modifier.name.tokenKind == .keyword(.static)
         }
-        
+
         // Check if this is a var (mutable) and not a let (immutable)
         let isVar = node.bindingSpecifier.tokenKind == .keyword(.var)
-        
+
         // Only flag static var declarations
         guard hasStatic && isVar else {
             return .visitChildren
         }
-        
+
         // Skip computed properties (those with explicit getter/setter blocks)
         // Computed properties delegate to other storage, so they're not the source of the issue
         for binding in node.bindings {
@@ -73,7 +73,7 @@ private final class MutableStaticVisitor: SyntaxVisitor {
                 }
             }
         }
-        
+
         let location = sourceFile.location(of: node)
 
         let violation = ViolationBuilder(

@@ -11,6 +11,7 @@ final class DuplicationAnalyzer: Sendable {
         let minimumBehavioralSimilarity: Double
         let compareAcrossModules: Bool
         let analyzeTests: Bool
+        let analyzeFuzzyTestMatches: Bool
         let excludeGenerated: Bool
         let maxCandidatesPerRegion: Int
 
@@ -27,6 +28,10 @@ final class DuplicationAnalyzer: Sendable {
             )
             compareAcrossModules = configuration.parameter("compareAcrossModules", defaultValue: false)
             analyzeTests = configuration.parameter("analyzeTests", defaultValue: true)
+            analyzeFuzzyTestMatches = configuration.parameter(
+                "analyzeFuzzyTestMatches",
+                defaultValue: false
+            )
             excludeGenerated = configuration.parameter("excludeGenerated", defaultValue: true)
             maxCandidatesPerRegion = configuration.parameter("maxCandidatesPerRegion", defaultValue: 64)
         }
@@ -43,6 +48,7 @@ final class DuplicationAnalyzer: Sendable {
         let symbol: String
         let module: String
         let role: DuplicationCodeRole
+        let isTestEntryPoint: Bool
         let declaredContracts: Set<String>
         let exactTokens: [String]
         let renamedTokens: [String]
@@ -195,14 +201,22 @@ final class DuplicationAnalyzer: Sendable {
         )
 
         // Prefer maximal regions and stronger classifications when overlapping
-        // windows describe the same repeated source. Exact groups are sorted first.
+        // windows describe the same repeated source. Verified hash-clone
+        // families prefer their widest occurrence set so an exact subset is
+        // not emitted again beside the encompassing renamed family.
         let ordered = actionablePackets.sorted { lhs, rhs in
+            if evidenceRank(lhs.classification) != evidenceRank(rhs.classification) {
+                return evidenceRank(lhs.classification) < evidenceRank(rhs.classification)
+            }
+            let leftSize = representativeRegionSize(lhs)
+            let rightSize = representativeRegionSize(rhs)
+            if leftSize != rightSize { return leftSize > rightSize }
+            if lhs.regions.count != rhs.regions.count {
+                return lhs.regions.count > rhs.regions.count
+            }
             if classificationRank(lhs.classification) != classificationRank(rhs.classification) {
                 return classificationRank(lhs.classification) < classificationRank(rhs.classification)
             }
-            let leftSize = lhs.regions.reduce(0) { $0 + $1.tokenCount }
-            let rightSize = rhs.regions.reduce(0) { $0 + $1.tokenCount }
-            if leftSize != rightSize { return leftSize > rightSize }
             return lhs.groupId < rhs.groupId
         }
         var accepted: [DuplicationDecisionPacket] = []
@@ -235,7 +249,6 @@ final class DuplicationAnalyzer: Sendable {
         let collector = CodeRegionCollector(converter: converter)
         collector.walk(file.tree)
         let module = resolvedModule(for: file)
-        let role: DuplicationCodeRole = file.isTestSource ? .test : .production
         var result: [Candidate] = []
         var seenRanges = Set<String>()
 
@@ -255,13 +268,9 @@ final class DuplicationAnalyzer: Sendable {
                     tokens: tokenGroups[window].flatMap { $0 },
                     first: statements[window.lowerBound],
                     last: statements[window.upperBound - 1],
-                    symbol: region.symbol,
-                    declarationEffects: region.declarationEffects,
-                    declaredContracts: region.declaredContracts,
+                    region: region,
                     module: module,
-                    role: role,
-                    file: file,
-                    converter: converter
+                    file: file
                 ), candidate.tokenCount >= settings.minimumTokens else { continue }
                 let rangeKey = "\(candidate.range.startLine):\(candidate.range.startColumn)-\(candidate.range.endLine):\(candidate.range.endColumn)"
                 guard seenRanges.insert(rangeKey).inserted else { continue }
@@ -279,14 +288,12 @@ final class DuplicationAnalyzer: Sendable {
         tokens: [TokenSyntax],
         first: CodeBlockItemSyntax,
         last: CodeBlockItemSyntax,
-        symbol: String,
-        declarationEffects: Set<String>,
-        declaredContracts: Set<String>,
+        region: CodeRegionCollector.Region,
         module: String,
-        role: DuplicationCodeRole,
-        file: SourceFile,
-        converter: SourceLocationConverter
+        file: SourceFile
     ) -> Candidate? {
+        let converter = file.cachedLocationConverter
+        let role: DuplicationCodeRole = file.isTestSource ? .test : .production
         let texts = tokens.map(\.text).filter { !$0.isEmpty }
         guard !texts.isEmpty else { return nil }
 
@@ -313,7 +320,8 @@ final class DuplicationAnalyzer: Sendable {
             return text
         }
         let controlFlow = texts.filter(Self.controlFlowTokens.contains)
-        let effects = Set(texts.filter(Self.effectTokens.contains)).union(declarationEffects)
+        let effects = Set(texts.filter(Self.effectTokens.contains))
+            .union(region.declarationEffects)
         let literals = texts.filter(isLiteral)
         var calls: [CallReference] = []
         for index in tokens.indices where index + 1 < tokens.count && tokens[index + 1].text == "(" {
@@ -339,10 +347,11 @@ final class DuplicationAnalyzer: Sendable {
         return Candidate(
             file: file,
             range: SourceRange(start: start, end: end),
-            symbol: symbol,
+            symbol: region.symbol,
             module: module,
             role: role,
-            declaredContracts: declaredContracts,
+            isTestEntryPoint: region.isTestEntryPoint,
+            declaredContracts: region.declaredContracts,
             exactTokens: texts,
             renamedTokens: renamed,
             exactHash: Candidate.hashTokens(texts),
@@ -417,17 +426,26 @@ final class DuplicationAnalyzer: Sendable {
         withAny accepted: [DuplicationDecisionPacket]
     ) -> Bool {
         accepted.contains { existing in
-            guard candidate.regions.count == existing.regions.count else { return false }
-            return candidate.regions.allSatisfy { region in
-                existing.regions.contains { other in
+            guard candidate.regions.count <= existing.regions.count else { return false }
+            var unmatched = existing.regions
+            for region in candidate.regions {
+                guard let match = unmatched.firstIndex(where: { other in
                     region.enclosingSymbol == other.enclosingSymbol &&
                         region.module == other.module &&
                         region.role == other.role &&
                         (other.range.contains(region.range) ||
                             region.range.overlaps(with: other.range))
+                }) else {
+                    return false
                 }
+                unmatched.remove(at: match)
             }
+            return true
         }
+    }
+
+    private func representativeRegionSize(_ packet: DuplicationDecisionPacket) -> Int {
+        packet.regions.map(\.tokenCount).min() ?? 0
     }
 
     private func makeShingles(_ tokens: [String]) -> Set<UInt64> {
@@ -446,6 +464,13 @@ final class DuplicationAnalyzer: Sendable {
         case .renamed: return 1
         case .structural: return 2
         case .behavioral: return 3
+        }
+    }
+
+    private func evidenceRank(_ classification: DuplicationClassification) -> Int {
+        switch classification {
+        case .exact, .renamed: return 0
+        case .structural, .behavioral: return 1
         }
     }
 
@@ -513,14 +538,29 @@ private final class CodeRegionCollector: SyntaxVisitor {
         let symbol: String
         let declarationEffects: Set<String>
         let declaredContracts: Set<String>
+        let isTestEntryPoint: Bool
     }
 
     let converter: SourceLocationConverter
     var regions: [Region] = []
+    private var isInXCTestCase = false
+    private var xctestCaseStack: [Bool] = []
 
     init(converter: SourceLocationConverter) {
         self.converter = converter
         super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        xctestCaseStack.append(isInXCTestCase)
+        isInXCTestCase = node.inheritanceClause?.inheritedTypes.contains {
+            $0.type.trimmedDescription.split(separator: ".").last == "XCTestCase"
+        } == true
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ClassDeclSyntax) {
+        isInXCTestCase = xctestCaseStack.popLast() ?? false
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -529,7 +569,8 @@ private final class CodeRegionCollector: SyntaxVisitor {
                 body,
                 symbol: node.name.text,
                 declarationText: node.attributes.description + node.signature.description,
-                declaredContracts: enclosingDeclaredContracts(of: node)
+                declaredContracts: enclosingDeclaredContracts(of: node),
+                isTestEntryPoint: isDeclaredTest(node)
             )
         }
         return .visitChildren
@@ -543,7 +584,8 @@ private final class CodeRegionCollector: SyntaxVisitor {
                 body,
                 symbol: "init",
                 declarationText: node.attributes.description + node.signature.description,
-                declaredContracts: enclosingDeclaredContracts(of: node)
+                declaredContracts: enclosingDeclaredContracts(of: node),
+                isTestEntryPoint: false
             )
         }
         return .visitChildren
@@ -555,7 +597,8 @@ private final class CodeRegionCollector: SyntaxVisitor {
                 body,
                 symbol: node.accessorSpecifier.text,
                 declarationText: node.description,
-                declaredContracts: enclosingDeclaredContracts(of: node)
+                declaredContracts: enclosingDeclaredContracts(of: node),
+                isTestEntryPoint: false
             )
         }
         return .visitChildren
@@ -567,7 +610,8 @@ private final class CodeRegionCollector: SyntaxVisitor {
             node.statements,
             symbol: "closure@\(location.line)",
             declarationText: node.signature?.description ?? "",
-            declaredContracts: enclosingDeclaredContracts(of: node)
+            declaredContracts: enclosingDeclaredContracts(of: node),
+            isTestEntryPoint: false
         )
         return .visitChildren
     }
@@ -576,13 +620,15 @@ private final class CodeRegionCollector: SyntaxVisitor {
         _ body: CodeBlockSyntax,
         symbol: String,
         declarationText: String,
-        declaredContracts: Set<String>
+        declaredContracts: Set<String>,
+        isTestEntryPoint: Bool
     ) {
         append(
             body.statements,
             symbol: symbol,
             declarationText: declarationText,
-            declaredContracts: declaredContracts
+            declaredContracts: declaredContracts,
+            isTestEntryPoint: isTestEntryPoint
         )
     }
 
@@ -590,14 +636,28 @@ private final class CodeRegionCollector: SyntaxVisitor {
         _ statements: CodeBlockItemListSyntax,
         symbol: String,
         declarationText: String,
-        declaredContracts: Set<String>
+        declaredContracts: Set<String>,
+        isTestEntryPoint: Bool
     ) {
         regions.append(Region(
             statements: Array(statements),
             symbol: symbol,
             declarationEffects: Set(DuplicationAnalyzer.effectTokens.filter(declarationText.contains)),
-            declaredContracts: declaredContracts
+            declaredContracts: declaredContracts,
+            isTestEntryPoint: isTestEntryPoint
         ))
+    }
+
+    private func isDeclaredTest(_ node: FunctionDeclSyntax) -> Bool {
+        let hasTestAttribute = node.attributes.contains { element in
+            guard case .attribute(let attribute) = element else { return false }
+            return attribute.attributeName.trimmedDescription.split(separator: ".").last == "Test"
+        }
+        if hasTestAttribute { return true }
+        return isInXCTestCase &&
+            node.name.text.hasPrefix("test") &&
+            node.signature.parameterClause.parameters.isEmpty &&
+            node.signature.returnClause == nil
     }
 
     private func enclosingDeclaredContracts(of node: some SyntaxProtocol) -> Set<String> {

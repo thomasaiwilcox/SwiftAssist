@@ -115,7 +115,6 @@ public struct TransformationGap: Codable, Hashable, Sendable {
         self.existingOpportunity = existingOpportunity
     }
 }
-
 public struct ArchitectureBudgets: Codable, Hashable, Sendable {
     public let maximumFilesCreated: Int
     public let maximumTypesIntroduced: Int
@@ -747,41 +746,5 @@ public enum TransformationError: Error, LocalizedError, Equatable {
         case .verificationFailed(let reason): return "Transformation verification failed: \(reason)"
         case .transactionFailed(let reason): return "Transformation transaction failed: \(reason)"
         }
-    }
-}
-
-enum TransformationPathValidator {
-    static func validate(_ path: String) throws {
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard !path.isEmpty,
-              !path.hasPrefix("/"),
-              !path.hasPrefix("~"),
-              standardized != ".",
-              !path.split(separator: "/").contains(".."),
-              !path.hasPrefix(".git/"),
-              path != ".git" else {
-            throw TransformationError.unsafePath(path)
-        }
-    }
-}
-
-enum TransformationIdentifier {
-    static func isValid(_ value: String) -> Bool {
-        guard (1...128).contains(value.utf8.count),
-              let first = value.utf8.first,
-              let last = value.utf8.last,
-              isASCIIAlphanumeric(first),
-              isASCIIAlphanumeric(last) else {
-            return false
-        }
-        return value.utf8.allSatisfy {
-            isASCIIAlphanumeric($0) || $0 == 45 || $0 == 46 || $0 == 95
-        }
-    }
-
-    private static func isASCIIAlphanumeric(_ byte: UInt8) -> Bool {
-        (byte >= 48 && byte <= 57) ||
-            (byte >= 65 && byte <= 90) ||
-            (byte >= 97 && byte <= 122)
     }
 }

@@ -160,6 +160,39 @@ mappings and edges are rejected while loading the configuration.
 Unknown schema keys, rule IDs, option names, and option value types are actionable configuration errors. Misspelled keys never silently fall back to defaults. The options declared by `swiftassist rules --format json` are authoritative.
 The legacy `rules.<category>.options` dictionaries are rejected in v2 because they were untyped and unused; typed rule parameters belong under `advanced.ruleSettings`.
 
+Category `enabled` and `severity` values are inherited by every rule in that
+category. A rule-level value overrides its category only when the key is
+present; adding parameters or file patterns does not silently reset severity.
+Conditional overrides follow the same rule. Matching conditionals are applied
+from lower to higher `priority`, with declaration order breaking ties, so the
+highest-priority explicit value wins. Omitted `priority` defaults to `0`, and
+omitted `ruleOverrides` defaults to an empty mapping.
+
+### Global thresholds
+
+`advanced.thresholds` is a compatibility-friendly shorthand for exact typed
+rule options. Partial mappings are valid; omitted values retain their defaults.
+Each key affects only the owning rule shown below:
+
+| Threshold key | Owning rule option |
+| --- | --- |
+| `maxCyclomaticComplexity` | `cyclomatic-complexity.maxComplexity` |
+| `maxMethodLength` | `function-length.maxFunctionLength` |
+| `maxNestingDepth` | `nesting-depth.maxNestingDepth` |
+| `maxParameterCount` | `parameter-count.maxParameterCount` |
+| `maxPropertyCount` | `god-class.maxProperties` |
+| `maxFileLength` | `file-length.maxFileLength` |
+
+The same `maxFileLength` value is also the default maximum output size for the
+separate recomposition workflow. A value declared under
+`advanced.ruleSettings.<rule>.parameters` overrides its global shorthand for
+that rule.
+
+`maxTypeComplexity` remains readable and round-trippable for schema-v2
+compatibility, but it has no analysis effect. The former aggregate did not have
+a stable definition. Configure the typed `god-class` method, property,
+dependency, and responsibility metrics instead.
+
 ## Evidence and severity
 
 Severity controls presentation. It does not change evidence strength.
@@ -231,6 +264,23 @@ swiftassist ci Sources \
 
 Requesting `semantic` selects at least hybrid semantic mode. Requesting `index` selects full mode. Requesting an unavailable capability fails before rule execution.
 
+Full semantic mode reads compiler arguments from an existing SwiftPM build
+description; it never starts a build. By default SwiftAssist searches `.build`
+beneath the analysis root. Projects that use `swift build --scratch-path` can
+set the scratch directory in configuration:
+
+```yaml
+schema: 2
+semanticMode: full
+semanticStrict: true
+semanticBuildPath: ../swiftassist-build
+```
+
+Relative paths resolve from the analysis project root. `check`, `ci`, and
+`baseline` accept `--semantic-build-path` as a command-line override. The
+directory must contain SwiftPM's `description.json` for the selected sources;
+directory existence alone is not treated as semantic evidence.
+
 The deterministic `insecure-crypto` rule additionally requires an
 authoritative SourceKit declaration USR. Module-level prohibited APIs must
 match the resolved module and declaration spelling; nested APIs must also
@@ -239,7 +289,27 @@ user declarations produce no finding.
 
 ### Compiler evidence
 
-Compiler-backed rules require a separate schema-v2 JSON manifest:
+Compiler-backed rules require a schema-2/schema-3 compiler evidence manifest,
+a direct SourceKit resolved-call export, or a schema-1 self-contained compiler
+evidence bundle. Schema 2 directly covers `main-actor-blocking`; schema 3
+declares exact coverage for both `main-actor-blocking` and
+`critical-section-await`:
+
+```bash
+swiftassist evidence capture-swiftpm-diagnostics Sources \
+  --semantic-build-path /absolute/path/to/swiftpm-build \
+  --output .swiftassist/compiler-diagnostics.json
+```
+
+This explicit command replays current SwiftPM module metadata as successful,
+read-only typechecks and covers only SwiftAssist's built-in stable diagnostic
+classifications. It normalizes warning controls so suppressions and
+warnings-as-errors cannot hide warning-backed facts. `global-state`,
+`main-thread-ui`, `mutable-static`, and `non-sendable-capture` coverage requires
+Swift 6 mode, `-strict-concurrency=complete`, or `-warn-concurrency` in every
+selected module command. `main-thread-ui` also requires an absolute, usable
+SDK root in SwiftPM metadata. Ordinary `check`, `ci`, and plugin analysis never
+invoke the compiler.
 
 ```yaml
 schema: 2
@@ -252,12 +322,16 @@ requiredCapabilities:
 ```
 
 The CLI may override the path with `--compiler-evidence`. Relative paths are
-resolved from the analysis project root. SwiftAssist rejects stale source
-hashes, incomplete invocations, unknown compiler rule IDs, undeclared
-invocations, invalid locations, old schemas, and unknown manifest keys.
+resolved from the analysis project root. A direct resolved-call export or a
+bundle containing one also requires the same
+`semanticBuildPath`/`--semantic-build-path` used to produce it. SwiftAssist
+rejects stale source or build-metadata hashes, overlapping bundle coverage,
+mismatched Swift
+versions, incomplete invocations, unknown compiler rule IDs, undeclared
+invocations, invalid locations, unsupported schemas, and unknown keys.
 
-Coverage is evaluated per rule and source. A partial manifest may produce
-findings for the exact rules it covers, but it cannot satisfy the run-level
+Coverage is evaluated per rule and source. A partial manifest, direct export,
+or bundle may produce findings for the exact rules it covers, but it cannot satisfy the run-level
 `compiler` capability. Direct programmatic attempts to add that capability
 without validated full coverage are ignored. See
 [CompilerEvidence.md](CompilerEvidence.md) for the exchange format.
@@ -329,6 +403,7 @@ advanced:
           - force-unwrap
           - force-try
           - force-cast
+          - unchecked-sendable
           - unsafely-unwrapped
           - unsafe-bit-cast
           - unsafe-pointer
@@ -359,13 +434,13 @@ The deterministic metrics have deliberately narrow definitions:
 - `function-length` is the inclusive physical line span from a callable declaration through its closing brace.
 - `optional-chaining-depth` counts only optional-chain nodes in one postfix expression, never `?.` text inside strings or independent argument expressions.
 
-`unsafe-documentation` accepts only the operation names listed above. A covered operation is documented only by a non-empty `// SAFETY:` explanation on the immediately preceding physical line.
+`unsafe-documentation` accepts only the operation names listed above. Expression operations are documented only by a non-empty `// SAFETY:` explanation on the immediately preceding physical line. An `@unchecked Sendable` conformance accepts a non-empty `SAFETY:` explanation in declaration documentation or immediately inside the type; private state names cited by that explanation must still name members of the declaration.
 
 ## Baselines and caches
 
-Baselines and analysis caches use schema/format v2 and include canonical rule IDs. Older files are rejected.
+Baselines use schema v2 and analysis caches use format v3; both include canonical rule IDs. Older files are rejected.
 
-Cache invalidation includes configuration schema, the complete registry fingerprint, rule options, resolved capabilities/build inputs, baseline schema, analyzer version, source content hashes, and the compiler-evidence manifest SHA-256. Compiler findings are re-evaluated from external evidence on every incremental run rather than persisted as file-local syntax results.
+Cache invalidation includes configuration schema, the complete registry fingerprint, the running analyzer executable's SHA-256, rule options, resolved capabilities/build inputs, baseline schema, analyzer compatibility version, source content hashes, and the compiler-evidence manifest SHA-256. The executable digest binds private rule behavior as well as public descriptors, so a rebuilt analyzer cannot reuse findings produced by different implementation bytes. Compiler findings are re-evaluated from external evidence on every incremental run rather than persisted as file-local syntax results.
 
 ## Automatic fixes
 

@@ -367,50 +367,7 @@ final class RecipeTrustTests: XCTestCase {
         let manifest = fixtureManifest()
         try writeJSON(manifest, to: packageRoot.appendingPathComponent("recipe.json"))
         let scenarios = packageRoot.appendingPathComponent("Scenarios")
-        try FileManager.default.createDirectory(at: scenarios, withIntermediateDirectories: true)
-        let success = try swiftPackage()
-        defer { try? FileManager.default.removeItem(at: success) }
-        try FileManager.default.copyItem(at: success, to: scenarios.appendingPathComponent("Success"))
-        let refusal = try swiftPackage()
-        defer { try? FileManager.default.removeItem(at: refusal) }
-        try write(
-            "public struct Existing {}\n",
-            to: refusal.appendingPathComponent("Sources/App/Greeting.swift")
-        )
-        try FileManager.default.copyItem(at: refusal, to: scenarios.appendingPathComponent("Refusal"))
-        let intent = """
-        schema: 1
-        format: swiftassist-transformation-intent
-        id: scenario-greeting
-        recipe: fixture-declarative@1
-        type: Greeting
-        title: Hello
-        """ + "\n"
-        try write(intent, to: scenarios.appendingPathComponent("success.yml"))
-        try write(intent, to: scenarios.appendingPathComponent("refusal.yml"))
-        let set = DeclarativeRecipeScenarioSet(
-            recipe: manifest.descriptor.versionedID,
-            cases: [
-                .init(
-                    id: "success",
-                    kind: .success,
-                    fixturePath: "Success",
-                    intentPath: "success.yml",
-                    expectedAssessment: .review,
-                    expectedOperationPaths: ["Sources/App/Greeting.swift"]
-                ),
-                .init(
-                    id: "refusal",
-                    kind: .refusal,
-                    fixturePath: "Refusal",
-                    intentPath: "refusal.yml",
-                    expectedAssessment: .blocked,
-                    expectedOperationPaths: [],
-                    expectedGapCategories: [.unsupportedSourceShape]
-                ),
-            ]
-        )
-        try writeJSON(set, to: scenarios.appendingPathComponent("scenario-set.json"))
+        try makeScenarioBundle(at: scenarios, manifest: manifest)
         let digest = try await DeclarativeRecipeAcceptance.validate(
             packageURL: packageRoot,
             manifest: manifest
@@ -632,7 +589,7 @@ final class RecipeTrustTests: XCTestCase {
             ".swiftassist/opportunities/approvals/scaffold.json"
         )
         try writeJSON(approval, to: approvalURL)
-        let approvalHash = SHA256Digest.hexDigest(try Data(contentsOf: approvalURL))
+        let approvalHash = try SHA256Digest.hexDigest(contentsOf: approvalURL)
         let intentURL = root.appendingPathComponent("scaffold.yml")
         try write(
             """
@@ -813,27 +770,4 @@ final class RecipeTrustTests: XCTestCase {
         try data.write(to: url, options: .atomic)
     }
 
-    private func runCLI(
-        _ arguments: [String],
-        in workingDirectory: URL
-    ) throws -> (status: Int32, stdout: String, stderr: String) {
-        let executable = Bundle(for: Self.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("swiftassist")
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = workingDirectory
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-        try process.run()
-        process.waitUntilExit()
-        return (
-            process.terminationStatus,
-            String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self),
-            String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        )
-    }
 }

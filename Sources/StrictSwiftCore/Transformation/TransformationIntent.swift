@@ -105,7 +105,15 @@ public struct TransformationIntent: Codable, Hashable, Sendable {
     public var sha256: String { SHA256Digest.hexDigest(canonicalData) }
 
     public static func load(from url: URL) throws -> TransformationIntent {
-        let data = try Data(contentsOf: url)
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.control
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw TransformationError.invalidIntent("intent document exceeds 2 MiB")
+        }
         let decoded: [String: IntentValue]
         if url.pathExtension.lowercased() == "json" {
             decoded = try JSONDecoder().decode([String: IntentValue].self, from: data)
@@ -123,11 +131,11 @@ public struct TransformationIntent: Codable, Hashable, Sendable {
                 "id must be a portable identifier using letters, numbers, '.', '_' or '-'"
             )
         }
-        guard case .string(let recipe)? = decoded["recipe"], !recipe.isEmpty else {
-            throw TransformationError.invalidIntent("recipe is required")
-        }
-        guard recipe.split(separator: "@").count == 2 else {
-            throw TransformationError.invalidIntent("recipe must include an exact @version")
+        guard case .string(let recipe)? = decoded["recipe"],
+              TransformationIdentifier.isValidVersionedRecipeReference(recipe) else {
+            throw TransformationError.invalidIntent(
+                "recipe must be an exact recipe@version using lowercase kebab-case and a positive canonical version"
+            )
         }
         return TransformationIntent(
             schema: schema,

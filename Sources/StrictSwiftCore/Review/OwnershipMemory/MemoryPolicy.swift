@@ -435,8 +435,18 @@ public enum MemoryPolicyLoader {
         guard resolved.path.hasPrefix(root.path + "/") else {
             throw MemoryPolicyError.invalidDocument("policy path escapes the project root")
         }
-        guard let data = try? Data(contentsOf: resolved),
-              let source = String(data: data, encoding: .utf8) else {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: resolved,
+                maximumBytes: StructuredDocumentLimits.control
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw MemoryPolicyError.invalidDocument("policy exceeds 2 MiB")
+        } catch {
+            throw MemoryPolicyError.unreadable(resolved.path)
+        }
+        guard let source = String(data: data, encoding: .utf8) else {
             throw MemoryPolicyError.unreadable(resolved.path)
         }
         try rejectUnknownKeys(source)
@@ -578,7 +588,7 @@ public enum MemoryPolicyLoader {
             return false
         }
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar.timeZone = .gmt
         let components = value.split(separator: "-").compactMap { Int($0) }
         guard components.count == 3 else { return false }
         let date = DateComponents(

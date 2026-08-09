@@ -1,10 +1,7 @@
 import Foundation
 #if canImport(Darwin)
-import Darwin
+@preconcurrency import Darwin
 #endif
-
-// strictswift:file-ignore hardcoded-secrets
-// This file contains format strings and benchmark identifiers, not secrets
 
 /// Performance metrics for analysis operations
 public struct PerformanceMetrics: Sendable, Codable {
