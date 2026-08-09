@@ -26,7 +26,7 @@ public enum ReviewDocumentLoader {
     }
 
     public static func loadPolicy(from url: URL) throws -> ReviewPolicy {
-        let source = try String(contentsOf: url, encoding: .utf8)
+        let source = try loadControlSource(from: url)
         try rejectUnknownKeys(
             source,
             allowed: [
@@ -100,7 +100,7 @@ public enum ReviewDocumentLoader {
     }
 
     public static func loadSpecification(from url: URL) throws -> FeatureSpecification {
-        let source = try String(contentsOf: url, encoding: .utf8)
+        let source = try loadControlSource(from: url)
         try rejectUnknownKeys(
             source,
             allowed: [
@@ -192,6 +192,22 @@ public enum ReviewDocumentLoader {
         }
     }
 
+    private static func loadControlSource(from url: URL) throws -> String {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.control
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw ReviewError.invalidDocument("document exceeds 2 MiB")
+        }
+        guard let source = String(data: data, encoding: .utf8) else {
+            throw ReviewError.invalidDocument("document must be UTF-8")
+        }
+        return source
+    }
+
     private static func rejectUnknownKeys(
         _ source: String,
         allowed: [String: Set<String>]
@@ -257,7 +273,15 @@ public enum ReviewArtifactLoader {
     /// decoded, canonical representation is used as the recursive key schema so a
     /// misspelled nested field cannot silently disappear during ingestion.
     private static func strictDecode<T: Codable>(from url: URL) throws -> T {
-        let data = try Data(contentsOf: url)
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.evidenceOrState
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw ReviewError.invalidDocument("artifact exceeds 64 MiB")
+        }
         let value = try JSONDecoder().decode(T.self, from: data)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

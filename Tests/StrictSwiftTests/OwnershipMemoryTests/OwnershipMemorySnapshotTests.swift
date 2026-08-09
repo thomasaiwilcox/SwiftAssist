@@ -157,6 +157,80 @@ final class OwnershipMemorySnapshotTests: XCTestCase {
         XCTAssertEqual(edge.lifecycleCompleteness, .conservative)
         XCTAssertTrue(edge.detail?.contains("backing-storage") == true)
     }
+
+    func testStoredPropertyClassificationUsesSpecificOwnershipTypeIdentifiers() async throws {
+        let fixture = try Fixture(source: """
+        struct NonCancellableState {}
+
+        final class StorageOwner {
+            let immutableRaw: UnsafeRawBufferPointer
+            let mutableRaw: UnsafeMutableRawBufferPointer
+            let typedPointer: UnsafePointer<UInt8>
+            let opaquePointer: OpaquePointer
+            let state: NonCancellableState
+            var cancellables: Set<AnyCancellable> = []
+            let bytes: MutableSpan<UInt8>
+            let prioritizedTask = Task(priority: nil) {}
+        }
+        """)
+        defer { fixture.remove() }
+
+        let workspace = try await WorkspaceLoader().load(projectRoot: fixture.root)
+        let snapshot = OwnershipMemorySnapshotBuilder().build(from: workspace)
+        func kind(_ property: String) -> OwnershipNodeKind? {
+            snapshot.nodes(matching: "StorageOwner.\(property)").first?.kind
+        }
+
+        XCTAssertEqual(kind("immutableRaw"), .rawBuffer)
+        XCTAssertEqual(kind("mutableRaw"), .rawBuffer)
+        XCTAssertEqual(kind("typedPointer"), .pointer)
+        XCTAssertEqual(kind("opaquePointer"), .pointer)
+        XCTAssertEqual(kind("state"), .storedProperty)
+        XCTAssertEqual(kind("cancellables"), .subscription)
+        XCTAssertEqual(kind("bytes"), .lifetimeView)
+        XCTAssertEqual(kind("prioritizedTask"), .task)
+    }
+
+    func testInspectorRejectsInvalidLimitsAndHandlesOverflowingEdgeBound() async throws {
+        let fixture = try Fixture(source: """
+        final class Owner {
+            lazy var callback: () -> Void = { self.run() }
+            func run() {}
+        }
+        """)
+        defer { fixture.remove() }
+
+        let workspace = try await WorkspaceLoader().load(projectRoot: fixture.root)
+        let snapshot = OwnershipMemorySnapshotBuilder().build(from: workspace)
+        let inspector = OwnershipMemoryInspector()
+
+        XCTAssertThrowsError(try inspector.inspect(
+            subject: "Owner",
+            kind: .retention,
+            in: snapshot,
+            maximumItems: 0
+        )) { error in
+            XCTAssertEqual(error as? WorkspaceError, .invalidMaximumItems(0))
+        }
+        XCTAssertThrowsError(try inspector.inspect(
+            subject: "Owner",
+            kind: .retention,
+            in: snapshot,
+            maximumDepth: 0
+        )) { error in
+            XCTAssertEqual(error as? WorkspaceError, .invalidMaximumDepth(0))
+        }
+
+        let packet = try inspector.inspect(
+            subject: "Owner",
+            kind: .retention,
+            in: snapshot,
+            maximumItems: .max,
+            maximumDepth: .max
+        )
+        XCTAssertEqual(packet.retentionPaths.count, 1)
+        XCTAssertFalse(packet.edges.isEmpty)
+    }
 }
 
 private struct Fixture {
@@ -175,6 +249,7 @@ private struct Fixture {
     }
 
     func remove() {
+        // best-effort: fixture teardown must not replace the test result
         try? FileManager.default.removeItem(at: root)
     }
 }

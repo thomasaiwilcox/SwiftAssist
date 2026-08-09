@@ -9,7 +9,7 @@ final class LSPContractTests: XCTestCase {
         )
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
+            await removeTemporaryItem(at: root)
         }
         let source = root.appendingPathComponent("Fixture.swift")
         let sourceText = "func read(_ value: Int?) -> Int {\n    value!\n}\n"
@@ -39,8 +39,8 @@ final class LSPContractTests: XCTestCase {
                             "safety": ["enabled": true, "severity": "warning"],
                         ],
                         "thresholds": [
-                            "maxFileLines": 300,
-                            "maxFunctionLines": 80,
+                            "maxFileLines": 2,
+                            "maxFunctionLines": 2,
                             "maxCyclomaticComplexity": 12,
                         ],
                     ],
@@ -68,6 +68,11 @@ final class LSPContractTests: XCTestCase {
                     "position": ["line": 1, "character": 5],
                 ],
             ],
+            [
+                "jsonrpc": "2.0",
+                "method": "textDocument/didClose",
+                "params": ["textDocument": ["uri": source.absoluteString]],
+            ],
             ["jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": NSNull()],
             ["jsonrpc": "2.0", "method": "exit", "params": NSNull()],
         ]
@@ -87,6 +92,7 @@ final class LSPContractTests: XCTestCase {
         )
         try assertInitializeResponse(in: messages)
         try assertDiagnostics(in: messages)
+        try assertDiagnosticsCleared(in: messages)
         try assertHoverResponse(in: messages)
         XCTAssertNotNil(message(id: 3, in: messages))
     }
@@ -108,6 +114,8 @@ final class LSPContractTests: XCTestCase {
             $0["code"] as? String == "force-unwrap"
         })
         XCTAssertEqual((forceUnwrap["severity"] as? NSNumber)?.intValue, 2)
+        XCTAssertNotNil(diagnostics.first { $0["code"] as? String == "file-length" })
+        XCTAssertNotNil(diagnostics.first { $0["code"] as? String == "function-length" })
     }
 
     private func assertHoverResponse(in messages: [[String: Any]]) throws {
@@ -118,6 +126,17 @@ final class LSPContractTests: XCTestCase {
         XCTAssertTrue(markdown.contains("Force Unwrap"))
         XCTAssertTrue(markdown.contains("Severity:** Warning"))
         XCTAssertTrue(markdown.contains("Suggested Fixes"))
+    }
+
+    private func assertDiagnosticsCleared(in messages: [[String: Any]]) throws {
+        let notifications = messages.filter {
+            $0["method"] as? String == "textDocument/publishDiagnostics"
+        }
+        XCTAssertTrue(try notifications.contains { notification in
+            let params = try XCTUnwrap(notification["params"] as? [String: Any])
+            let diagnostics = try XCTUnwrap(params["diagnostics"] as? [[String: Any]])
+            return diagnostics.isEmpty
+        })
     }
 
     private func message(id: Int, in messages: [[String: Any]]) -> [String: Any]? {

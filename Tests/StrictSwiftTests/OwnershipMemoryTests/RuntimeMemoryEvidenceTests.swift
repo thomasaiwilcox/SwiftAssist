@@ -37,7 +37,12 @@ final class RuntimeMemoryEvidenceTests: XCTestCase {
             rawArtifacts: valid.rawArtifacts,
             privacy: valid.privacy
         )
-        XCTAssertThrowsError(try RuntimeMemoryEvidenceStore.validate(invalidSummary))
+        XCTAssertEqual(
+            validationError(invalidSummary),
+            .invalidManifest(
+                "metric 'peak-footprint-bytes' summary does not match raw samples"
+            )
+        )
 
         let unsafePrivacy = RuntimeMemoryEvidenceManifest(
             producer: valid.producer,
@@ -53,7 +58,13 @@ final class RuntimeMemoryEvidenceTests: XCTestCase {
                 containsEnvironmentDump: true
             )
         )
-        XCTAssertThrowsError(try RuntimeMemoryEvidenceStore.validate(unsafePrivacy))
+        XCTAssertEqual(
+            validationError(unsafePrivacy),
+            .invalidManifest(
+                "durable runtime evidence must be redacted and contain no user data, "
+                    + "raw addresses, or environment dump"
+            )
+        )
 
         let url = try write(valid)
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -86,6 +97,52 @@ final class RuntimeMemoryEvidenceTests: XCTestCase {
         XCTAssertThrowsError(try RuntimeMemoryEvidenceStore.load(from: url)) { error in
             XCTAssertTrue(error.localizedDescription.contains("scenario.serialNumber"))
         }
+    }
+
+    func testRejectsInvalidScenarioRootOutcomeAndArtifactTrustBoundaries() {
+        let valid = makeManifest(samples: [1, 2, 3])
+        let scenario = valid.scenario
+        let invalidScenario = RuntimeMemoryScenarioIdentity(
+            id: scenario.id,
+            version: 0,
+            fixtureSHA256: scenario.fixtureSHA256,
+            sourceSnapshotSHA256: scenario.sourceSnapshotSHA256,
+            buildArtifactSHA256: scenario.buildArtifactSHA256,
+            configuration: scenario.configuration,
+            operatingSystem: scenario.operatingSystem,
+            architecture: scenario.architecture,
+            deviceClass: scenario.deviceClass,
+            launchState: scenario.launchState,
+            cacheState: scenario.cacheState,
+            warmupIterations: scenario.warmupIterations,
+            measuredIterations: scenario.measuredIterations
+        )
+        let invalidRoot = RuntimeRetainedRootObservation(
+            id: "retained-root",
+            typeNameSHA256: "unhashed-type",
+            rootKind: "global",
+            retainedBytes: -1
+        )
+        let invalidOutcome = RuntimeMemoryOutcome(
+            completed: true,
+            memoryPressureEvents: -1,
+            processTerminated: false
+        )
+        let invalidManifests = [
+            replacing(valid, scenario: invalidScenario),
+            replacing(valid, retainedRoots: [invalidRoot]),
+            replacing(valid, outcome: invalidOutcome),
+            replacing(valid, rawArtifacts: []),
+        ]
+
+        XCTAssertEqual(invalidManifests.map(validationError), [
+            .invalidManifest("scenario version and iteration counts are invalid"),
+            .invalidManifest(
+                "retained-root records require hashed types and non-negative bytes"
+            ),
+            .invalidManifest("memoryPressureEvents must not be negative"),
+            .invalidManifest("at least one bounded raw artifact identity is required"),
+        ])
     }
 
     func testComparisonIsMatchedAndRefusesEnvironmentDrift() {
@@ -198,6 +255,38 @@ final class RuntimeMemoryEvidenceTests: XCTestCase {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(value).write(to: url)
         return url
+    }
+
+    private func replacing(
+        _ manifest: RuntimeMemoryEvidenceManifest,
+        scenario: RuntimeMemoryScenarioIdentity? = nil,
+        retainedRoots: [RuntimeRetainedRootObservation]? = nil,
+        outcome: RuntimeMemoryOutcome? = nil,
+        rawArtifacts: [RuntimeMemoryRawArtifact]? = nil
+    ) -> RuntimeMemoryEvidenceManifest {
+        RuntimeMemoryEvidenceManifest(
+            producer: manifest.producer,
+            producerVersion: manifest.producerVersion,
+            scenario: scenario ?? manifest.scenario,
+            metrics: manifest.metrics,
+            retainedRoots: retainedRoots ?? manifest.retainedRoots,
+            outcome: outcome ?? manifest.outcome,
+            rawArtifacts: rawArtifacts ?? manifest.rawArtifacts,
+            privacy: manifest.privacy
+        )
+    }
+
+    private func validationError(
+        _ manifest: RuntimeMemoryEvidenceManifest
+    ) -> RuntimeMemoryEvidenceError? {
+        do {
+            try RuntimeMemoryEvidenceStore.validate(manifest)
+            return nil
+        } catch let error as RuntimeMemoryEvidenceError {
+            return error
+        } catch {
+            return .invalidManifest("unexpected error: \(error)")
+        }
     }
 
     private func hash(_ value: String) -> String {

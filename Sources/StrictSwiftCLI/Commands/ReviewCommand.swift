@@ -268,10 +268,9 @@ private struct ReviewChangeCommand: AsyncParsableCommand {
         }
         let benchmarks = try benchmarkRun.map { path -> ReviewBenchmarkReference in
             let url = resolve(path, root: root)
-            let data = try Data(contentsOf: url)
             return ReviewBenchmarkReference(
                 path: WorkspaceLoader.relativePath(url, from: root),
-                sha256: ReviewArtifactIdentity.sha256(data),
+                sha256: try SHA256Digest.hexDigest(contentsOf: url),
                 run: try AgentBenchmarkRun.load(from: url)
             )
         }
@@ -589,7 +588,10 @@ private struct HealthComparisonAgentPacket: Encodable {
 }
 
 private func decodeHealth(from url: URL) throws -> RepositoryHealthReport {
-    let data = try Data(contentsOf: url)
+    let data = try BoundedFileReader.read(
+        from: url,
+        maximumBytes: StructuredDocumentLimits.evidenceOrState
+    )
     guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
           let format = object["format"] as? String else {
         throw ValidationError("Health input must be a JSON object with a format field.")

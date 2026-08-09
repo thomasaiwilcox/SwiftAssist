@@ -1,6 +1,5 @@
 import Foundation
 import SwiftParser
-import SwiftSyntax
 
 public struct TestChallengeRequest: Sendable {
     public enum TestMode: String, Sendable { case full, selected }
@@ -90,19 +89,9 @@ private extension TestChallengeEngine {
         let protectActiveWrites: Bool
     }
 
-    struct Candidate {
-        let operatorID: String
-        let path: String
-        let line: Int
-        let startOffset: Int
-        let endOffset: Int
-        let original: String
-        let replacement: String
-    }
-
     struct ChallengeContext {
         let root: URL
-        let candidates: [Candidate]
+        let candidates: [TestMutationCandidate]
         let operatorRegistrySHA256: String
         let testScopeSHA256: String
     }
@@ -173,12 +162,11 @@ private extension TestChallengeEngine {
         for delta in changedSwift {
             let fileURL = try confinedChangedFileURL(delta.path, root: root)
             guard let expected = delta.afterSHA256 else { continue }
-            let data = try Data(contentsOf: fileURL)
-            guard SHA256Digest.hexDigest(data) == expected else {
+            guard try SHA256Digest.hexDigest(contentsOf: fileURL) == expected else {
                 throw ReviewError.invalidRequest("review artifact is stale for '\(delta.path)'")
             }
         }
-        let candidates = Array(try mutationCandidates(
+        let candidates = Array(try TestMutationCandidateFinder.candidates(
             root: root,
             paths: changedSwift.map(\.path),
             selectedOperators: selectedOperators
@@ -318,7 +306,7 @@ private extension TestChallengeEngine {
     }
 
     func executeMutation(
-        _ candidate: Candidate,
+        _ candidate: TestMutationCandidate,
         request: TestChallengeRequest,
         context: ChallengeContext
     ) throws -> MutationExecution {
@@ -400,7 +388,10 @@ private extension TestChallengeEngine {
         )
     }
 
-    func applyMutation(_ candidate: Candidate, in root: URL) throws -> ReviewCommandRecord {
+    func applyMutation(
+        _ candidate: TestMutationCandidate,
+        in root: URL
+    ) throws -> ReviewCommandRecord {
         let url = try confinedChangedFileURL(candidate.path, root: root)
         var data = try Data(contentsOf: url)
         guard candidate.startOffset >= 0,
@@ -497,7 +488,7 @@ private extension TestChallengeEngine {
     }
 
     func mutationResult(
-        _ candidate: Candidate,
+        _ candidate: TestMutationCandidate,
         outcome: ReviewMutationOutcome,
         commands: [ReviewCommandRecord],
         detail: String
@@ -524,31 +515,6 @@ private extension TestChallengeEngine {
         default:
             "The test command timed out."
         }
-    }
-
-    func mutationCandidates(
-        root: URL,
-        paths: [String],
-        selectedOperators: Set<String>
-    ) throws -> [Candidate] {
-        var result: [Candidate] = []
-        for path in paths.sorted() {
-            let file = try SourceFile(url: root.appendingPathComponent(path))
-            let collector = MutationShapeCollector(selectedOperators: selectedOperators)
-            collector.walk(file.tree)
-            for site in collector.sites {
-                let location = file.cachedLocationConverter.location(
-                    for: AbsolutePosition(utf8Offset: site.startOffset)
-                )
-                result.append(Candidate(
-                    operatorID: site.operatorID, path: path, line: location.line,
-                    startOffset: site.startOffset, endOffset: site.endOffset,
-                    original: site.original, replacement: site.replacement
-                ))
-            }
-        }
-        return result.sorted { ($0.path, $0.line, $0.startOffset, $0.operatorID) <
-            ($1.path, $1.line, $1.startOffset, $1.operatorID) }
     }
 
     func testCommands(root: URL, request: TestChallengeRequest) throws -> [BoundTestCommand] {
@@ -670,7 +636,7 @@ private extension TestChallengeEngine {
         values.keys.sorted().map { ReviewExecutionOutput(sha256: $0, content: values[$0] ?? "") }
     }
 
-    func mutationID(_ candidate: Candidate) -> String {
+    func mutationID(_ candidate: TestMutationCandidate) -> String {
         SHA256Digest.hexDigest(
             "\(candidate.path)|\(candidate.startOffset)|\(candidate.operatorID)|\(candidate.replacement)"
         )
@@ -686,7 +652,7 @@ private extension TestChallengeEngine {
             }.map(\.path))
             for artifact in request.review.linkedArtifacts where artifact.kind == "transformation-plan" {
                 let paths = Set(artifact.affectedPaths)
-                if !testPaths.intersection(paths).isEmpty,
+                if !testPaths.isDisjoint(with: paths),
                    paths.contains(where: { !$0.hasPrefix("Tests/") }) {
                     values.append(
                         "Evidence \(evidence.id) selects a test generated from the same validated transformation lineage as production source; the execution is accepted but is not independent product-behaviour proof."
@@ -807,159 +773,5 @@ private extension TestChallengeEngine {
             components.append("runner|swiftpm-default")
         }
         return SHA256Digest.hexDigest(components.joined(separator: "\n"))
-    }
-}
-
-struct MutationShapeSite {
-    let operatorID: String
-    let startOffset: Int
-    let endOffset: Int
-    let original: String
-    let replacement: String
-}
-
-struct MutationPhaseObservation: Equatable {
-    let exitCode: Int32
-    let timedOut: Bool
-}
-
-enum MutationOutcomeClassifier {
-    /// Returns nil only when parsing and building succeeded but tests have not
-    /// run yet. This keeps compiler failures out of the killed count.
-    static func outcome(
-        parseFailed: Bool,
-        build: MutationPhaseObservation?,
-        tests: [MutationPhaseObservation]?
-    ) -> ReviewMutationOutcome? {
-        if parseFailed { return .invalid }
-        guard let build else { return nil }
-        if build.timedOut { return .timedOut }
-        if build.exitCode != 0 { return .invalid }
-        guard let tests else { return nil }
-        if tests.contains(where: \.timedOut) { return .timedOut }
-        if tests.contains(where: { $0.exitCode != 0 }) { return .killed }
-        return tests.isEmpty ? .unassessable : .survived
-    }
-}
-
-/// Collects only explicitly supported SwiftSyntax shapes. There is deliberately
-/// no source-text or regular-expression fallback for structural operators.
-final class MutationShapeCollector: SyntaxVisitor {
-    let selectedOperators: Set<String>
-    var sites: [MutationShapeSite] = []
-
-    init(selectedOperators: Set<String>) {
-        self.selectedOperators = selectedOperators
-        super.init(viewMode: .sourceAccurate)
-    }
-
-    override func visit(_ node: BooleanLiteralExprSyntax) -> SyntaxVisitorContinueKind {
-        guard selectedOperators.contains("boolean-literal") else { return .visitChildren }
-        let original = node.literal.text
-        guard original == "true" || original == "false" else { return .visitChildren }
-        append("boolean-literal", syntax: Syntax(node), replacement: original == "true" ? "false" : "true")
-        return .skipChildren
-    }
-
-    override func visit(_ node: InfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
-        if selectedOperators.contains("comparison-boundary"),
-           let binary = node.operator.as(BinaryOperatorExprSyntax.self) {
-            let token = binary.operator
-            let replacement: String?
-            switch token.text {
-            case ">": replacement = ">="
-            case ">=": replacement = ">"
-            case "<": replacement = "<="
-            case "<=": replacement = "<"
-            default: replacement = nil
-            }
-            if let replacement {
-                append("comparison-boundary", syntax: Syntax(token), replacement: replacement)
-            }
-        }
-        if selectedOperators.contains("state-transition"),
-           node.operator.as(AssignmentExprSyntax.self) != nil,
-           isStandaloneExpression(Syntax(node)) {
-            append("state-transition", syntax: Syntax(node), replacement: "()")
-            return .skipChildren
-        }
-        return .visitChildren
-    }
-
-    override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
-        let elements = Array(node.elements)
-        if selectedOperators.contains("comparison-boundary") {
-            for element in elements {
-                guard let binary = element.as(BinaryOperatorExprSyntax.self) else { continue }
-                let replacement: String?
-                switch binary.operator.text {
-                case ">": replacement = ">="
-                case ">=": replacement = ">"
-                case "<": replacement = "<="
-                case "<=": replacement = "<"
-                default: replacement = nil
-                }
-                if let replacement {
-                    append("comparison-boundary", syntax: Syntax(binary.operator), replacement: replacement)
-                }
-            }
-        }
-        if selectedOperators.contains("state-transition"),
-           elements.contains(where: { $0.is(AssignmentExprSyntax.self) }),
-           isStandaloneExpression(Syntax(node)) {
-            append("state-transition", syntax: Syntax(node), replacement: "()")
-            return .skipChildren
-        }
-        return .visitChildren
-    }
-
-    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        guard selectedOperators.contains("emitted-event"),
-              isStandaloneExpression(Syntax(node)) else { return .visitChildren }
-        let callee = node.calledExpression.trimmedDescription
-        let leaf = callee.split(separator: ".").last.map(String.init) ?? callee
-        guard ["emit", "send", "yield"].contains(leaf) else { return .visitChildren }
-        append("emitted-event", syntax: Syntax(node), replacement: "()")
-        return .skipChildren
-    }
-
-    override func visit(_ node: ReturnStmtSyntax) -> SyntaxVisitorContinueKind {
-        guard let expression = node.expression else { return .visitChildren }
-        if selectedOperators.contains("empty-collection-return"),
-           let array = expression.as(ArrayExprSyntax.self), !array.elements.isEmpty {
-            append("empty-collection-return", syntax: Syntax(expression), replacement: "[]")
-            return .skipChildren
-        }
-        if selectedOperators.contains("nil-optional-return"),
-           let call = expression.as(FunctionCallExprSyntax.self) {
-            let callee = call.calledExpression.trimmedDescription
-            if callee == "Optional.some" || callee == ".some" || callee.hasSuffix(".some") {
-                append("nil-optional-return", syntax: Syntax(expression), replacement: "nil")
-                return .skipChildren
-            }
-        }
-        return .visitChildren
-    }
-
-    private func isStandaloneExpression(_ syntax: Syntax) -> Bool {
-        var current = syntax.parent
-        while let value = current {
-            if value.is(CodeBlockItemSyntax.self) { return true }
-            if value.is(ReturnStmtSyntax.self) || value.is(ConditionElementSyntax.self) ||
-                value.is(FunctionCallExprSyntax.self) || value.is(InfixOperatorExprSyntax.self) {
-                return false
-            }
-            current = value.parent
-        }
-        return false
-    }
-
-    private func append(_ operatorID: String, syntax: Syntax, replacement: String) {
-        let start = syntax.positionAfterSkippingLeadingTrivia.utf8Offset
-        let end = syntax.endPositionBeforeTrailingTrivia.utf8Offset
-        sites.append(MutationShapeSite(
-            operatorID: operatorID, startOffset: start, endOffset: end,
-            original: syntax.trimmedDescription, replacement: replacement
-        ))
     }
 }

@@ -7,7 +7,7 @@ final class CLIInspectionContractTests: XCTestCase {
             .appendingPathComponent("swiftassist-cli-streams-\(UUID().uuidString)")
         let sources = root.appendingPathComponent("Sources/App")
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { await removeTemporaryItem(at: root) }
 
         let source = sources.appendingPathComponent("App.swift")
         try "public struct App {}\n".write(to: source, atomically: true, encoding: .utf8)
@@ -64,7 +64,7 @@ final class CLIInspectionContractTests: XCTestCase {
             at: root.appendingPathComponent("Sources/App"),
             withIntermediateDirectories: true
         )
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { await removeTemporaryItem(at: root) }
         try "public struct Item { public let id: Int }\n".write(
             to: root.appendingPathComponent("Sources/App/Item.swift"),
             atomically: true,
@@ -88,6 +88,173 @@ final class CLIInspectionContractTests: XCTestCase {
         XCTAssertEqual((context["reviewPolicy"] as? [String: Any])?["format"] as? String, "swiftassist-review-policy")
     }
 
+    func testInspectHelpPublishesEveryRegisteredQueryFamily() throws {
+        let process = Process()
+        process.executableURL = try swiftAssistExecutable()
+        process.arguments = ["inspect", "--help"]
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        try process.run()
+        process.waitUntilExit()
+
+        let output = String(
+            decoding: stdout.fileHandleForReading.readDataToEndOfFile(),
+            as: UTF8.self
+        )
+        let diagnostics = String(
+            decoding: stderr.fileHandleForReading.readDataToEndOfFile(),
+            as: UTF8.self
+        )
+        XCTAssertEqual(process.terminationStatus, 0, diagnostics)
+        for command in [
+            "symbol", "references", "construction-sites", "conformers",
+            "representations", "tests-for", "impact", "context", "provenance",
+            "ownership", "retention", "memory", "copies", "allocation",
+            "unsafe-boundaries",
+        ] {
+            XCTAssertTrue(output.contains("  \(command)"), "Missing inspect command: \(command)\n\(output)")
+        }
+    }
+
+    func testInspectOverflowRejectsBeforeWritingAndHumanOutputPreservesCompleteArtifact() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-cli-inspect-budget-\(UUID().uuidString)")
+        let sources = root.appendingPathComponent("Sources/App")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        addTeardownBlock { await removeTemporaryItem(at: root) }
+
+        let references = (0..<80).map { "    _ = Item() // \($0)" }.joined(separator: "\n")
+        try """
+        public struct Item {}
+        func exerciseItems() {
+        \(references)
+        }
+        """.write(
+            to: sources.appendingPathComponent("Item.swift"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let structured = Process()
+        structured.executableURL = try swiftAssistExecutable()
+        structured.arguments = [
+            "inspect", "references", "Item", "Sources",
+            "--format", "json",
+            "--budget-bytes", "256",
+            "--max-items", "100",
+        ]
+        structured.currentDirectoryURL = root
+        let structuredOutput = Pipe()
+        let structuredError = Pipe()
+        structured.standardOutput = structuredOutput
+        structured.standardError = structuredError
+        try structured.run()
+        structured.waitUntilExit()
+
+        XCTAssertEqual(structured.terminationStatus, 1)
+        XCTAssertEqual(
+            structuredOutput.fileHandleForReading.readDataToEndOfFile().count,
+            0
+        )
+        let structuredDiagnostics = String(
+            decoding: structuredError.fileHandleForReading.readDataToEndOfFile(),
+            as: UTF8.self
+        )
+        XCTAssertTrue(
+            structuredDiagnostics.contains("cannot contain the continuation reference"),
+            structuredDiagnostics
+        )
+        XCTAssertFalse(structuredDiagnostics.contains("use at least 256 bytes"))
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: root.appendingPathComponent(".swiftassist").path
+            ),
+            "A rejected CLI report must not leave an artifact behind"
+        )
+
+        let process = Process()
+        process.executableURL = try swiftAssistExecutable()
+        process.arguments = [
+            "inspect", "references", "Item", "Sources",
+            "--format", "human",
+            "--budget-bytes", "256",
+            "--max-items", "100",
+        ]
+        process.currentDirectoryURL = root
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        try process.run()
+        process.waitUntilExit()
+
+        let output = stdout.fileHandleForReading.readDataToEndOfFile()
+        let error = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertEqual(process.terminationStatus, 0, error)
+        XCTAssertLessThanOrEqual(output.count, 256)
+
+        let notice = String(decoding: output, as: UTF8.self)
+        let prefix = "Output exceeded the byte budget. Complete JSON: "
+        XCTAssertTrue(notice.hasPrefix(prefix), notice)
+        let path = String(notice.dropFirst(prefix.count).dropLast())
+        let complete = try readTestArtifact(from: root.appendingPathComponent(path))
+
+        let report = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: complete) as? [String: Any]
+        )
+        XCTAssertEqual(report["query"] as? String, "Item")
+        XCTAssertEqual(report["kind"] as? String, "references")
+        XCTAssertEqual((report["references"] as? [[String: Any]])?.count, 80)
+    }
+
+    func testInspectRejectsInvalidItemLimitsBeforeExecutingTheQuery() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-cli-inspect-limit-\(UUID().uuidString)")
+        let sources = root.appendingPathComponent("Sources/App")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        addTeardownBlock { await removeTemporaryItem(at: root) }
+        try "final class Item {}\n".write(
+            to: sources.appendingPathComponent("Item.swift"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let commands = [
+            ["inspect", "references", "Item", "Sources", "--max-items=-1", "--format", "json"],
+            ["inspect", "ownership", "Item", "Sources", "--max-items", "0", "--format", "json"],
+        ]
+        for arguments in commands {
+            let process = Process()
+            process.executableURL = try swiftAssistExecutable()
+            process.arguments = arguments
+            process.currentDirectoryURL = root
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.standardOutput = stdout
+            process.standardError = stderr
+            try process.run()
+            process.waitUntilExit()
+
+            XCTAssertEqual(process.terminationReason, .exit, "Command terminated by signal: \(arguments)")
+            XCTAssertNotEqual(process.terminationStatus, 0)
+            XCTAssertEqual(stdout.fileHandleForReading.readDataToEndOfFile().count, 0)
+            let diagnostic = String(
+                decoding: stderr.fileHandleForReading.readDataToEndOfFile(),
+                as: UTF8.self
+            )
+            XCTAssertTrue(
+                diagnostic.contains("--max-items must be greater than zero."),
+                diagnostic
+            )
+            XCTAssertFalse(diagnostic.contains("Report budget"), diagnostic)
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: root.appendingPathComponent(".swiftassist").path)
+        )
+    }
+
     func testRetentionInspectionReportsStaticCycleWithHonestAuthority() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiftassist-cli-retention-\(UUID().uuidString)")
@@ -99,7 +266,7 @@ final class CLIInspectionContractTests: XCTestCase {
             at: root.appendingPathComponent(".swiftassist"),
             withIntermediateDirectories: true
         )
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { await removeTemporaryItem(at: root) }
         try """
         final class TaskOwner {
             var task: Task<Void, Never>?
@@ -172,7 +339,7 @@ final class CLIInspectionContractTests: XCTestCase {
                 withIntermediateDirectories: true
             )
         }
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { await removeTemporaryItem(at: root) }
         try "struct Before {}\n".write(
             to: before.appendingPathComponent("Sources/App/Value.swift"),
             atomically: true, encoding: .utf8

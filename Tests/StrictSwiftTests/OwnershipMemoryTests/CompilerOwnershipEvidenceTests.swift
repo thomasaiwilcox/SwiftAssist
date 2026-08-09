@@ -65,7 +65,7 @@ final class CompilerOwnershipEvidenceTests: XCTestCase {
         XCTAssertEqual(manifest.invocations[0].argumentsSHA256, SHA256Digest.hexDigest(arguments))
         XCTAssertEqual(
             manifest.invocations[0].artifactSHA256,
-            SHA256Digest.hexDigest(try Data(contentsOf: artifactURL))
+            try SHA256Digest.hexDigest(contentsOf: artifactURL)
         )
         XCTAssertEqual(manifest.invocations[0].sources[0].sha256, fixture.sourceHash)
         XCTAssertEqual(manifest.facts.count, 1)
@@ -142,6 +142,64 @@ final class CompilerOwnershipEvidenceTests: XCTestCase {
         ) { error in
             XCTAssertTrue(error.localizedDescription.contains("facts[0].inventedCount"))
         }
+    }
+
+    func testRejectsUnboundCoverageAndFactLocationsAtTrustBoundaries() throws {
+        let projectRoot = URL(fileURLWithPath: "/virtual/Project")
+        let sourceFile = SourceFile(
+            url: projectRoot.appendingPathComponent("Sources/App/App.swift"),
+            source: "func run() {}\n"
+        )
+        let valid = makeManifest(sourceHash: sourceFile.contentSHA256)
+        let unknownInvocationCoverage = CompilerOwnershipEvidenceManifest(
+            producer: valid.producer,
+            invocations: valid.invocations,
+            coverage: [
+                CompilerOwnershipInvocationCoverage(
+                    invocationId: "compile-Unknown-release-arm64",
+                    functions: valid.coverage[0].functions
+                ),
+            ],
+            facts: []
+        )
+        let factWithoutCoverage = CompilerOwnershipEvidenceManifest(
+            producer: valid.producer,
+            invocations: valid.invocations,
+            coverage: [],
+            facts: valid.facts
+        )
+        let fact = valid.facts[0]
+        let factOutsideInvocation = CompilerOwnershipEvidenceManifest(
+            producer: valid.producer,
+            invocations: valid.invocations,
+            coverage: valid.coverage,
+            facts: [
+                CompilerOwnershipFact(
+                    invocationId: fact.invocationId,
+                    functionIdentity: fact.functionIdentity,
+                    declarationUSR: fact.declarationUSR,
+                    factKind: fact.factKind,
+                    siteIdentity: fact.siteIdentity,
+                    file: "Sources/Other/Other.swift",
+                    line: fact.line,
+                    column: fact.column
+                ),
+            ]
+        )
+
+        let errors = [unknownInvocationCoverage, factWithoutCoverage, factOutsideInvocation].map {
+            validationError($0, projectRoot: projectRoot, sourceFiles: [sourceFile])
+        }
+        XCTAssertEqual(errors, [
+            .invalidManifest(
+                "coverage references unknown invocation 'compile-Unknown-release-arm64'"
+            ),
+            .invalidManifest("fact is not backed by declared invocation/function coverage"),
+            .invalidManifest(
+                "fact source 'Sources/Other/Other.swift' is outside invocation "
+                    + "'compile-App-release-arm64'"
+            ),
+        ])
     }
 
     func testComparisonRequiresMatchedBuildIdentityAndReportsSiteDeltas() {
@@ -263,6 +321,26 @@ final class CompilerOwnershipEvidenceTests: XCTestCase {
 
     private func hash(_ value: String) -> String {
         SHA256Digest.hexDigest(value)
+    }
+
+    private func validationError(
+        _ manifest: CompilerOwnershipEvidenceManifest,
+        projectRoot: URL,
+        sourceFiles: [SourceFile]
+    ) -> CompilerOwnershipEvidenceError? {
+        do {
+            _ = try CompilerOwnershipEvidenceStore(
+                manifest: manifest,
+                manifestSHA256: hash("manifest"),
+                projectRoot: projectRoot,
+                sourceFiles: sourceFiles
+            )
+            return nil
+        } catch let error as CompilerOwnershipEvidenceError {
+            return error
+        } catch {
+            return .invalidManifest("unexpected error: \(error)")
+        }
     }
 
     private func encode<T: Encodable>(_ value: T, to url: URL) throws {
