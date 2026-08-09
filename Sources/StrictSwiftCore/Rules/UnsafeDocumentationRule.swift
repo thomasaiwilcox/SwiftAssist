@@ -56,13 +56,11 @@ public final class UnsafeDocumentationRule: Rule {
 private final class UnsafeDocumentationVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
     let operations: Set<String>
-    let sourceLines: [Substring]
     var violations: [Violation] = []
 
     init(sourceFile: SourceFile, operations: Set<String>) {
         self.sourceFile = sourceFile
         self.operations = operations
-        self.sourceLines = sourceFile.source().split(separator: "\n", omittingEmptySubsequences: false)
         super.init(viewMode: .sourceAccurate)
     }
 
@@ -424,15 +422,6 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
     /// Checks for an exact `// SAFETY: explanation` on the immediately
     /// preceding physical line. Blank lines and same-line comments do not count.
     private func hasSafetyComment<T: SyntaxProtocol>(_ node: T) -> Bool {
-        let operationLine = sourceFile.location(of: node).line
-        guard operationLine > 1, operationLine - 2 < sourceLines.count else { return false }
-        var comment = sourceLines[operationLine - 2].trimmingCharacters(in: .whitespaces)
-        guard comment.hasPrefix("//") else { return false }
-        comment.removeFirst(2)
-        comment = comment.trimmingCharacters(in: .whitespaces)
-        guard comment.uppercased().hasPrefix("SAFETY:") else { return false }
-        return !comment.dropFirst("SAFETY:".count)
-            .trimmingCharacters(in: .whitespaces)
-            .isEmpty
+        SafetyRationaleDetector.rationale(before: node, in: sourceFile) != nil
     }
 }

@@ -53,6 +53,8 @@ final class ForceCastRuleTests: XCTestCase {
         let violations = try await analyzeTemporarySource(with: ForceCastRule(), source: source)
 
         XCTAssertEqual(violations.count, 1, "Only an explicit StrictSwift suppression may disable the rule")
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertEqual(violations.first?.context["documentationStatus"], "documented")
     }
 
     func testDetectsMultipleForceCasts() async throws {

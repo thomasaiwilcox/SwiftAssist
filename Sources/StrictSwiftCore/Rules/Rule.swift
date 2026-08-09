@@ -298,6 +298,16 @@ public final class AnalysisContext: @unchecked Sendable {
         sourceState.annotations()
     }
 
+    /// Syntax-derived names of types declaring a standard Collection-family
+    /// conformance anywhere in the selected source set.
+    func collectionConformingTypeNames() -> Set<String> {
+        sourceState.collectionConformers()
+    }
+
+    func assertionHelperNames(for sourceFile: SourceFile) -> Set<String> {
+        sourceState.assertionHelpers(for: sourceFile)
+    }
+
     func temporaryPathEvidence() -> TemporaryPathProjectEvidence {
         sourceState.sharedTemporaryPathEvidence()
     }

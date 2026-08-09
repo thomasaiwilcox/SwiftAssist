@@ -64,10 +64,25 @@ private final class ForceTryVisitor: SyntaxVisitor {
         for fix in fixes {
             builder = builder.addStructuredFix(fix)
         }
+        builder = documentedDisposition(for: node, builder: builder)
         
         violations.append(builder.build())
 
         return .visitChildren
+    }
+
+    private func documentedDisposition(
+        for node: TryExprSyntax,
+        builder: ViolationBuilder
+    ) -> ViolationBuilder {
+        guard let rationale = SafetyRationaleDetector.rationale(before: node, in: sourceFile) else {
+            return builder
+        }
+        return builder
+            .addContext(key: "documentationStatus", value: "documented")
+            .addSupportingContext(key: "safetyRationale", value: rationale.text)
+            .addSupportingContext(key: "safetyRationaleKind", value: rationale.kind)
+            .advisory(reason: "An adjacent rationale documents the invariant behind this force try.")
     }
     
     /// Generates structured fixes for a force try expression

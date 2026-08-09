@@ -25,7 +25,12 @@ final class SwiftPMDiagnosticCLIContractTests: XCTestCase {
             CompilerEvidenceManifest.self,
             from: readTestArtifact(from: evidenceURL)
         )
-        XCTAssertEqual(manifest.invocations.map(\.moduleName), ["StrictSwiftCore"])
+        XCTAssertEqual(Set(manifest.invocations.map(\.moduleName)), ["StrictSwiftCore"])
+        XCTAssertEqual(manifest.invocations.count, 2)
+        XCTAssertEqual(
+            Set(manifest.invocations.map(\.id).compactMap { $0.split(separator: "-").last }),
+            ["module", "sil"]
+        )
         XCTAssertEqual(manifest.coverage.map(\.ruleId), [
             "actor-isolation", "api-availability", "data-race", "deprecated-api",
             "exclusive-access", "global-state", "main-thread-ui", "mutable-static",

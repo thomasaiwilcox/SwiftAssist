@@ -628,7 +628,24 @@ extension Configuration {
                 duplication: RuleConfiguration(severity: .warning)
             ),
             include: ["Sources/", "Tests/"],
-            exclude: ["**/.build/**", "**/*.generated.swift"]
+            exclude: ["**/.build/**", "**/*.generated.swift"],
+            advanced: AdvancedConfiguration(
+                ruleSettings: Dictionary(uniqueKeysWithValues: [
+                    "fatal-error", "force-unwrap", "force-try", "force-cast",
+                    "unsafe-documentation", "unimplemented-code",
+                ].map { ruleID in
+                    (ruleID, RuleSpecificConfiguration(ruleId: ruleID, severity: .warning))
+                }),
+                thresholds: ThresholdConfiguration(
+                    maxCyclomaticComplexity: 10,
+                    maxMethodLength: 100,
+                    maxTypeComplexity: 100,
+                    maxNestingDepth: 5,
+                    maxParameterCount: 8,
+                    maxPropertyCount: 20,
+                    maxFileLength: 800
+                )
+            )
         )
     }
 

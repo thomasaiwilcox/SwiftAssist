@@ -81,11 +81,26 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
         // Add context for the expression
         builder = builder.addContext(key: "expression", value: expression)
         builder = builder.addContext(key: "bindingName", value: bindingName)
+        builder = documentedDisposition(for: node, builder: builder)
 
         violations.append(builder.build())
 
         // Nested force unwraps are distinct policy violations.
         return .visitChildren
+    }
+
+    private func documentedDisposition(
+        for node: ForceUnwrapExprSyntax,
+        builder: ViolationBuilder
+    ) -> ViolationBuilder {
+        guard let rationale = SafetyRationaleDetector.rationale(before: node, in: sourceFile) else {
+            return builder
+        }
+        return builder
+            .addContext(key: "documentationStatus", value: "documented")
+            .addSupportingContext(key: "safetyRationale", value: rationale.text)
+            .addSupportingContext(key: "safetyRationaleKind", value: rationale.kind)
+            .advisory(reason: "An adjacent rationale documents the invariant behind this force unwrap.")
     }
 
     /// Generate a valid, source-derived binding name without treating an

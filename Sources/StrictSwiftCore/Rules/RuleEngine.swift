@@ -226,12 +226,13 @@ public actor RuleEngine: Sendable {
             on: sourceFile,
             in: context
         )
+        let unsuppressed = Self.removingSuppressedFindings(
+            violations,
+            analyzedFile: sourceFile,
+            context: context
+        )
         return ViolationOrdering.deduplicated(
-            Self.removingSuppressedFindings(
-                violations,
-                analyzedFile: sourceFile,
-                context: context
-            )
+            Self.coalescingUnsafeDocumentation(unsuppressed)
         )
     }
 
@@ -337,6 +338,11 @@ public actor RuleEngine: Sendable {
             .map(\.rawValue)
             .sorted()
             .joined(separator: ",")
+        let evidence: EvidenceTier = descriptor.evidence == .deterministic &&
+            violation.evidence == .advisory &&
+            violation.supportingContext["advisoryReason"] != nil
+            ? .advisory
+            : descriptor.evidence
         return Violation(
             ruleId: descriptor.id,
             category: descriptor.category,
@@ -349,11 +355,11 @@ public actor RuleEngine: Sendable {
                 ? violation.structuredFixes.filter { $0.safety == .reviewRequired }
                 : [],
             context: violation.context,
-            evidence: descriptor.evidence,
+            evidence: evidence,
             provenance: violation.provenance == .syntax
                 ? descriptor.provenance
                 : violation.provenance,
-            gateable: descriptor.gateable,
+            gateable: evidence == .deterministic,
             matchedConstruct: violation.matchedConstruct ?? sourceLine(
                 for: violation,
                 analyzedFile: analyzedFile,
@@ -366,6 +372,77 @@ public actor RuleEngine: Sendable {
             sourceRole: violation.sourceRole ?? analyzedFile.sourceRole,
             targetName: violation.targetName ?? analyzedFile.targetName
         )
+    }
+
+    /// A force operation and its missing-documentation policy describe one
+    /// source decision. Keep the dedicated force rule as the stable identity
+    /// and fold the documentation detail into it. If the force rule is disabled
+    /// or suppressed, the standalone documentation finding remains visible.
+    private static func coalescingUnsafeDocumentation(
+        _ violations: [Violation]
+    ) -> [Violation] {
+        let primaryRuleByOperation = [
+            "force-unwrap": "force-unwrap",
+            "force-try": "force-try",
+            "force-cast": "force-cast",
+            "force_cast": "force-cast",
+        ]
+        var result = violations
+        var removed = Set<Int>()
+
+        for (documentationIndex, documentation) in violations.enumerated()
+        where documentation.ruleId == "unsafe-documentation" {
+            guard let operation = documentation.context["operation"],
+                  let primaryRule = primaryRuleByOperation[operation],
+                  let primaryIndex = result.firstIndex(where: {
+                      $0.ruleId == primaryRule &&
+                          $0.location.file == documentation.location.file &&
+                          $0.location.line == documentation.location.line &&
+                          $0.location.column == documentation.location.column
+                  }) else {
+                continue
+            }
+
+            let primary = result[primaryIndex]
+            var context = primary.context
+            context["documentationStatus"] = "missing"
+            context["documentationRule"] = "unsafe-documentation"
+            var supportingContext = primary.supportingContext
+            for (key, value) in documentation.supportingContext
+            where supportingContext[key] == nil {
+                supportingContext[key] = value
+            }
+            let documentationFix = "Add an adjacent safety or invariant rationale explaining why the force operation cannot fail"
+            var fixes = primary.suggestedFixes
+            if !fixes.contains(documentationFix) { fixes.append(documentationFix) }
+
+            result[primaryIndex] = Violation(
+                ruleId: primary.ruleId,
+                category: primary.category,
+                severity: primary.severity,
+                message: primary.message + " No adjacent safety rationale was found.",
+                location: primary.location,
+                relatedLocations: primary.relatedLocations,
+                suggestedFixes: fixes,
+                structuredFixes: primary.structuredFixes,
+                context: context,
+                evidence: primary.evidence,
+                provenance: primary.provenance,
+                gateable: primary.gateable,
+                matchedConstruct: primary.matchedConstruct,
+                supportingContext: supportingContext,
+                duplication: primary.duplication,
+                recomposition: primary.recomposition,
+                stableIdentityKey: primary.stableIdentityKey,
+                sourceRole: primary.sourceRole,
+                targetName: primary.targetName
+            )
+            removed.insert(documentationIndex)
+        }
+
+        return result.enumerated().compactMap { index, violation in
+            removed.contains(index) ? nil : violation
+        }
     }
 
     private static func removingSuppressedFindings(

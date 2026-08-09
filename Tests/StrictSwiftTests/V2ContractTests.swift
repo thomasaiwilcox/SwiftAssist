@@ -542,6 +542,45 @@ final class V2ContractTests: XCTestCase {
                 )
             )
         }
+        XCTAssertThrowsError(try loadYAML("""
+        schema: 2
+        advanced:
+          ruleSettings:
+            assertion-coverage:
+              parameters:
+                assertionFunctionNames:
+                  - verify.snapshot
+        """)) { error in
+            XCTAssertEqual(
+                error as? ConfigurationError,
+                .invalidRuleOptionValue(
+                    ruleId: "assertion-coverage",
+                    option: "assertionFunctionNames",
+                    expected: "unqualified Swift function identifiers"
+                )
+            )
+        }
+    }
+
+    func testSchemaV2AcceptsConfiguredAssertionFunctionNames() throws {
+        let configuration = try loadYAML("""
+        schema: 2
+        advanced:
+          ruleSettings:
+            assertion-coverage:
+              parameters:
+                assertionFunctionNames:
+                  - verifySnapshot
+                  - expectEqualSequences
+        """)
+
+        XCTAssertEqual(
+            configuration.configuration(for: "assertion-coverage").parameter(
+                "assertionFunctionNames",
+                defaultValue: [String]()
+            ),
+            ["verifySnapshot", "expectEqualSequences"]
+        )
     }
 
     func testSchemaV2RejectsUnknownKeysThroughoutNestedConfiguration() {

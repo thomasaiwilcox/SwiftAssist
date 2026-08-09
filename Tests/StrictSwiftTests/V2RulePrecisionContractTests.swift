@@ -184,8 +184,9 @@ extension V2ContractTests {
                 argument: 1
             )!
             """
-        XCTAssertEqual(findings.count, 2)
-        XCTAssertTrue(findings.allSatisfy { $0.matchedConstruct == expected })
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(findings.first?.matchedConstruct, expected)
+        XCTAssertEqual(findings.first?.context["documentationStatus"], "missing")
     }
 
     func testConfiguredProjectPoliciesUseExactMappingsAndEdges() async throws {

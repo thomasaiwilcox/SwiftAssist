@@ -21,6 +21,16 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         return await rule.analyze(sourceFile, in: context)
     }
 
+    private func analyzeForceUnwrapWithEngine(_ source: String) async throws -> [Violation] {
+        let (tempDir, sourceFile) = try makeTemporarySourceFixture(source: source)
+        defer { removeTemporarySourceFixture(at: tempDir) }
+        let configuration = Configuration.loadCritical()
+        let context = AnalysisContext(configuration: configuration, projectRoot: tempDir)
+        context.addSourceFile(sourceFile)
+        let engine = try RuleEngine(rules: [ForceUnwrapRule(), UnsafeDocumentationRule()])
+        return await engine.analyze(sourceFile, in: context, configuration: configuration)
+    }
+
     // MARK: - Force Unwrap Tests
 
     func testDetectsForceUnwrapWithoutComment() async throws {
@@ -51,6 +61,148 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         let violations = try await analyze(source)
 
         XCTAssertEqual(violations.count, 0)
+    }
+
+    func testAllowsForceUnwrapWithAdjacentInvariantRationale() async throws {
+        let source = """
+        func example() {
+            let value: Int? = 42
+            // The value is guaranteed non-nil by the initializer above.
+            let result = value!
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testDirectiveDoesNotHideAdjacentInvariantRationale() async throws {
+        let source = """
+        func example() {
+            let value: Int? = 42
+            // swift-format-ignore: NeverForceUnwrap
+            // The value is always non-nil at this point.
+            let result = value!
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testMeaninglessAdjacentCommentDoesNotCountAsRationale() async throws {
+        let source = """
+        func example() {
+            let value: Int? = 42
+            // Fetch the value.
+            let result = value!
+        }
+        """
+
+        let violations = try await analyze(source)
+
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testRecognizesConcreteInvariantRationalePhrases() async throws {
+        let rationales = [
+            "Chunks are never empty, so `.first!` is safe.",
+            "The previous line established that both values are non-`nil`.",
+            "Non-empty check above.",
+            "`element` has a nil check above.",
+            "This is always at most `upperBound` due to the guard above.",
+            "The indices differ, so `position != endIndex`.",
+        ]
+
+        for rationale in rationales {
+            let violations = try await analyze("""
+            func example() {
+                let value: Int? = 42
+                // \(rationale)
+                let result = value!
+            }
+            """)
+            XCTAssertTrue(violations.isEmpty, rationale)
+        }
+    }
+
+    func testBroadWordsAloneDoNotCountAsSafetyRationale() async throws {
+        let comments = [
+            "This is only temporary.",
+            "This always crashes in debug.",
+            "Cannot fix this today.",
+            "This is safe.",
+            "This is guaranteed to be fast.",
+        ]
+
+        for comment in comments {
+            let violations = try await analyze("""
+            func example() {
+                let value: Int? = 42
+                // \(comment)
+                let result = value!
+            }
+            """)
+            XCTAssertEqual(violations.count, 1, comment)
+        }
+    }
+
+    func testGuaranteedSuccessfulOperationCountsAsSafetyRationale() async throws {
+        let violations = try await analyze("""
+        func example() throws {
+            // The bundled fixture is guaranteed to decode successfully.
+            try! dangerousOperation()
+        }
+        """)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testPriorBoundaryCheckCountsAsSafetyRationale() async throws {
+        let violations = try await analyze("""
+        func example(limit: Index) {
+            // At start of function, `limit <= index`, and checked for
+            // `limit == endIndex`.
+            consume(
+                offsetBy: -1,
+                limitedBy: limit.inner!
+            )
+        }
+        """)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testEngineCoalescesMissingDocumentationIntoForceFinding() async throws {
+        let violations = try await analyzeForceUnwrapWithEngine("""
+        func example() {
+            let value: Int? = 42
+            let result = value!
+        }
+        """)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.ruleId, "force-unwrap")
+        XCTAssertEqual(violations.first?.context["documentationStatus"], "missing")
+        XCTAssertTrue(violations.first?.gateable == true)
+    }
+
+    func testEngineDowngradesDocumentedForceFindingToAdvisory() async throws {
+        let violations = try await analyzeForceUnwrapWithEngine("""
+        func example() {
+            let value: Int? = 42
+            // The value is guaranteed non-nil by construction.
+            let result = value!
+        }
+        """)
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.ruleId, "force-unwrap")
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertFalse(violations.first?.gateable ?? true)
+        XCTAssertEqual(violations.first?.context["documentationStatus"], "documented")
     }
 
     // MARK: - Force Try Tests
