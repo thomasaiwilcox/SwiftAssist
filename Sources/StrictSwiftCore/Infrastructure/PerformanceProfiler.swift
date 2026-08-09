@@ -1,6 +1,6 @@
 import Foundation
 #if canImport(Darwin)
-import Darwin
+@preconcurrency import Darwin
 #endif
 
 /// Performance metrics for analysis operations
