@@ -53,9 +53,18 @@ public struct TransformationPolicy: Codable, Hashable, Sendable {
         guard let url = names.map({ root.appendingPathComponent($0) }).first(where: {
             FileManager.default.fileExists(atPath: $0.path)
         }) else { return TransformationPolicy() }
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.control
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw TransformationError.invalidIntent("transformation policy exceeds 2 MiB")
+        }
         let policy = try YAMLDecoder().decode(
             TransformationPolicy.self,
-            from: Data(contentsOf: url)
+            from: data
         )
         guard policy.schema == currentSchema,
               ["swiftassist-transformation-policy", "strictswift-transformation-policy"].contains(policy.format),

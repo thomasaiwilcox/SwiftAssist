@@ -146,6 +146,120 @@ final class OwnershipMemoryRecipeTests: XCTestCase {
         ))
     }
 
+    func testClearTransientStorageValidatesAndRendersDeclaredLifecyclePolicy() async throws {
+        let fixture = try Fixture(source: """
+        final class Importer {
+            var importBuffer: [Int] = []
+            func importFinished() {}
+        }
+        """)
+        defer { fixture.remove() }
+        let snapshot = try await WorkspaceLoader().load(projectRoot: fixture.root)
+        func intent(action: String, capacity: String) -> TransformationIntent {
+            makeIntent(
+                id: "clear-import-buffer",
+                recipe: "clear-transient-storage-at-lifecycle@1",
+                values: [
+                    "site": .object([
+                        "path": .string("Sources/App/Fixture.swift"),
+                        "anchor": .string("func importFinished() {"),
+                        "indentation": .string("        "),
+                    ]),
+                    "storage": .object([
+                        "property": .string("importBuffer"),
+                        "action": .string(action),
+                        "capacity": .string(capacity),
+                    ]),
+                    "lifecycle": .object(["event": .string("importFinished")]),
+                    "ownership": .string("in-place"),
+                ]
+            )
+        }
+
+        let draft = try BoundedOwnershipMemoryRecipe.clearTransientStorage.plan(
+            intent: intent(action: "remove-all", capacity: "retain"),
+            snapshot: snapshot,
+            configuration: .default,
+            policy: TransformationPolicy()
+        )
+        XCTAssertTrue(try XCTUnwrap(draft.operations.first?.newContent).contains(
+            "importBuffer.removeAll(keepingCapacity: true)"
+        ))
+
+        assertInvalidIntent("storage.action must be 'nil' or 'remove-all'") {
+            try BoundedOwnershipMemoryRecipe.clearTransientStorage.plan(
+                intent: intent(action: "discard", capacity: "release"),
+                snapshot: snapshot,
+                configuration: .default,
+                policy: TransformationPolicy()
+            )
+        }
+        assertInvalidIntent("storage.capacity must be 'release' or 'retain'") {
+            try BoundedOwnershipMemoryRecipe.clearTransientStorage.plan(
+                intent: intent(action: "remove-all", capacity: "reuse"),
+                snapshot: snapshot,
+                configuration: .default,
+                policy: TransformationPolicy()
+            )
+        }
+    }
+
+    func testBoundCacheStorageRequiresCompletePolicyAndRendersDeclaredLimits() async throws {
+        let fixture = try Fixture(source: """
+        final class SearchStore {
+            let searchCache = NSCache<NSString, NSData>()
+            init() {}
+        }
+        """)
+        defer { fixture.remove() }
+        let snapshot = try await WorkspaceLoader().load(projectRoot: fixture.root)
+        func intent(includePolicy: Bool) -> TransformationIntent {
+            var cache: [String: IntentValue] = [
+                "property": .string("searchCache"),
+                "maximumCount": .integer(100),
+                "maximumCostBytes": .integer(4096),
+            ]
+            if includePolicy {
+                cache["eviction"] = .string("cost-and-count")
+                cache["memoryPressure"] = .string("clear")
+            }
+            return makeIntent(
+                id: "bound-search-cache",
+                recipe: "bound-cache-storage@1",
+                values: [
+                    "site": .object([
+                        "path": .string("Sources/App/Fixture.swift"),
+                        "anchor": .string("init() {"),
+                        "indentation": .string("        "),
+                    ]),
+                    "cache": .object(cache),
+                    "ownership": .string("in-place"),
+                ]
+            )
+        }
+
+        assertInvalidIntent(
+            "cache.property, cache.eviction, and cache.memoryPressure are required"
+        ) {
+            try BoundedOwnershipMemoryRecipe.boundCacheStorage.plan(
+                intent: intent(includePolicy: false),
+                snapshot: snapshot,
+                configuration: .default,
+                policy: TransformationPolicy()
+            )
+        }
+
+        let draft = try BoundedOwnershipMemoryRecipe.boundCacheStorage.plan(
+            intent: intent(includePolicy: true),
+            snapshot: snapshot,
+            configuration: .default,
+            policy: TransformationPolicy()
+        )
+        let source = try XCTUnwrap(draft.operations.first?.newContent)
+        XCTAssertTrue(source.contains("searchCache.countLimit = 100"))
+        XCTAssertTrue(source.contains("searchCache.totalCostLimit = 4096"))
+    }
+
     func testTaskOwnershipRecipeAddsOnlyDeclaredLifecycleStatements() async throws {
         let fixture = try Fixture(source: """
         final class Importer {
@@ -206,7 +320,7 @@ final class OwnershipMemoryRecipeTests: XCTestCase {
     }
 
     func testTaskOwnershipRecipeReturnsTypedMissingDecisions() async throws {
-        let fixture = try Fixture(source: "final class Importer { var task: Task<Void, Never>? }\n")
+        let fixture = try Fixture(source: "struct Unrelated {}\n")
         defer { fixture.remove() }
         let snapshot = try await WorkspaceLoader().load(projectRoot: fixture.root)
         let intent = makeIntent(
@@ -235,8 +349,49 @@ final class OwnershipMemoryRecipeTests: XCTestCase {
 
         XCTAssertEqual(draft.assessment, .decisionsRequired)
         XCTAssertTrue(draft.operations.isEmpty)
-        XCTAssertTrue(draft.decisions.contains { $0.id == "capture.self" })
-        XCTAssertTrue(draft.decisions.contains { $0.id == "lifecycle.replacementPolicy" })
+        XCTAssertEqual(draft.decisions.map(\.id), [
+            "lifecycle.cancellationSites",
+            "lifecycle.clearingSites",
+            "lifecycle.replacementPolicy",
+            "execution.detached",
+            "execution.inheritActor",
+            "execution.resultConsumer",
+            "execution.errorConsumer",
+            "capture.self",
+            "capture.rationale",
+            "verification.tests",
+            "verification.requireRetentionChainReview",
+        ])
+    }
+
+    func testTaskOwnershipRecipeIsAnAutomaticNoOpWhenLifecycleStatementsExist() async throws {
+        let fixture = try Fixture(source: """
+        final class Importer {
+            var task: Task<Void, Never>?
+
+            func start() {
+                task?.cancel()
+                task = Task { self.finished() }
+            }
+
+            func cancel() { task?.cancel() }
+            func finished() { task = nil }
+            func failed() { task = nil }
+        }
+        """)
+        defer { fixture.remove() }
+        let snapshot = try await WorkspaceLoader().load(projectRoot: fixture.root)
+
+        let draft = try EstablishTaskOwnershipRecipe().plan(
+            intent: completeTaskIntent(),
+            snapshot: snapshot,
+            configuration: .default,
+            policy: TransformationPolicy()
+        )
+
+        XCTAssertEqual(draft.assessment, .automatic)
+        XCTAssertTrue(draft.operations.isEmpty)
+        XCTAssertTrue(draft.approvals.isEmpty)
     }
 
     func testModernOwnershipMilestoneReturnsDecisionsThenRemainsReadOnly() async throws {
@@ -350,6 +505,22 @@ final class OwnershipMemoryRecipeTests: XCTestCase {
             values: all
         )
     }
+
+    private func assertInvalidIntent<T>(
+        _ expectedDetail: String,
+        operation: () throws -> T,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        do {
+            _ = try operation()
+            XCTFail("Expected invalid intent: \(expectedDetail)", file: file, line: line)
+        } catch let error as TransformationError {
+            XCTAssertEqual(error, .invalidIntent(expectedDetail), file: file, line: line)
+        } catch {
+            XCTFail("Unexpected error: \(error)", file: file, line: line)
+        }
+    }
 }
 
 private struct Fixture {
@@ -366,5 +537,8 @@ private struct Fixture {
         try source.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    func remove() { try? FileManager.default.removeItem(at: root) }
+    func remove() {
+        // best-effort: fixture teardown must not replace the test result
+        try? FileManager.default.removeItem(at: root)
+    }
 }

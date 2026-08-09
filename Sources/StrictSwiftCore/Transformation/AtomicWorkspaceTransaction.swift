@@ -9,7 +9,7 @@ private struct TransformationJournalEntry: Codable {
     let permissions: Int?
 }
 
-private struct TransformationJournal: Codable {
+private struct TransformationJournal: Codable, ProjectBoundTransactionJournal {
     let schema: Int
     let projectRoot: String
     let projectRootSHA256: String
@@ -58,6 +58,7 @@ enum CampaignTransaction {
                 backupDirectory: backupDirectory
             )
         } catch {
+            // best-effort: preparation failed before publication, so only its private journal remains
             try? FileManager.default.removeItem(at: journalDirectory)
             throw error
         }
@@ -79,33 +80,42 @@ enum CampaignTransaction {
             try FileManager.default.removeItem(at: journalDirectory)
             return operations.map(\.id)
         } catch {
-            try? restore(journal: journal, directory: journalDirectory)
-            throw TransformationError.transactionFailed(error.localizedDescription)
+            let publicationError = error
+            do {
+                try restore(journal: journal, directory: journalDirectory)
+            } catch {
+                throw TransformationError.transactionFailed(
+                    "publication failed: \(publicationError.localizedDescription); " +
+                        "rollback also failed: \(error.localizedDescription)"
+                )
+            }
+            throw TransformationError.transactionFailed(publicationError.localizedDescription)
         }
     }
 
     static func recover(projectRoot: URL) throws -> Bool {
         let root = projectRoot.resolvingSymlinksInPath().standardizedFileURL
         let directory = root.appendingPathComponent(".swiftassist/transactions/active")
-        let journalURL = directory.appendingPathComponent("journal.json")
-        guard FileManager.default.fileExists(atPath: journalURL.path) else {
-            if FileManager.default.fileExists(atPath: directory.path) {
-                try FileManager.default.removeItem(at: directory)
-                return true
-            }
+        let journalURL: URL
+        switch try TransactionJournalReader.locate(in: directory) {
+        case .absent:
             return false
+        case .discardedPreparation:
+            return true
+        case .journal(let locatedURL):
+            journalURL = locatedURL
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let journal = try decoder.decode(
+        let journal = try TransactionJournalReader.read(
             TransformationJournal.self,
-            from: Data(contentsOf: journalURL)
+            from: journalURL,
+            policy: TransactionJournalReadPolicy(
+                expectedSchema: 1,
+                expectedProjectRoot: root,
+                oversizedMessage: "journal exceeds 64 MiB",
+                invalidBindingMessage: "journal does not belong to this project",
+                failure: TransformationError.transactionFailed
+            )
         )
-        guard journal.schema == 1,
-              journal.projectRoot == root.path,
-              journal.projectRootSHA256 == SHA256Digest.hexDigest(root.path) else {
-            throw TransformationError.transactionFailed("journal does not belong to this project")
-        }
         switch journal.status {
         case .prepared, .complete:
             try FileManager.default.removeItem(at: directory)
@@ -216,26 +226,22 @@ enum CampaignTransaction {
     private static func restore(journal: TransformationJournal, directory: URL) throws {
         let root = URL(fileURLWithPath: journal.projectRoot)
         let backups = directory.appendingPathComponent("backups")
-        for entry in journal.entries.reversed() {
-            let url = try containedURL(entry.path, root: root, allowMissing: true)
-            if entry.existed {
-                guard let backup = entry.backupFile else {
-                    throw TransformationError.transactionFailed("missing backup for '\(entry.path)'")
-                }
-                let data = try Data(contentsOf: backups.appendingPathComponent(backup))
-                if let expected = entry.originalSHA256,
-                   SHA256Digest.hexDigest(data) != expected {
-                    throw TransformationError.transactionFailed("backup hash mismatch for '\(entry.path)'")
-                }
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: url, options: .atomic)
-                if let permissions = entry.permissions {
-                    try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
-                }
-            } else if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
-            }
-        }
+        try TransactionBackupRestorer.restore(
+            entries: journal.entries.reversed().map {
+                TransactionBackupRestoreEntry(
+                    path: $0.path,
+                    existed: $0.existed,
+                    originalSHA256: $0.originalSHA256,
+                    backupFile: $0.backupFile,
+                    permissions: $0.permissions
+                )
+            },
+            backupDirectory: backups,
+            destinationURL: {
+                try containedURL($0, root: root, allowMissing: true)
+            },
+            failure: TransformationError.transactionFailed
+        )
         try FileManager.default.removeItem(at: directory)
     }
 

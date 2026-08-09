@@ -59,7 +59,7 @@ final class TransformationPlanAuthorityTests: XCTestCase {
         XCTAssertEqual(plan.approvals.map(\.id), ["stored-property-policy"])
 
         var object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: planURL)) as? [String: Any]
+            JSONSerialization.jsonObject(with: readTestArtifact(from: planURL)) as? [String: Any]
         )
         object["approvals"] = []
         try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])

@@ -105,11 +105,14 @@ private struct OpportunitiesApproveCommand: ParsableCommand {
         )
         try opportunityWriteImmutableData(data, to: outputURL, projectRoot: root)
         try recordSignedDecision(
-            id: "candidate-approved-\(stored.value.id)-v\(stored.value.version)",
-            kind: .candidateDesignApproved,
-            topic: stored.value.topic,
-            assessmentSHA256: stored.sha256,
-            rationale: "Signed approval of exact candidate assessment \(stored.sha256).",
+            try .lifecycle(
+                id: "candidate-approved-\(stored.value.id)-v\(stored.value.version)",
+                kind: .candidateDesignApproved,
+                topic: stored.value.topic,
+                assessmentSHA256: stored.sha256,
+                supersedesEventSHA256: nil,
+                rationale: "Signed approval of exact candidate assessment \(stored.sha256)."
+            ),
             signerValues: signer
         )
         print("Approved candidate assessment \(stored.sha256)\nPath: \(outputURL.path)")
@@ -189,7 +192,12 @@ private struct OpportunitiesRecordCommand: ParsableCommand {
             temporaryRequest = url
             requestURL = url
         }
-        defer { temporaryRequest.map { try? FileManager.default.removeItem(at: $0) } }
+        defer {
+            if let temporaryRequest {
+                // best-effort: the UUID-scoped request is disposable after ledger ingestion
+                try? FileManager.default.removeItem(at: temporaryRequest)
+            }
+        }
         let stored = try ledger.recordObservation(
             requestURL: requestURL,
             outputURL: output.map { opportunityResolve($0, root: root) }
@@ -602,7 +610,7 @@ func opportunityWriteImmutableData(
     )
     if FileManager.default.fileExists(atPath: outputURL.path) {
         try opportunityRequireRegularNonSymlink(outputURL)
-        guard try Data(contentsOf: outputURL) == data else {
+        guard try FileContentVerifier.contentsOfFile(at: outputURL, equalTo: data) else {
             throw OpportunityDocumentError.ledgerConflict(
                 "immutable artifact already exists with different bytes"
             )
@@ -612,13 +620,16 @@ func opportunityWriteImmutableData(
     let staging = outputURL.deletingLastPathComponent().appendingPathComponent(
         ".\(outputURL.lastPathComponent).\(UUID().uuidString).staging"
     )
-    defer { try? FileManager.default.removeItem(at: staging) }
+    defer {
+        // best-effort: the unique staging inode is never an authoritative artifact
+        try? FileManager.default.removeItem(at: staging)
+    }
     try data.write(to: staging, options: .atomic)
     do {
         try FileManager.default.linkItem(at: staging, to: outputURL)
     } catch CocoaError.fileWriteFileExists {
         try opportunityRequireRegularNonSymlink(outputURL)
-        guard try Data(contentsOf: outputURL) == data else {
+        guard try FileContentVerifier.contentsOfFile(at: outputURL, equalTo: data) else {
             throw OpportunityDocumentError.ledgerConflict(
                 "immutable artifact already exists with different bytes"
             )

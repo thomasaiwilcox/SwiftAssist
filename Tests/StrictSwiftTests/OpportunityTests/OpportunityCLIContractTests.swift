@@ -143,36 +143,6 @@ final class OpportunityCLIContractTests: XCTestCase {
 
     }
 
-    private func runCLI(
-        _ arguments: [String],
-        in workingDirectory: URL
-    ) throws -> (status: Int32, stdout: Data, stderr: String) {
-        let executable = Bundle(for: Self.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("swiftassist")
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = workingDirectory
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-        try process.run()
-        process.waitUntilExit()
-        return (
-            process.terminationStatus,
-            stdout.fileHandleForReading.readDataToEndOfFile(),
-            String(
-                data: stderr.fileHandleForReading.readDataToEndOfFile(),
-                encoding: .utf8
-            ) ?? ""
-        )
-    }
-
     private func jsonObject(_ data: Data) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }

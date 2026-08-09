@@ -258,7 +258,7 @@ final class ImplementedRecipeScenarioTests: XCTestCase {
                 continue
             }
             if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-                hashes[relative] = SHA256Digest.hexDigest(try Data(contentsOf: canonicalURL))
+                hashes[relative] = try SHA256Digest.hexDigest(contentsOf: canonicalURL)
             }
         }
         return hashes

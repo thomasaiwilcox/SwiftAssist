@@ -94,22 +94,7 @@ struct EstablishTaskOwnershipRecipe: TransformationRecipe {
     ) throws -> TransformationDraft {
         let missing = missingDecisions(intent)
         if !missing.isEmpty {
-            return TransformationDraft(
-                assessment: .decisionsRequired,
-                ownership: .inPlace,
-                operations: [],
-                decisions: missing,
-                manualExtensionPoints: ["No task ownership source operation is authorised until every lifecycle decision is supplied."],
-                gaps: [TransformationGap(
-                    id: "task-ownership-decisions",
-                    category: .decisionRequired,
-                    source: .recipe,
-                    summary: "Stored task ownership is semantic product policy.",
-                    potentiallyRecipeAddressable: true,
-                    relatedDecisionIDs: missing.map(\.id),
-                    recommendedAction: .provideDecision
-                )]
-            )
+            return decisionsRequired(missing)
         }
         let request = try Request(intent)
         let (file, _) = try SyntaxRecipeSupport.exactSource(
@@ -121,40 +106,77 @@ struct EstablishTaskOwnershipRecipe: TransformationRecipe {
         guard !policy.isProtected(path) else {
             return blocked("Target source '\(path)' is protected.", assessment: .protected)
         }
+        let locator: TaskOwnershipSourceLocator
+        switch validatePlanningEvidence(request: request, file: file, snapshot: snapshot) {
+        case let .ready(validatedLocator):
+            locator = validatedLocator
+        case let .refused(reason):
+            return blocked(reason)
+        }
+        let operations = try lifecycleOperations(
+            request: request,
+            locator: locator,
+            file: file,
+            path: path
+        )
+        return lifecycleDraft(operations: operations)
+    }
+
+    private func decisionsRequired(
+        _ decisions: [TransformationDecisionRequest]
+    ) -> TransformationDraft {
+        TransformationDraft(
+            assessment: .decisionsRequired,
+            ownership: .inPlace,
+            operations: [],
+            decisions: decisions,
+            manualExtensionPoints: ["No task ownership source operation is authorised until every lifecycle decision is supplied."],
+            gaps: [TransformationGap(
+                id: "task-ownership-decisions",
+                category: .decisionRequired,
+                source: .recipe,
+                summary: "Stored task ownership is semantic product policy.",
+                potentiallyRecipeAddressable: true,
+                relatedDecisionIDs: decisions.map(\.id),
+                recommendedAction: .provideDecision
+            )]
+        )
+    }
+
+    private func validatePlanningEvidence(
+        request: Request,
+        file: SourceFile,
+        snapshot: WorkspaceSnapshot
+    ) -> PlanningReadiness {
         let locator = TaskOwnershipSourceLocator(owner: request.owner, sourceFile: file)
         locator.walk(file.tree)
         guard locator.taskProperties.contains(request.property) else {
-            return blocked("\(request.owner).\(request.property) is not an exact stored Task property.")
+            return .refused("\(request.owner).\(request.property) is not an exact stored Task property.")
         }
-        let requiredMethods = Set(
-            [request.creationSite, request.resultConsumer, request.errorConsumer] +
-                request.cancellationSites + request.clearingSites
-        )
-        let missingMethods = requiredMethods.subtracting(locator.methods.keys)
+        let missingMethods = request.requiredMethods.subtracting(locator.methods.keys)
         guard missingMethods.isEmpty else {
-            return blocked("Task ownership intent references missing member(s): \(missingMethods.sorted().joined(separator: ", ")).")
+            return .refused(
+                "Task ownership intent references missing member(s): \(missingMethods.sorted().joined(separator: ", "))."
+            )
         }
 
         let ownership = OwnershipMemorySnapshotBuilder().build(from: snapshot)
         guard let taskNode = ownership.nodes(matching: "\(request.owner).\(request.property)")
             .first(where: { $0.kind == .task }) else {
-            return blocked("The ownership snapshot cannot identify the declared stored task property.")
+            return .refused("The ownership snapshot cannot identify the declared stored task property.")
         }
         let storedClosures = ownership.outgoingEdges(from: taskNode.id)
             .filter { $0.kind == .stores }
             .compactMap { ownership.node(id: $0.destination) }
             .filter { $0.kind == .closureContext }
         guard storedClosures.count == 1, let closure = storedClosures.first else {
-            return blocked("Exactly one stored task closure must be identified for \(request.owner).\(request.property).")
+            return .refused(
+                "Exactly one stored task closure must be identified for \(request.owner).\(request.property)."
+            )
         }
         let captureKinds = Set(ownership.outgoingEdges(from: closure.id).map(\.kind))
-        let expectedCapture: OwnershipEdgeKind = switch request.capture {
-        case "strong": .capturesStrongly
-        case "weak": .capturesWeakly
-        default: .capturesUnowned
-        }
-        guard captureKinds.contains(expectedCapture) else {
-            return blocked(
+        guard captureKinds.contains(expectedCapture(for: request.capture)) else {
+            return .refused(
                 "Observed task capture does not match the explicit '\(request.capture)' decision; capture rewrites require separate result-loss and optional-access verification."
             )
         }
@@ -162,9 +184,54 @@ struct EstablishTaskOwnershipRecipe: TransformationRecipe {
         let observedDetached = creationSource.contains("Task.detached")
         guard observedDetached == request.detached,
               request.inheritActor == !request.detached else {
-            return blocked("Task creation does not match detached/actor-inheritance intent.")
+            return .refused("Task creation does not match detached/actor-inheritance intent.")
         }
+        return .ready(locator)
+    }
 
+    private func expectedCapture(for decision: String) -> OwnershipEdgeKind {
+        switch decision {
+        case "strong": .capturesStrongly
+        case "weak": .capturesWeakly
+        default: .capturesUnowned
+        }
+    }
+
+    private func lifecycleOperations(
+        request: Request,
+        locator: TaskOwnershipSourceLocator,
+        file: SourceFile,
+        path: String
+    ) throws -> [TransformationDraftOperation] {
+        let linesByMethod = lifecycleStatements(request: request, locator: locator)
+        var content = file.source()
+        for (method, lines) in linesByMethod.sorted(by: {
+            (locator.methods[$0.key]?.insertionOffset ?? 0) >
+                (locator.methods[$1.key]?.insertionOffset ?? 0)
+        }) {
+            guard let location = locator.methods[method] else { continue }
+            let insertion = lines.map { "\n\(location.bodyIndentation)\($0)" }.joined()
+            content = try SyntaxRecipeSupport.inserting(
+                insertion,
+                atUTF8Offset: location.insertionOffset,
+                in: content
+            )
+        }
+        guard content != file.source() else { return [] }
+        return [TransformationDraftOperation(
+            kind: .replace,
+            path: path,
+            expectedSHA256: file.contentSHA256,
+            newContent: content,
+            affectedSymbols: [request.owner, "\(request.owner).\(request.property)"] +
+                request.requiredMethods.sorted()
+        )]
+    }
+
+    private func lifecycleStatements(
+        request: Request,
+        locator: TaskOwnershipSourceLocator
+    ) -> [String: [String]] {
         var linesByMethod: [String: [String]] = [:]
         if request.replacementPolicy == "cancel-before-replace" {
             appendIfMissing(
@@ -190,30 +257,13 @@ struct EstablishTaskOwnershipRecipe: TransformationRecipe {
                 linesByMethod: &linesByMethod
             )
         }
+        return linesByMethod
+    }
 
-        var content = file.source()
-        for (method, lines) in linesByMethod.sorted(by: {
-            (locator.methods[$0.key]?.insertionOffset ?? 0) >
-                (locator.methods[$1.key]?.insertionOffset ?? 0)
-        }) {
-            guard let location = locator.methods[method] else { continue }
-            let insertion = lines.map { "\n\(location.bodyIndentation)\($0)" }.joined()
-            content = try SyntaxRecipeSupport.inserting(
-                insertion,
-                atUTF8Offset: location.insertionOffset,
-                in: content
-            )
-        }
-        let operations: [TransformationDraftOperation] = content == file.source() ? [] : [
-            TransformationDraftOperation(
-                kind: .replace,
-                path: path,
-                expectedSHA256: file.contentSHA256,
-                newContent: content,
-                affectedSymbols: [request.owner, "\(request.owner).\(request.property)"] + requiredMethods.sorted()
-            ),
-        ]
-        return TransformationDraft(
+    private func lifecycleDraft(
+        operations: [TransformationDraftOperation]
+    ) -> TransformationDraft {
+        TransformationDraft(
             assessment: operations.isEmpty ? .automatic : .review,
             ownership: .inPlace,
             operations: operations,
@@ -328,6 +378,11 @@ struct EstablishTaskOwnershipRecipe: TransformationRecipe {
         }
     }
 
+    private enum PlanningReadiness {
+        case ready(TaskOwnershipSourceLocator)
+        case refused(String)
+    }
+
     private struct Request {
         let owner: String
         let property: String
@@ -342,6 +397,13 @@ struct EstablishTaskOwnershipRecipe: TransformationRecipe {
         let capture: String
         let rationale: String
         let tests: [String]
+
+        var requiredMethods: Set<String> {
+            Set(
+                [creationSite, resultConsumer, errorConsumer] +
+                    cancellationSites + clearingSites
+            )
+        }
 
         init(_ intent: TransformationIntent) throws {
             guard let owner = intent.string("task.owner.symbol"),

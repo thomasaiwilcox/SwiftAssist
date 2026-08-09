@@ -124,8 +124,7 @@ struct ScaffoldDeclarativeRecipeRecipe: TransformationRecipe {
         for output in outputs {
             let url = snapshot.projectRoot.appendingPathComponent(output.key)
             if FileManager.default.fileExists(atPath: url.path) {
-                let data = try Data(contentsOf: url)
-                if SHA256Digest.hexDigest(data) != SHA256Digest.hexDigest(output.value) {
+                if try SHA256Digest.hexDigest(contentsOf: url) != SHA256Digest.hexDigest(output.value) {
                     blockers.append("Scaffold target '\(output.key)' already exists with different content.")
                 }
             } else if sources[output.key] == nil {
@@ -184,8 +183,10 @@ struct ScaffoldDeclarativeRecipeRecipe: TransformationRecipe {
             transformationClass: transformationClass
         )
         let matches = try outputs.allSatisfy { path, expected in
-            let actual = try String(contentsOf: projectRoot.appendingPathComponent(path), encoding: .utf8)
-            return actual == expected
+            try FileContentVerifier.contentsOfFile(
+                at: projectRoot.appendingPathComponent(path),
+                equalTo: Data(expected.utf8)
+            )
         }
         return TransformationRecipeVerification(
             checks: [.init(
@@ -289,7 +290,7 @@ struct ScaffoldDeclarativeRecipeRecipe: TransformationRecipe {
         guard let url = try values.first(where: { candidate in
             let resource = try candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard resource.isRegularFile == true, resource.isSymbolicLink != true else { return false }
-            return SHA256Digest.hexDigest(try Data(contentsOf: candidate)) == approvalSHA256
+            return try SHA256Digest.hexDigest(contentsOf: candidate) == approvalSHA256
         }) else {
             throw RecipeTrustError.invalidDocument("approval artifact is absent or its bytes changed")
         }

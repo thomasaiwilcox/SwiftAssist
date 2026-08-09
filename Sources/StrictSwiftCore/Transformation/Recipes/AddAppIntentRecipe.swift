@@ -1,5 +1,63 @@
 import Foundation
 
+private struct AppIntentSpecification {
+    let name: String
+    let title: String
+    let description: String
+    let parameter: String
+    let parameterType: String
+    let parameterTitle: String
+    let command: String
+    let method: String
+    let platform: String
+    let introduced: String
+    let output: String
+    let ownership: SourceOwnershipMode
+
+    init(intent: TransformationIntent) throws {
+        guard let name = intent.string("intent.name"),
+              let title = intent.string("intent.title"),
+              let description = intent.string("intent.description"),
+              let parameter = intent.string("parameter.name"),
+              let parameterType = intent.string("parameter.type"),
+              let parameterTitle = intent.string("parameter.title"),
+              let command = intent.string("command.type"),
+              let method = intent.string("command.method"),
+              let platform = intent.string("availability.platform"),
+              let introduced = intent.string("availability.introduced"),
+              let output = intent.string("output"),
+              let ownership = intent.ownership else {
+            throw TransformationError.invalidIntent("all App Intent fields are required")
+        }
+        for (value, field) in [
+            (name, "intent.name"),
+            (parameter, "parameter.name"),
+            (command, "command.type"),
+            (method, "command.method"),
+        ] {
+            try SyntaxRecipeSupport.validateIdentifier(value, field: field)
+        }
+        guard introduced.range(
+            of: #"^[0-9]+\.[0-9]+$"#,
+            options: .regularExpression
+        ) != nil else {
+            throw TransformationError.invalidIntent("availability.introduced must be major.minor")
+        }
+        self.name = name
+        self.title = title
+        self.description = description
+        self.parameter = parameter
+        self.parameterType = parameterType
+        self.parameterTitle = parameterTitle
+        self.command = command
+        self.method = method
+        self.platform = platform
+        self.introduced = introduced
+        self.output = output
+        self.ownership = ownership
+    }
+}
+
 struct AddAppIntentRecipe: TransformationRecipe {
     let descriptor = TransformationDescriptor(
         id: "add-app-intent",
@@ -69,30 +127,11 @@ struct AddAppIntentRecipe: TransformationRecipe {
         configuration: Configuration,
         policy: TransformationPolicy
     ) throws -> TransformationDraft {
-        guard let name = intent.string("intent.name"),
-              let title = intent.string("intent.title"),
-              let description = intent.string("intent.description"),
-              let parameter = intent.string("parameter.name"),
-              let parameterType = intent.string("parameter.type"),
-              let parameterTitle = intent.string("parameter.title"),
-              let command = intent.string("command.type"),
-              let method = intent.string("command.method"),
-              let platform = intent.string("availability.platform"),
-              let introduced = intent.string("availability.introduced"),
-              let output = intent.string("output"),
-              let ownership = intent.ownership else {
-            throw TransformationError.invalidIntent("all App Intent fields are required")
-        }
-        for (value, field) in [(name, "intent.name"), (parameter, "parameter.name"), (command, "command.type"), (method, "command.method")] {
-            try SyntaxRecipeSupport.validateIdentifier(value, field: field)
-        }
-        guard introduced.range(of: #"^[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
-            throw TransformationError.invalidIntent("availability.introduced must be major.minor")
-        }
-        guard snapshot.index.declarations.contains(where: { $0.name == command }) else {
+        let specification = try AppIntentSpecification(intent: intent)
+        guard snapshot.index.declarations.contains(where: { $0.name == specification.command }) else {
             return TransformationDraft(
                 assessment: .decisionsRequired,
-                ownership: ownership,
+                ownership: specification.ownership,
                 operations: [],
                 decisions: [.init(
                     id: "existing-domain-command",
@@ -104,30 +143,24 @@ struct AddAppIntentRecipe: TransformationRecipe {
         }
         let source = render(
             intent: intent,
-            ownership: ownership,
-            name: name,
-            title: title,
-            description: description,
-            parameter: parameter,
-            parameterType: parameterType,
-            parameterTitle: parameterTitle,
-            command: command,
-            method: method,
-            platform: platform,
-            introduced: introduced
+            specification: specification
         )
         return try ManagedSourceSupport.draft(
             descriptor: descriptor,
             intent: intent,
             snapshot: snapshot,
             policy: policy,
-            output: output,
-            content: source,
-            ownership: ownership,
-            affectedSymbols: [name, command],
-            approvalID: "app-intent-surface",
-            approvalReason: "Intent metadata, availability, parameter and existing domain command delegation are explicit.",
-            introducedTypes: 1
+            output: ManagedSourceOutput(
+                path: specification.output,
+                content: source,
+                ownership: specification.ownership,
+                affectedSymbols: [specification.name, specification.command],
+                introducedTypes: 1
+            ),
+            approval: TransformationApprovalRequirement(
+                id: "app-intent-surface",
+                reason: "Intent metadata, availability, parameter and existing domain command delegation are explicit."
+            )
         )
     }
 
@@ -158,39 +191,29 @@ struct AddAppIntentRecipe: TransformationRecipe {
 
     private func render(
         intent: TransformationIntent,
-        ownership: SourceOwnershipMode,
-        name: String,
-        title: String,
-        description: String,
-        parameter: String,
-        parameterType: String,
-        parameterTitle: String,
-        command: String,
-        method: String,
-        platform: String,
-        introduced: String
+        specification: AppIntentSpecification
     ) -> String {
         var lines = ManagedSourceSupport.header(
             descriptor: descriptor,
             intent: intent,
-            ownership: ownership
+            ownership: specification.ownership
         )
         lines += [
             "#if canImport(AppIntents)",
             "import AppIntents",
             "",
-            "@available(\(platform) \(introduced), *)",
-            "public struct \(name): AppIntent {",
-            "    public static let title: LocalizedStringResource = \"\(escaped(title))\"",
-            "    public static let description = IntentDescription(\"\(escaped(description))\")",
+            "@available(\(specification.platform) \(specification.introduced), *)",
+            "public struct \(specification.name): AppIntent {",
+            "    public static let title: LocalizedStringResource = \"\(escaped(specification.title))\"",
+            "    public static let description = IntentDescription(\"\(escaped(specification.description))\")",
             "",
-            "    @Parameter(title: \"\(escaped(parameterTitle))\")",
-            "    public var \(parameter): \(parameterType)",
+            "    @Parameter(title: \"\(escaped(specification.parameterTitle))\")",
+            "    public var \(specification.parameter): \(specification.parameterType)",
             "",
             "    public init() {}",
             "",
             "    public func perform() async throws -> some IntentResult {",
-            "        try await \(command).\(method)(\(parameter))",
+            "        try await \(specification.command).\(specification.method)(\(specification.parameter))",
             "        return .result()",
             "    }",
             "}",

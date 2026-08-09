@@ -34,7 +34,7 @@ struct OpportunitiesAttachEvidenceCommand: ParsableCommand {
         try policy.authorize(identity: actor, role: .observer, permission: .attachEvidence)
         let reference = OpportunityArtifactReference(
             repositoryRelativePath: WorkspaceLoader.relativePath(artifactURL, from: admittedRoot),
-            contentSHA256: SHA256Digest.hexDigest(try Data(contentsOf: artifactURL))
+            contentSHA256: try SHA256Digest.hexDigest(contentsOf: artifactURL)
         )
         let payload = OpportunityEventPayload(
             id: eventID,
@@ -98,8 +98,13 @@ struct OpportunitiesMergeCommand: ParsableCommand {
 
     func run() throws {
         try recordSignedDecision(
-            id: eventID, kind: .opportunitiesMerged, topic: target,
-            sourceTopics: source, targetTopic: target, rationale: rationale, signerValues: signer
+            .merged(
+                id: eventID,
+                sourceTopics: source,
+                targetTopic: target,
+                rationale: rationale
+            ),
+            signerValues: signer
         )
     }
 }
@@ -129,8 +134,8 @@ struct OpportunitiesSplitCommand: ParsableCommand {
             return OpportunityObservationAssignment(observationSHA256: observation.sha256, topic: pair.path)
         }
         try recordSignedDecision(
-            id: eventID, kind: .opportunitySplit, topic: topic,
-            assignments: values, rationale: rationale, signerValues: signer
+            .split(id: eventID, topic: topic, assignments: values, rationale: rationale),
+            signerValues: signer
         )
     }
 }
@@ -148,8 +153,13 @@ struct OpportunitiesClassifyCommand: ParsableCommand {
             throw ValidationError("--destination is not a supported institutional destination")
         }
         try recordSignedDecision(
-            id: eventID, kind: .opportunityClassified, topic: topic,
-            classification: disposition, rationale: rationale, signerValues: signer
+            .classified(
+                id: eventID,
+                topic: topic,
+                classification: disposition,
+                rationale: rationale
+            ),
+            signerValues: signer
         )
     }
 }
@@ -165,9 +175,13 @@ struct OpportunitiesMarkExemplarCommand: ParsableCommand {
         let root = opportunityCurrentRoot()
         let stored = try opportunityLedger(root).observation(identifier: observation)
         try recordSignedDecision(
-            id: eventID, kind: .implementationMarkedExemplary, topic: stored.value.topic,
-            observationSHA256: [stored.sha256], evidenceGrade: .exemplary,
-            rationale: rationale, signerValues: signer
+            .exemplar(
+                id: eventID,
+                topic: stored.value.topic,
+                observationSHA256: stored.sha256,
+                rationale: rationale
+            ),
+            signerValues: signer
         )
     }
 }
@@ -181,8 +195,8 @@ struct OpportunitiesRejectCommand: ParsableCommand {
 
     func run() throws {
         try recordSignedDecision(
-            id: eventID, kind: .opportunityRejected, topic: topic,
-            rationale: rationale, signerValues: signer
+            .rejected(id: eventID, topic: topic, rationale: rationale),
+            signerValues: signer
         )
     }
 }
@@ -344,9 +358,15 @@ struct OpportunitiesTransitionCommand: ParsableCommand {
             return value.sha256
         }
         try recordSignedDecision(
-            id: eventID, kind: eventKind, topic: topic,
-            assessmentSHA256: assessmentHash, rationale: rationale,
-            supersedesEventSHA256: eventHash, signerValues: signer
+            try .lifecycle(
+                id: eventID,
+                kind: eventKind,
+                topic: topic,
+                assessmentSHA256: assessmentHash,
+                supersedesEventSHA256: eventHash,
+                rationale: rationale
+            ),
+            signerValues: signer
         )
     }
 }
@@ -367,28 +387,18 @@ private func eventEnvelope(_ event: OpportunityStoredEvent) -> OpportunityEventE
 }
 
 func recordSignedDecision(
-    id: String,
-    kind: OpportunityEventKind,
-    topic: String,
-    observationSHA256: [String] = [],
-    assessmentSHA256: String? = nil,
-    sourceTopics: [String] = [],
-    targetTopic: String? = nil,
-    assignments: [OpportunityObservationAssignment] = [],
-    classification: OpportunityDisposition? = nil,
-    evidenceGrade: OpportunityEvidenceGrade? = nil,
-    rationale: String,
-    supersedesEventSHA256: String? = nil,
+    _ decision: OpportunityDecisionIntent,
     signerValues: [String]
 ) throws {
     let root = opportunityCurrentRoot()
     let ledger = try opportunityLedger(root)
     let snapshot = try ledger.snapshot()
     let intelligence = OpportunityIntelligence()
-    guard intelligence.state(topic: topic, snapshot: snapshot) != nil || kind == .opportunitiesMerged else {
-        throw OpportunityDocumentError.invalidDocument("topic '\(topic)' does not exist")
+    guard intelligence.state(topic: decision.topic, snapshot: snapshot) != nil ||
+            decision.kind == .opportunitiesMerged else {
+        throw OpportunityDocumentError.invalidDocument("topic '\(decision.topic)' does not exist")
     }
-    for source in sourceTopics where intelligence.state(topic: source, snapshot: snapshot) == nil {
+    for source in decision.sourceTopics where intelligence.state(topic: source, snapshot: snapshot) == nil {
         throw OpportunityDocumentError.invalidDocument("source topic '\(source)' does not exist")
     }
     let (opportunityPolicy, _, _) = try OpportunityAuthorityPolicy.discover(in: root)
@@ -398,35 +408,21 @@ func recordSignedDecision(
     guard let actor = parsed.first?.value else {
         throw ValidationError("at least one --signer identity=SSH_PRIVATE_KEY_PATH is required")
     }
-    let role: OpportunityAuthorityRole = [.recipeAdmitted, .recipeDeprecated, .recipeRevoked,
-                                           .recipeScaffolded].contains(kind) ? .maintainer : .reviewer
-    let permission = OpportunityEventDocument.permission(for: kind)
+    let role = OpportunityEventDocument.requiredRole(for: decision.kind)
+    let permission = OpportunityEventDocument.permission(for: decision.kind)
     for signer in parsed {
         try opportunityPolicy.authorize(identity: signer.value, role: role, permission: permission)
     }
     let now = Date()
-    let payload = OpportunityEventPayload(
-        id: id,
-        kind: kind,
-        topic: topic,
+    let payload = decision.payload(authority: OpportunityDecisionAuthorityContext(
         actor: actor,
-        role: role,
         occurredAt: now,
         validUntil: now.addingTimeInterval(
             Double(opportunityPolicy.requirements.maximumDecisionLifetimeSeconds)
         ),
         opportunityPolicySHA256: opportunityPolicy.sha256,
-        recipeTrustPolicySHA256: recipePolicy.sha256,
-        observationSHA256: observationSHA256,
-        assessmentSHA256: assessmentSHA256,
-        sourceTopics: sourceTopics,
-        targetTopic: targetTopic,
-        assignments: assignments,
-        classification: classification,
-        evidenceGrade: evidenceGrade,
-        rationale: rationale,
-        supersedesEventSHA256: supersedesEventSHA256
-    )
+        recipeTrustPolicySHA256: recipePolicy.sha256
+    ))
     let signatures = try parsed.map {
         try RecipeTrustSigner.sign(
             payload,

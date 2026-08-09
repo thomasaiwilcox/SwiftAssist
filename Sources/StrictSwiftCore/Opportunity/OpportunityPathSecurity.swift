@@ -66,7 +66,7 @@ enum OpportunityPathSecurity {
         try ensureDirectory(url.deletingLastPathComponent(), projectRoot: projectRoot)
         if FileManager.default.fileExists(atPath: url.path) {
             try requireRegularNonSymlink(url)
-            guard try Data(contentsOf: url) == data else {
+            guard try FileContentVerifier.contentsOfFile(at: url, equalTo: data) else {
                 throw OpportunityDocumentError.ledgerConflict(
                     "immutable artifact already exists with different bytes"
                 )
@@ -76,13 +76,16 @@ enum OpportunityPathSecurity {
         let staging = url.deletingLastPathComponent().appendingPathComponent(
             ".\(url.lastPathComponent).\(UUID().uuidString).staging"
         )
-        defer { try? FileManager.default.removeItem(at: staging) }
+        defer {
+            // best-effort: the unique staging inode is never an admitted artifact
+            try? FileManager.default.removeItem(at: staging)
+        }
         try data.write(to: staging, options: .atomic)
         do {
             try FileManager.default.linkItem(at: staging, to: url)
         } catch CocoaError.fileWriteFileExists {
             try requireRegularNonSymlink(url)
-            guard try Data(contentsOf: url) == data else {
+            guard try FileContentVerifier.contentsOfFile(at: url, equalTo: data) else {
                 throw OpportunityDocumentError.ledgerConflict(
                     "immutable artifact already exists with different bytes"
                 )

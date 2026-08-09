@@ -28,7 +28,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         let reviewPath = try await fixture.makeReview()
         let reviewURL = fixture.candidate.appendingPathComponent(reviewPath)
         var review = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: reviewURL)) as? [String: Any]
+            JSONSerialization.jsonObject(with: readTestArtifact(from: reviewURL)) as? [String: Any]
         )
         var metrics = try XCTUnwrap(review["metrics"] as? [String: Any])
         metrics["confidence"] = 1
@@ -49,7 +49,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         )
 
         review = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: reviewURL)) as? [String: Any]
+            JSONSerialization.jsonObject(with: readTestArtifact(from: reviewURL)) as? [String: Any]
         )
         review["candidateSourceSnapshotSHA256"] = String(repeating: "c", count: 64)
         let broken = try fixture.write(
@@ -113,7 +113,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
             rationale: "The recipe correctly requires an explicit existing-value decision.",
             filename: "decision-gap.yml",
             plan: planPath,
-            category: "decisions-required"
+            gap: .init(category: "decisions-required")
         )
 
         let stored = try OpportunityLedger(projectRoot: fixture.candidate)
@@ -158,7 +158,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         let evidence = try await fixture.makeTransformationEvidence()
         let proofURL = fixture.candidate.appendingPathComponent(evidence.proofPath)
         var object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: proofURL)) as? [String: Any]
+            JSONSerialization.jsonObject(with: readTestArtifact(from: proofURL)) as? [String: Any]
         )
         object["afterSourceSnapshotSHA256"] = String(repeating: "f", count: 64)
         let mismatched = try fixture.write(
@@ -189,7 +189,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         let evidence = try await fixture.makeTransformationEvidence()
         let proofURL = fixture.candidate.appendingPathComponent(evidence.proofPath)
         var object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: proofURL)) as? [String: Any]
+            JSONSerialization.jsonObject(with: readTestArtifact(from: proofURL)) as? [String: Any]
         )
         object["status"] = "failed"
         object["afterSourceSnapshotSHA256"] = evidence.plan.sourceSnapshotSHA256
@@ -211,7 +211,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
             filename: "failed-proof-request.yml",
             plan: evidence.planPath,
             proof: WorkspaceLoader.relativePath(failedProof, from: fixture.candidate),
-            category: "verification-failure"
+            gap: .init(category: "verification-failure")
         )
 
         let stored = try OpportunityLedger(projectRoot: fixture.candidate)
@@ -228,7 +228,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
         let evidence = try await fixture.makeTransformationEvidence()
         let proofURL = fixture.candidate.appendingPathComponent(evidence.proofPath)
         var proof = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: proofURL)) as? [String: Any]
+            JSONSerialization.jsonObject(with: readTestArtifact(from: proofURL)) as? [String: Any]
         )
         var checks = try XCTUnwrap(proof["checks"] as? [[String: Any]])
         checks[0]["confidence"] = 1
@@ -255,7 +255,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
 
         let planURL = fixture.candidate.appendingPathComponent(evidence.planPath)
         var plan = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: planURL)) as? [String: Any]
+            JSONSerialization.jsonObject(with: readTestArtifact(from: planURL)) as? [String: Any]
         )
         plan["sourceSnapshotSHA256"] = String(repeating: "e", count: 64)
         let mismatchedPlan = try fixture.write(
@@ -302,7 +302,7 @@ final class OpportunityEvidenceResolverTests: XCTestCase {
             rationale: "The named recipe differs from the exact plan.",
             filename: "wrong-recipe.yml",
             plan: evidence.planPath,
-            attemptedRecipe: "add-enum-case@1"
+            gap: .init(attemptedRecipe: "add-enum-case@1")
         )
         XCTAssertThrowsError(
             try OpportunityLedger(projectRoot: fixture.candidate)

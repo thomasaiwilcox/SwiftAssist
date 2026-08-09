@@ -105,7 +105,16 @@ public struct AgentBenchmarkRun: Codable, Sendable {
     }
 
     public static func load(from url: URL) throws -> AgentBenchmarkRun {
-        let run = try JSONDecoder().decode(AgentBenchmarkRun.self, from: Data(contentsOf: url))
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.evidenceOrState
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw TransformationError.invalidIntent("agent benchmark exceeds 64 MiB")
+        }
+        let run = try JSONDecoder().decode(AgentBenchmarkRun.self, from: data)
         try run.validate()
         return run
     }

@@ -422,7 +422,10 @@ private enum JSONPayload {
             allowMissing: false
         )
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              let data = try? Data(contentsOf: url),
+              let data = try? BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.evidenceOrState
+              ),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }

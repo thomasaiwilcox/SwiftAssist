@@ -68,10 +68,13 @@ enum BoundedSourceEditSupport {
         checkName: String
     ) throws -> TransformationRecipeVerification {
         let missing = try insertions.filter { insertion in
-            let source = try String(
-                contentsOf: projectRoot.appendingPathComponent(insertion.path),
-                encoding: .utf8
+            let data = try BoundedFileReader.read(
+                from: projectRoot.appendingPathComponent(insertion.path),
+                maximumBytes: StructuredDocumentLimits.evidenceOrState
             )
+            guard let source = String(data: data, encoding: .utf8) else {
+                throw CocoaError(.fileReadInapplicableStringEncoding)
+            }
             return !source.contains(insertion.anchor + insertion.insertion)
         }
         return TransformationRecipeVerification(

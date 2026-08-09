@@ -14,9 +14,18 @@ public struct TransformationSuiteManifest: Codable, Hashable, Sendable {
     public let repositories: [TransformationSuiteRepository]
 
     public static func load(from url: URL) throws -> TransformationSuiteManifest {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.control
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw TransformationError.invalidIntent("transformation suite exceeds 2 MiB")
+        }
         let manifest = try YAMLDecoder().decode(
             TransformationSuiteManifest.self,
-            from: Data(contentsOf: url)
+            from: data
         )
         guard manifest.schema == 1,
               manifest.format == "swiftassist-transformation-suite",

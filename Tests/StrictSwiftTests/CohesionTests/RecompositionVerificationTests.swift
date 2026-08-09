@@ -71,23 +71,10 @@ final class RecompositionVerificationTests: XCTestCase {
                 ),
             ]
         )
-        let fixture = try RecompositionFixture(
-            recomposition: RecompositionConfiguration(verification: verification)
-        )
+        let result = try await verifyRecomposition(using: verification)
+        let fixture = result.fixture
         defer { fixture.remove() }
-        try fixture.writeFamily(owner: "Owner", imports: ["Foundation", "Foundation"])
-
-        let engine = RecompositionEngine()
-        let plan = try await engine.plan(
-            paths: [fixture.sources],
-            projectRoot: fixture.root,
-            configuration: fixture.configuration
-        )
-        let proof = try await engine.verifyAndApply(
-            plan,
-            projectRoot: fixture.root,
-            configuration: fixture.configuration
-        )
+        let proof = result.proof
 
         XCTAssertEqual(proof.status, .failed)
         XCTAssertEqual(
@@ -123,23 +110,10 @@ final class RecompositionVerificationTests: XCTestCase {
                 ),
             ]
         )
-        let fixture = try RecompositionFixture(
-            recomposition: RecompositionConfiguration(verification: verification)
-        )
+        let result = try await verifyRecomposition(using: verification)
+        let fixture = result.fixture
         defer { fixture.remove() }
-        try fixture.writeFamily(owner: "Owner", imports: ["Foundation", "Foundation"])
-
-        let engine = RecompositionEngine()
-        let plan = try await engine.plan(
-            paths: [fixture.sources],
-            projectRoot: fixture.root,
-            configuration: fixture.configuration
-        )
-        let proof = try await engine.verifyAndApply(
-            plan,
-            projectRoot: fixture.root,
-            configuration: fixture.configuration
-        )
+        let proof = result.proof
 
         XCTAssertEqual(proof.status, .failed)
         XCTAssertTrue(proof.checks.contains {
@@ -162,23 +136,10 @@ final class RecompositionVerificationTests: XCTestCase {
                 ),
             ]
         )
-        let fixture = try RecompositionFixture(
-            recomposition: RecompositionConfiguration(verification: verification)
-        )
+        let result = try await verifyRecomposition(using: verification)
+        let fixture = result.fixture
         defer { fixture.remove() }
-        try fixture.writeFamily(owner: "Owner", imports: ["Foundation", "Foundation"])
-
-        let engine = RecompositionEngine()
-        let plan = try await engine.plan(
-            paths: [fixture.sources],
-            projectRoot: fixture.root,
-            configuration: fixture.configuration
-        )
-        let proof = try await engine.verifyAndApply(
-            plan,
-            projectRoot: fixture.root,
-            configuration: fixture.configuration
-        )
+        let proof = result.proof
 
         XCTAssertEqual(proof.status, .failed)
         XCTAssertTrue(proof.checks.contains {
@@ -303,5 +264,37 @@ final class RecompositionVerificationTests: XCTestCase {
         )
         XCTAssertEqual(try Data(contentsOf: firstURL), firstBefore)
         XCTAssertEqual(try Data(contentsOf: secondURL), secondBefore)
+    }
+
+    private func verifyRecomposition(
+        using verification: RecompositionVerificationConfiguration
+    ) async throws -> (
+        fixture: RecompositionFixture,
+        proof: RecompositionProofBundle
+    ) {
+        let fixture = try RecompositionFixture(
+            recomposition: RecompositionConfiguration(verification: verification)
+        )
+        do {
+            try fixture.writeFamily(
+                owner: "Owner",
+                imports: ["Foundation", "Foundation"]
+            )
+            let engine = RecompositionEngine()
+            let plan = try await engine.plan(
+                paths: [fixture.sources],
+                projectRoot: fixture.root,
+                configuration: fixture.configuration
+            )
+            let proof = try await engine.verifyAndApply(
+                plan,
+                projectRoot: fixture.root,
+                configuration: fixture.configuration
+            )
+            return (fixture, proof)
+        } catch {
+            fixture.remove()
+            throw error
+        }
     }
 }

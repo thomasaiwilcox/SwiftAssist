@@ -32,7 +32,7 @@ private struct RecipesValidateCommand: AsyncParsableCommand {
             manifest: loaded.manifest
         )
         print("Validated \(loaded.manifest.descriptor.versionedID)")
-        print("Manifest SHA-256: \(SHA256Digest.hexDigest(try Data(contentsOf: loaded.manifestURL)))")
+        print("Manifest SHA-256: \(try SHA256Digest.hexDigest(contentsOf: loaded.manifestURL))")
         print("Scenario bundle SHA-256: \(scenarioSHA)")
     }
 }
@@ -67,12 +67,12 @@ private struct RecipesAdmitCommand: AsyncParsableCommand {
         guard approvalValue.payload.candidateAssessmentSHA256 == loaded.manifest.candidateAssessmentSHA256 else {
             throw RecipeTrustError.invalidDocument("approval does not bind the manifest candidate assessment")
         }
-        let manifestData = try Data(contentsOf: loaded.manifestURL)
+        let manifestSHA256 = try SHA256Digest.hexDigest(contentsOf: loaded.manifestURL)
         let payload = RecipeAdmissionPayload(
             repositoryIdentity: policy.repositoryIdentity,
             trustPolicySHA256: policy.sha256,
             recipe: loaded.manifest.descriptor.versionedID,
-            manifestSHA256: SHA256Digest.hexDigest(manifestData),
+            manifestSHA256: manifestSHA256,
             scenarioBundleSHA256: scenarioSHA,
             candidateApprovalSHA256: SHA256Digest.hexDigest(approvalData),
             admittedAt: Date()
@@ -127,13 +127,13 @@ private struct RecipesPublishCommand: ParsableCommand {
         let (approvalValue, approvalData): (RecipeCandidateApproval, Data) = try TrustedJSON.load(from: approvalURL)
         try admissionValue.validate(policy: policy)
         try approvalValue.validate(policy: policy)
-        let manifestData = try Data(contentsOf: loaded.manifestURL)
+        let manifestSHA256 = try SHA256Digest.hexDigest(contentsOf: loaded.manifestURL)
         let scenarioSHA = try DeclarativeRecipeScenarioBundle.sha256(
             at: loaded.url.appendingPathComponent("Scenarios")
         )
         let approvalSHA = SHA256Digest.hexDigest(approvalData)
         guard admissionValue.payload.recipe == loaded.manifest.descriptor.versionedID,
-              admissionValue.payload.manifestSHA256 == SHA256Digest.hexDigest(manifestData),
+              admissionValue.payload.manifestSHA256 == manifestSHA256,
               admissionValue.payload.scenarioBundleSHA256 == scenarioSHA,
               admissionValue.payload.candidateApprovalSHA256 == approvalSHA else {
             throw RecipeTrustError.invalidDocument("admission does not bind the supplied package and approval")
@@ -390,7 +390,7 @@ private func recipesWriteImmutableData(_ data: Data, to url: URL, root: URL) thr
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
             throw RecipeTrustError.invalidDocument("immutable artifact is not a regular non-symlink file")
         }
-        guard try Data(contentsOf: url) == data else {
+        guard try FileContentVerifier.contentsOfFile(at: url, equalTo: data) else {
             throw RecipeTrustError.invalidDocument("immutable artifact already exists with different bytes")
         }
         return
@@ -398,14 +398,17 @@ private func recipesWriteImmutableData(_ data: Data, to url: URL, root: URL) thr
     let staging = url.deletingLastPathComponent().appendingPathComponent(
         ".\(url.lastPathComponent).\(UUID().uuidString).staging"
     )
-    defer { try? FileManager.default.removeItem(at: staging) }
+    defer {
+        // best-effort: the unique staging inode is never a trusted recipe artifact
+        try? FileManager.default.removeItem(at: staging)
+    }
     try data.write(to: staging, options: .atomic)
     do {
         try FileManager.default.linkItem(at: staging, to: url)
     } catch CocoaError.fileWriteFileExists {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true,
-              try Data(contentsOf: url) == data else {
+              try FileContentVerifier.contentsOfFile(at: url, equalTo: data) else {
             throw RecipeTrustError.invalidDocument(
                 "immutable artifact was concurrently published with different bytes"
             )
