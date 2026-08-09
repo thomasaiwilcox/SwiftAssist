@@ -377,6 +377,308 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertEqual(missingPolicyIDs, ["strict-memory-safety", "unsafe-boundaries"])
     }
 
+    func testSchemaTwoPolicyOnlyAdditionAppearsInReviewWithAbsentBaselinePolicy() async throws {
+        let source = "final class Evaluator {}\n"
+        let fixture = try MemoryReviewFixture(
+            baseline: source,
+            candidate: source,
+            policy: """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipContracts:
+              - id: evaluator-root
+                subject: { module: App, symbol: Evaluator, kind: service }
+                model: repository-root
+                lifetime: application
+            """
+        )
+        defer { fixture.remove() }
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        XCTAssertTrue(report.passed)
+        XCTAssertEqual(report.schemaVersion, 2)
+        XCTAssertFalse(report.baselinePolicy.present)
+        XCTAssertTrue(report.candidatePolicy.present)
+        XCTAssertEqual(report.candidatePolicy.schemaVersion, 2)
+        XCTAssertEqual(report.changedPaths, [".swiftassist/memory.yml"])
+        XCTAssertEqual(report.ownershipContractDeltas.map(\.id), ["evaluator-root"])
+        XCTAssertEqual(report.ownershipContractDeltas.first?.kind, .added)
+        XCTAssertEqual(report.candidatePolicy.normalizedSHA256?.count, 64)
+    }
+
+    func testSchemaTwoReportsBorrowingToConsumingSignatureChange() async throws {
+        let policy = """
+        schema: 2
+        format: swiftassist-memory-policy
+        ownershipZones:
+          - id: app-ownership
+            paths: [Sources/App/**]
+            mode: ownership-aware
+        """
+        let fixture = try MemoryReviewFixture(
+            baseline: "struct Value {}\nfunc process(_ value: borrowing Value) {}\n",
+            candidate: "struct Value {}\nfunc process(_ value: consuming Value) {}\n",
+            policy: policy
+        )
+        defer { fixture.remove() }
+        try installBaselinePolicy(policy, fixture: fixture)
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        XCTAssertTrue(report.passed)
+        let change = try XCTUnwrap(report.ownershipSignatureDeltas.first?.changes.first {
+            $0.kind == .parameterConvention
+        })
+        XCTAssertEqual(change.before, "explicit-borrowing")
+        XCTAssertEqual(change.after, "explicit-consuming")
+        XCTAssertTrue(report.findings.contains {
+            $0.id == "ownership-signature-parameter-changed" && !$0.gateable
+        })
+    }
+
+    func testSchemaTwoReportsClosureStorageAndLifetimeViewSignatureChanges() async throws {
+        let policy = """
+        schema: 2
+        format: swiftassist-memory-policy
+        ownershipZones:
+          - id: app-ownership
+            paths: [Sources/App/**]
+            mode: ownership-aware
+        """
+        let fixture = try MemoryReviewFixture(
+            baseline: """
+            struct Value {}
+            final class Processor {
+                func run(_ value: Value, completion: () -> Void) -> Value {
+                    completion()
+                    return value
+                }
+            }
+            """,
+            candidate: """
+            struct Value {}
+            final class Processor {
+                var stored: Value?
+                func run(_ value: Value, completion: @escaping () -> Void) -> Span<UInt8> {
+                    stored = value
+                    completion()
+                    fatalError()
+                }
+            }
+            """,
+            policy: policy
+        )
+        defer { fixture.remove() }
+        try installBaselinePolicy(policy, fixture: fixture)
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        let changes = report.ownershipSignatureDeltas.flatMap(\.changes)
+        XCTAssertTrue(changes.contains { $0.kind == .closureEscape })
+        XCTAssertTrue(changes.contains {
+            $0.kind == .effectAdded && $0.after == "stores-parameter"
+        })
+        XCTAssertTrue(changes.contains {
+            $0.kind == .resultConvention && $0.after == "lifetime-view"
+        })
+        XCTAssertTrue(report.findings.filter {
+            [
+                "ownership-signature-closure-escape-changed",
+                "ownership-effect-introduced",
+                "ownership-signature-result-changed",
+            ].contains($0.id)
+        }.allSatisfy { !$0.gateable })
+    }
+
+    func testSchemaTwoForbiddenDetachedTaskEscapeGatesResolvedParameter() async throws {
+        let policy = """
+        schema: 2
+        format: swiftassist-memory-policy
+        ownershipContracts:
+          - id: no-detached-transfer
+            subject:
+              module: App
+              symbol: Processor.process
+              kind: parameter
+              parameter: value
+            model: unspecified
+            escape:
+              detachedTask: forbidden
+        """
+        let fixture = try MemoryReviewFixture(
+            baseline: "final class Value {}\nstruct Processor { func process(_ value: Value) {} }\n",
+            candidate: """
+            final class Value {}
+            struct Processor {
+                func process(_ value: Value) {
+                    Task.detached { print(value) }
+                }
+            }
+            """,
+            policy: policy
+        )
+        defer { fixture.remove() }
+        try installBaselinePolicy(policy, fixture: fixture)
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        XCTAssertFalse(report.passed)
+        XCTAssertTrue(report.findings.contains {
+            $0.id == "ownership-escape-forbidden" &&
+                $0.policyID == "no-detached-transfer" &&
+                $0.gateable && $0.outcome == .failed
+        })
+        XCTAssertTrue(report.contractEvaluationDeltas.contains {
+            $0.contractID == "no-detached-transfer" &&
+                $0.before == .satisfied && $0.after == .violated
+        })
+    }
+
+    func testPreExistingContractViolationDoesNotBecomeAChangeGate() async throws {
+        let policy = """
+        schema: 2
+        format: swiftassist-memory-policy
+        ownershipContracts:
+          - id: no-detached-transfer
+            subject:
+              module: App
+              symbol: Processor.process
+              kind: parameter
+              parameter: value
+            model: unspecified
+            escape:
+              detachedTask: forbidden
+        """
+        let baseline = """
+        final class Value {}
+        struct Processor {
+            func process(_ value: Value) { Task.detached { print(value) } }
+        }
+        """
+        let candidate = baseline + "\nstruct Unrelated {}\n"
+        let fixture = try MemoryReviewFixture(
+            baseline: baseline,
+            candidate: candidate,
+            policy: policy
+        )
+        defer { fixture.remove() }
+        try installBaselinePolicy(policy, fixture: fixture)
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        XCTAssertTrue(report.passed)
+        XCTAssertTrue(report.findings.contains {
+            $0.id == "ownership-escape-forbidden" &&
+                $0.outcome == .advisory && !$0.gateable &&
+                $0.detail.contains("Pre-existing")
+        })
+    }
+
+    func testOwnershipDeltaComparisonHandlesOverloadedDeclarations() async throws {
+        let source = """
+        struct ReferenceCollector {
+            func visit(_ value: Int) {}
+            func visit(_ value: String) {}
+        }
+        """
+        let policy = """
+        schema: 2
+        format: swiftassist-memory-policy
+        ownershipZones:
+          - id: app-ownership
+            paths: [Sources/App/**]
+            mode: ownership-aware
+        """
+        let fixture = try MemoryReviewFixture(
+            baseline: source,
+            candidate: source + "\nstruct Unrelated {}\n",
+            policy: policy
+        )
+        defer { fixture.remove() }
+        try installBaselinePolicy(policy, fixture: fixture)
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        XCTAssertTrue(report.passed)
+        XCTAssertTrue(report.ownershipDeltas.isEmpty)
+    }
+
+    func testSchemaTwoZoneRequiresDeclaredCompilerEvidenceOnChange() async throws {
+        let policy = """
+        schema: 2
+        format: swiftassist-memory-policy
+        ownershipZones:
+          - id: app-ownership
+            paths: [Sources/App/**]
+            mode: ownership-aware
+            requirements:
+              compilerOwnershipEvidenceOnChange: required
+        """
+        let fixture = try MemoryReviewFixture(
+            baseline: "struct Evaluator { func evaluate() {} }\n",
+            candidate: "struct Evaluator { func evaluate() { print(1) } }\n",
+            policy: policy
+        )
+        defer { fixture.remove() }
+        try installBaselinePolicy(policy, fixture: fixture)
+
+        let report = try await MemoryReviewEngine().review(MemoryReviewRequest(
+            projectRoot: fixture.candidate,
+            baseRevision: nil,
+            beforeDirectory: fixture.baseline,
+            policyURL: fixture.policyURL
+        ))
+
+        XCTAssertFalse(report.passed)
+        XCTAssertTrue(report.findings.contains {
+            $0.id == "ownership-zone-evidence-missing" &&
+                $0.policyID == "app-ownership" && $0.gateable && $0.outcome == .failed
+        })
+    }
+
+    private func installBaselinePolicy(
+        _ policy: String,
+        fixture: MemoryReviewFixture
+    ) throws {
+        let url = fixture.baseline.appendingPathComponent(".swiftassist/memory.yml")
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try policy.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     func testStrictMemorySafetyTargetAcceptsExactEnabledProjectFact() async throws {
         let source = "struct Evaluator {}\n"
         let fixture = try MemoryReviewFixture(

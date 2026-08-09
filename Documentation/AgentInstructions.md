@@ -135,10 +135,13 @@ evidence only for the layer the question requires:
 
 ```bash
 swiftassist inspect ownership <SUBJECT> --format agent
+swiftassist inspect ownership <CALLABLE> \
+  --policy .swiftassist/memory.yml --signature --impact --format agent
 swiftassist inspect retention <SUBJECT> --max-depth 12 --format agent
 swiftassist inspect memory <SUBJECT> \
   --compiler-ownership-evidence .swiftassist/compiler-ownership.json \
   --runtime-memory-evidence .swiftassist/runtime-memory.json \
+  --workspace-evidence .swiftassist/workspace-evidence.json \
   --policy .swiftassist/memory.yml \
   --format agent
 ```
@@ -152,6 +155,8 @@ swiftassist inspect memory <SUBJECT> \
   versus consuming, noncopyability, cache policy, or unsafe memory from syntax
   alone.
 - Performance claims require matched evidence for the claimed dimension.
+- Resolved ownership impact requires a snapshot-bound typed workspace evidence
+  overlay. Keep source-index possible matches separate and conservative.
 
 ## Use analysis with an explicit evidence contract
 
@@ -381,6 +386,8 @@ swiftassist review memory \
   --compiler-ownership-evidence <CANDIDATE_OWNERSHIP> \
   --baseline-runtime-memory-evidence <BASELINE_RUNTIME> \
   --runtime-memory-evidence <CANDIDATE_RUNTIME> \
+  --baseline-workspace-evidence <BASELINE_SEMANTIC> \
+  --workspace-evidence <CANDIDATE_SEMANTIC> \
   --output .swiftassist/reviews/<CHANGE_ID>-memory \
   --format agent
 ```

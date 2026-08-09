@@ -145,6 +145,257 @@ final class MemoryPolicyTests: XCTestCase {
         }
     }
 
+    func testSchemaOneRejectsSchemaTwoKeys() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policyURL = root.appendingPathComponent("memory.yml")
+        try write(
+            """
+            schema: 1
+            format: swiftassist-memory-policy
+            ownershipZones: []
+            """,
+            to: policyURL
+        )
+
+        XCTAssertThrowsError(try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)) {
+            XCTAssertTrue($0.localizedDescription.contains("unknown key 'ownershipZones'"))
+        }
+    }
+
+    func testLoadsSchemaTwoAndNormalizesSpecializedContracts() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policyURL = root.appendingPathComponent("memory.yml")
+        try write(
+            """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipZones:
+              - id: persistence-resources
+                paths: [Sources/Persistence/**]
+                mode: resource-strict
+                requirements:
+                  compilerOwnershipEvidenceOnChange: required
+            ownershipContracts:
+              - id: write-transaction
+                subject:
+                  module: Persistence
+                  symbol: WriteTransaction
+                  kind: type
+                model: unique
+                transfer:
+                  mode: permitted
+                escape:
+                  storedClosure: forbidden
+                  detachedTask: forbidden
+                lifetime: explicit-terminal-operation
+            uniqueResources:
+              - type: Persistence.WriteTransaction
+                terminalOperations: [rollback, commit]
+                transferable: true
+            lifecycles:
+              - id: import-task
+                owner: Features.ImportViewModel
+                member: importTask
+                kind: stored-task
+                cancellation: [deinit, cancelImport]
+                clearing: [importFailed, importFinished]
+            """,
+            to: policyURL
+        )
+
+        let loaded = try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)
+        XCTAssertEqual(loaded.sourceSchemaVersion, 2)
+        XCTAssertEqual(loaded.normalizedSHA256.count, 64)
+        XCTAssertEqual(loaded.normalizedPolicy.contractRegistry.zones.count, 1)
+        XCTAssertEqual(loaded.normalizedPolicy.contractRegistry.contracts.count, 2)
+        let resource = try XCTUnwrap(
+            loaded.normalizedPolicy.contractRegistry.contracts.first {
+                $0.subject.qualifiedSymbol == "Persistence.WriteTransaction"
+            }
+        )
+        XCTAssertEqual(resource.id, "write-transaction")
+        XCTAssertEqual(resource.origins, [.general, .uniqueResource])
+        XCTAssertEqual(resource.contributingPolicyIDs, [
+            "unique-resource-persistence-writetransaction", "write-transaction",
+        ])
+        XCTAssertEqual(resource.resourceRequirements?.terminalOperations, ["commit", "rollback"])
+        XCTAssertEqual(resource.escape.storedClosure, .forbidden)
+        let lifecycle = try XCTUnwrap(
+            loaded.normalizedPolicy.contractRegistry.contracts.first {
+                $0.id == "import-task"
+            }
+        )
+        XCTAssertEqual(lifecycle.subject.module, "")
+        XCTAssertEqual(lifecycle.subject.symbol, "Features.ImportViewModel.importTask")
+    }
+
+    func testSchemaTwoRejectsUnknownNestedKeysAndDuplicateIDs() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policyURL = root.appendingPathComponent("memory.yml")
+        try write(
+            """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipContracts:
+              - id: service-owner
+                subject:
+                  module: App
+                  symbol: Service
+                  kind: service
+                  inventedSelector: nope
+                model: shared
+            """,
+            to: policyURL
+        )
+        XCTAssertThrowsError(try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)) {
+            XCTAssertTrue($0.localizedDescription.contains("inventedSelector"))
+        }
+
+        try write(
+            """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipZones:
+              - id: duplicate-id
+                paths: [Sources/A/**]
+                mode: arc-normal
+            ownershipContracts:
+              - id: duplicate-id
+                subject: { module: App, symbol: Service, kind: service }
+                model: shared
+            """,
+            to: policyURL
+        )
+        XCTAssertThrowsError(try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)) {
+            XCTAssertTrue($0.localizedDescription.contains("policy IDs must be unique"))
+        }
+    }
+
+    func testSchemaTwoRejectsInvalidSubjectsTransfersAndZonePaths() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policyURL = root.appendingPathComponent("memory.yml")
+        try write(
+            """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipZones:
+              - id: escaped-zone
+                paths: [../Sources/**]
+                mode: ownership-aware
+            ownershipContracts:
+              - id: invalid-parameter
+                subject: { module: App, symbol: save, kind: parameter }
+                model: unique
+                transfer:
+                  mode: target-only
+                  operations: [App.save]
+            """,
+            to: policyURL
+        )
+        XCTAssertThrowsError(try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)) {
+            XCTAssertTrue($0.localizedDescription.contains("ownership zones"))
+        }
+    }
+
+    func testSchemaTwoRejectsContradictoryLifetimeEscapeAndReplacementCombinations() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policyURL = root.appendingPathComponent("memory.yml")
+        try write(
+            """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipContracts:
+              - id: invalid-external
+                subject: { module: App, symbol: Service, kind: service }
+                model: shared
+                lifetime: external
+                escape:
+                  objectiveC: external
+            lifecycles:
+              - id: invalid-replacement
+                owner: App.Owner
+                member: task
+                kind: stored-task
+                replacementPolicy: silently-replace
+            """,
+            to: policyURL
+        )
+
+        XCTAssertThrowsError(try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)) {
+            XCTAssertTrue($0.localizedDescription.contains("ownership contracts"))
+        }
+    }
+
+    func testContradictoryGeneralAndSpecializedContractsAreRejected() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policyURL = root.appendingPathComponent("memory.yml")
+        try write(
+            """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipContracts:
+              - id: shared-transaction
+                subject: { module: Persistence, symbol: WriteTransaction, kind: type }
+                model: shared
+            uniqueResources:
+              - type: Persistence.WriteTransaction
+                terminalOperations: [commit, rollback]
+            """,
+            to: policyURL
+        )
+
+        XCTAssertThrowsError(try MemoryPolicyLoader.load(from: policyURL, projectRoot: root)) {
+            XCTAssertTrue($0.localizedDescription.contains("contradictory ownership model"))
+        }
+    }
+
+    func testNormalizedHashIgnoresYAMLKeyAndCollectionOrder() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let firstURL = root.appendingPathComponent("first.yml")
+        let secondURL = root.appendingPathComponent("second.yml")
+        try write(
+            """
+            schema: 2
+            format: swiftassist-memory-policy
+            ownershipContracts:
+              - id: service-owner
+                subject: { module: App, symbol: Service, kind: service }
+                model: repository-root
+                forbiddenOwners: [Features.Detail, Features.List]
+                permittedOwners: [App.Container, App.Application]
+            """,
+            to: firstURL
+        )
+        try write(
+            """
+            format: swiftassist-memory-policy
+            ownershipContracts:
+              - permittedOwners: [App.Application, App.Container]
+                model: repository-root
+                subject:
+                  kind: service
+                  symbol: Service
+                  module: App
+                forbiddenOwners: [Features.List, Features.Detail]
+                id: service-owner
+            schema: 2
+            """,
+            to: secondURL
+        )
+
+        let first = try MemoryPolicyLoader.load(from: firstURL, projectRoot: root)
+        let second = try MemoryPolicyLoader.load(from: secondURL, projectRoot: root)
+        XCTAssertNotEqual(first.sourceSHA256, second.sourceSHA256)
+        XCTAssertEqual(first.normalizedSHA256, second.normalizedSHA256)
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiftassist-memory-policy-\(UUID().uuidString)")

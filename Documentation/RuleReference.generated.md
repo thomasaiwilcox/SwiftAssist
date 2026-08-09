@@ -260,6 +260,10 @@ Detects test methods without any assertions, which may indicate incomplete tests
 - Default: disabled at `warning` severity
 - Fix policy: `none`
 
+| Option | Type | Default | Allowed values |
+| --- | --- | --- | --- |
+| `assertionFunctionNames` | `string-array` | [] | — |
+
 ## `async-test-timeout`
 
 Detects excessive timeouts and sleep calls in test code that slow down test suites

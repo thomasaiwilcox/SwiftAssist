@@ -162,6 +162,107 @@ final class FatalErrorRuleUnitTests: XCTestCase {
         
         XCTAssertGreaterThanOrEqual(violations.count, 1, "Should detect preconditionFailure")
     }
+
+    func testCollectionIndexInvariantIsAdvisoryThroughRuleEngine() async throws {
+        let sourceCode = """
+        struct WindowCollection<Base: Collection>: Collection {
+            typealias Index = Base.Index
+            let base: Base
+            var startIndex: Index { base.startIndex }
+            var endIndex: Index { base.endIndex }
+            subscript(position: Index) -> Element {
+                guard position != endIndex else { fatalError("Index out of bounds") }
+                return base[position]
+            }
+            func index(after i: Index) -> Index { base.index(after: i) }
+        }
+        """
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/WindowCollection.swift"),
+            source: sourceCode
+        )
+        let configuration = Configuration.loadCritical()
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: configuration
+        )
+        let engine = try RuleEngine(rules: [FatalErrorRule()])
+
+        let violations = await engine.analyze(
+            sourceFile,
+            in: context,
+            configuration: configuration
+        )
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertFalse(violations.first?.gateable ?? true)
+        XCTAssertEqual(violations.first?.context["terminationContext"], "collection-invariant")
+    }
+
+    func testOrdinaryFatalErrorRemainsDeterministicThroughRuleEngine() async throws {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Service.swift"),
+            source: "func load() { fatalError(\"Missing service\") }"
+        )
+        let configuration = Configuration.loadCritical()
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: configuration
+        )
+        let engine = try RuleEngine(rules: [FatalErrorRule()])
+
+        let violations = await engine.analyze(
+            sourceFile,
+            in: context,
+            configuration: configuration
+        )
+
+        XCTAssertEqual(violations.first?.evidence, .deterministic)
+        XCTAssertTrue(violations.first?.gateable == true)
+    }
+
+    func testUnrelatedSwitchInCollectionTypeRemainsDeterministic() async throws {
+        let sourceFile = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/CacheCollection.swift"),
+            source: """
+            struct CacheCollection: Collection {
+                typealias Index = Int
+                let values: [Int]
+                var startIndex: Int { values.startIndex }
+                var endIndex: Int { values.endIndex }
+                subscript(position: Int) -> Int { values[position] }
+                func index(after i: Int) -> Int { values.index(after: i) }
+                func decode(mode: Int) -> Int {
+                    switch mode {
+                    case 0: return 0
+                    default: fatalError("Unsupported mode")
+                    }
+                }
+            }
+            """
+        )
+        let configuration = Configuration.loadCritical()
+        let context = AnalysisContext(
+            sourceFiles: [sourceFile],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: configuration
+        )
+        let engine = try RuleEngine(rules: [FatalErrorRule()])
+
+        let violations = await engine.analyze(
+            sourceFile,
+            in: context,
+            configuration: configuration
+        )
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.evidence, .deterministic)
+        XCTAssertTrue(violations.first?.gateable == true)
+        XCTAssertNil(violations.first?.context["terminationContext"])
+    }
 }
 
 /// Tests for PrintInProductionRule

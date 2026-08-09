@@ -13,14 +13,18 @@ public final class AssertionCoverageRule: Rule {
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        var violations: [Violation] = []
-        let tree = sourceFile.tree
-
-        let visitor = AssertionCoverageVisitor(sourceFile: sourceFile)
-        visitor.walk(tree)
-        violations = visitor.violations
-
-        return violations
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        let configured = Set(configuration.parameter(
+            "assertionFunctionNames",
+            defaultValue: [String]()
+        ))
+        let helperNames = context.assertionHelperNames(for: sourceFile).union(configured)
+        let visitor = AssertionCoverageVisitor(
+            sourceFile: sourceFile,
+            assertionHelperNames: helperNames
+        )
+        visitor.walk(sourceFile.tree)
+        return visitor.violations
     }
 
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
@@ -31,14 +35,16 @@ public final class AssertionCoverageRule: Rule {
 /// Syntax visitor that checks test methods for assertions
 private final class AssertionCoverageVisitor: SyntaxVisitor {
     let sourceFile: SourceFile
+    let assertionHelperNames: Set<String>
     var violations: [Violation] = []
     
     /// Track if we're in a test class
     private var inTestClass = false
     private var testClassStack: [Bool] = []
 
-    init(sourceFile: SourceFile) {
+    init(sourceFile: SourceFile, assertionHelperNames: Set<String>) {
         self.sourceFile = sourceFile
+        self.assertionHelperNames = assertionHelperNames
         super.init(viewMode: .sourceAccurate)
     }
     
@@ -81,7 +87,7 @@ private final class AssertionCoverageVisitor: SyntaxVisitor {
             return .visitChildren
         }
         
-        let assertionChecker = AssertionChecker()
+        let assertionChecker = AssertionChecker(assertionHelperNames: assertionHelperNames)
         assertionChecker.walk(body)
         
         if !assertionChecker.hasAssertion && !assertionChecker.hasThrow {
@@ -125,7 +131,9 @@ private final class AssertionChecker: SyntaxVisitor {
     var hasThrow = false
     
     /// XCTest assertion functions
-    private static let xctestAssertions: Set<String> = [
+    private let assertionHelperNames: Set<String>
+
+    static let xctestAssertions: Set<String> = [
         "XCTAssert", "XCTAssertTrue", "XCTAssertFalse",
         "XCTAssertNil", "XCTAssertNotNil",
         "XCTAssertEqual", "XCTAssertNotEqual",
@@ -137,7 +145,8 @@ private final class AssertionChecker: SyntaxVisitor {
         "XCTUnwrap", "XCTExpectFailure"
     ]
     
-    init() {
+    init(assertionHelperNames: Set<String> = []) {
+        self.assertionHelperNames = assertionHelperNames
         super.init(viewMode: .sourceAccurate)
     }
     
@@ -145,7 +154,8 @@ private final class AssertionChecker: SyntaxVisitor {
         let functionName = extractFunctionName(from: node.calledExpression)
         
         // Check XCTest assertions
-        if Self.xctestAssertions.contains(functionName) {
+        if Self.xctestAssertions.contains(functionName) ||
+            assertionHelperNames.contains(functionName) {
             hasAssertion = true
         }
         
@@ -192,5 +202,95 @@ private final class AssertionChecker: SyntaxVisitor {
             return memberAccess.declName.baseName.text
         }
         return ""
+    }
+}
+
+enum AssertionFunctionIndex {
+    struct Definition {
+        let name: String
+        let directlyAsserts: Bool
+        let calledFunctions: Set<String>
+    }
+
+    static func targetKey(for sourceFile: SourceFile) -> String {
+        sourceFile.targetName ?? sourceFile.moduleName
+    }
+
+    static func helperNamesByTarget(
+        in sourceFiles: [SourceFile]
+    ) -> [String: Set<String>] {
+        let testSources = sourceFiles.filter(\.isTestSource)
+        let grouped = Dictionary(grouping: testSources, by: targetKey)
+        return grouped.mapValues { files in
+            let definitions = files.flatMap { file -> [Definition] in
+                let collector = DefinitionCollector()
+                collector.walk(file.tree)
+                return collector.definitions
+            }
+            var known = Set(definitions.filter(\.directlyAsserts).map(\.name))
+            var changed = true
+            while changed {
+                changed = false
+                for definition in definitions
+                where !known.contains(definition.name) &&
+                    !definition.calledFunctions.isDisjoint(with: known) {
+                    known.insert(definition.name)
+                    changed = true
+                }
+            }
+            return known
+        }
+    }
+
+    private final class DefinitionCollector: SyntaxVisitor {
+        var definitions: [Definition] = []
+
+        init() { super.init(viewMode: .sourceAccurate) }
+
+        override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+            guard let body = node.body else { return .visitChildren }
+            let signals = AssertionSignalCollector()
+            signals.walk(body)
+            definitions.append(Definition(
+                name: node.name.text,
+                directlyAsserts: signals.directlyAsserts,
+                calledFunctions: signals.calledFunctions
+            ))
+            return .visitChildren
+        }
+    }
+
+    private final class AssertionSignalCollector: SyntaxVisitor {
+        var directlyAsserts = false
+        var calledFunctions = Set<String>()
+
+        init() { super.init(viewMode: .sourceAccurate) }
+
+        override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+            let name = functionName(node.calledExpression)
+            if !name.isEmpty { calledFunctions.insert(name) }
+            if AssertionChecker.xctestAssertions.contains(name) ||
+                (name == "record" && node.calledExpression.trimmedDescription.contains("Issue")) {
+                directlyAsserts = true
+            }
+            return .visitChildren
+        }
+
+        override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
+            if node.macroName.text == "expect" || node.macroName.text == "require" {
+                directlyAsserts = true
+            }
+            return .visitChildren
+        }
+
+        private func functionName(_ expression: ExprSyntax) -> String {
+            if let reference = expression.as(DeclReferenceExprSyntax.self) {
+                return reference.baseName.text
+            }
+            if let member = expression.as(MemberAccessExprSyntax.self) {
+                return member.declName.baseName.text
+            }
+            return ""
+        }
     }
 }

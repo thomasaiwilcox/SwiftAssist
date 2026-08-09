@@ -21,6 +21,8 @@ final class MemoryInspectorTests: XCTestCase {
         """.write(to: sourceURL, atomically: true, encoding: .utf8)
         let workspace = try await WorkspaceLoader().load(projectRoot: root)
         let sourceHash = try XCTUnwrap(workspace.sources.first?.sha256)
+        let structural = OwnershipMemorySnapshotBuilder().build(from: workspace)
+        let ownerNode = try XCTUnwrap(structural.nodes(matching: "Owner").first)
 
         let compilerManifest = CompilerOwnershipEvidenceManifest(
             producer: "adapter/0.1",
@@ -55,6 +57,10 @@ final class MemoryInspectorTests: XCTestCase {
                             identity: "Owner",
                             factKinds: [.closureContextAllocationSite]
                         ),
+                        CompilerOwnershipFunctionCoverage(
+                            identity: "Owner.start",
+                            factKinds: [.retainOperation]
+                        ),
                     ]
                 ),
             ],
@@ -64,6 +70,15 @@ final class MemoryInspectorTests: XCTestCase {
                     functionIdentity: "Owner",
                     factKind: .closureContextAllocationSite,
                     siteIdentity: hash("site"),
+                    file: "Sources/App/Owner.swift",
+                    line: 3,
+                    column: 20
+                ),
+                CompilerOwnershipFact(
+                    invocationId: "compile-App",
+                    functionIdentity: "Owner.start",
+                    factKind: .retainOperation,
+                    siteIdentity: hash("start-retain"),
                     file: "Sources/App/Owner.swift",
                     line: 3,
                     column: 20
@@ -103,6 +118,21 @@ final class MemoryInspectorTests: XCTestCase {
                     summary: RuntimeMemoryMetricSummary(statistic: .median, value: 105)
                 ),
             ],
+            retainedRoots: [
+                RuntimeRetainedRootObservation(
+                    id: "linked-owner",
+                    typeNameSHA256: hash("Owner"),
+                    allocationSiteIdentity: ownerNode.id,
+                    rootKind: "task",
+                    retainedBytes: 128
+                ),
+                RuntimeRetainedRootObservation(
+                    id: "unlinked",
+                    typeNameSHA256: hash("Other"),
+                    allocationSiteIdentity: "unknown-site",
+                    rootKind: "framework"
+                ),
+            ],
             outcome: RuntimeMemoryOutcome(
                 completed: true,
                 memoryPressureEvents: 0,
@@ -137,8 +167,27 @@ final class MemoryInspectorTests: XCTestCase {
         XCTAssertEqual(packet.compiled.factCounts["closure-context-allocation-site"], 1)
         XCTAssertEqual(packet.runtime.metrics[0].sampleCount, 3)
         XCTAssertEqual(packet.runtime.metrics[0].value, 105)
+        XCTAssertEqual(packet.runtime.linkedRetainedRoots.map { $0.id }, ["linked-owner"])
+        XCTAssertEqual(packet.runtime.unlinkedRetainedRootCount, 1)
         XCTAssertFalse(packet.ownership.authority.gateable)
         XCTAssertTrue(packet.performanceClaim.contains("No performance benefit is established"))
+
+        let callable = try MemoryInspector().inspect(
+            subject: "Owner.start",
+            ownershipSnapshot: snapshot,
+            compilerOwnership: compiler,
+            runtimeMemory: runtime,
+            policy: nil
+        )
+        XCTAssertEqual(callable.ownership.signature?.callableQualifiedName, "Owner.start")
+        XCTAssertEqual(
+            callable.compilerSignatureJoin?.factCounts["retain-operation"],
+            1
+        )
+        XCTAssertEqual(
+            callable.compilerSignatureJoin?.evidence.provenance,
+            .compilerOwnership
+        )
     }
 
     private func hash(_ value: String) -> String {

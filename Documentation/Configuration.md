@@ -4,7 +4,8 @@ Every persisted configuration must declare `schema: 2`. Missing and older schema
 
 Analysis configuration does not contain ownership-memory lifecycle or
 performance budgets. Those explicit repository contracts use the independent
-schema-1 `.swiftassist/memory.yml` format documented in
+independent `.swiftassist/memory.yml` format (schema 1 compatibility or
+schema 2 ownership contracts) documented in
 [MemoryPolicy.md](MemoryPolicy.md). Transformation and review policies are also
 separate authority boundaries.
 

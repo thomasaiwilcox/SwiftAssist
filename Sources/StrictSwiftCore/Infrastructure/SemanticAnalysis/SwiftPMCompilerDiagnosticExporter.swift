@@ -60,6 +60,7 @@ public enum SwiftPMCompilerDiagnosticExporter {
         "availability_deprecated": "deprecated-api",
         "concurrent_access_of_local_capture": "data-race",
         "exclusivity_access_required": "exclusive-access",
+        "implementation_only_requires_library_evolution": "deprecated-api",
         "inout_argument_alias": "exclusive-access",
         "non_sendable_capture": "non-sendable-capture"
     ]
@@ -69,6 +70,17 @@ public enum SwiftPMCompilerDiagnosticExporter {
     struct ProcessResult: Sendable {
         let status: Int32
         let output: Data
+    }
+
+    private enum CapturePhase: String, Sendable {
+        case typecheck
+        case module
+        case sil
+    }
+
+    private struct CapturePlan: Sendable {
+        let phase: CapturePhase
+        let ruleIds: Set<String>
     }
 
     typealias ProcessRunner = @Sendable (
@@ -125,23 +137,32 @@ public enum SwiftPMCompilerDiagnosticExporter {
         try FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: cacheRoot) }
 
+        let plans = capturePlans(for: coveredRuleIds)
         var invocations: [CompilerInvocationEvidence] = []
         var findings: [CompilerDiagnosticEvidence] = []
+        var invocationIdsByRule: [String: [String]] = [:]
         for command in commands {
-            let captured = try capture(
-                command: command,
-                coveredRuleIds: coveredRuleIds,
-                projectRoot: root,
-                cacheRoot: cacheRoot,
-                runner: runner
-            )
-            invocations.append(captured.invocation)
-            findings.append(contentsOf: captured.findings)
+            for plan in plans {
+                let captured = try capture(
+                    command: command,
+                    plan: plan,
+                    projectRoot: root,
+                    cacheRoot: cacheRoot,
+                    runner: runner
+                )
+                invocations.append(captured.invocation)
+                findings.append(contentsOf: captured.findings)
+                for ruleID in plan.ruleIds {
+                    invocationIdsByRule[ruleID, default: []].append(captured.invocation.id)
+                }
+            }
         }
 
-        let invocationIds = invocations.map(\.id).sorted()
         let coverage = coveredRuleIds.sorted().map {
-            CompilerRuleCoverage(ruleId: $0, invocationIds: invocationIds)
+            CompilerRuleCoverage(
+                ruleId: $0,
+                invocationIds: invocationIdsByRule[$0, default: []].sorted()
+            )
         }
         return CompilerEvidenceManifest(
             schema: 3,
@@ -154,22 +175,25 @@ public enum SwiftPMCompilerDiagnosticExporter {
 
     private static func capture(
         command: SwiftPMBuildDescription.Command,
-        coveredRuleIds: Set<String>,
+        plan: CapturePlan,
         projectRoot: URL,
         cacheRoot: URL,
         runner: ProcessRunner
     ) throws -> (invocation: CompilerInvocationEvidence, findings: [CompilerDiagnosticEvidence]) {
+        let coveredRuleIds = plan.ruleIds
         try SwiftPMCompilerDiagnosticCapturePolicy.validate(
             command,
             coveredRuleIds: coveredRuleIds
         )
         let compiler = try compilerIdentity(command: command, projectRoot: projectRoot, runner: runner)
-        let moduleCache = cacheRoot.appendingPathComponent(command.moduleName, isDirectory: true)
+        let moduleCache = cacheRoot
+            .appendingPathComponent(command.moduleName, isDirectory: true)
+            .appendingPathComponent(plan.phase.rawValue, isDirectory: true)
         try FileManager.default.createDirectory(at: moduleCache, withIntermediateDirectories: true)
         let arguments = captureArguments(
             for: command,
             moduleCache: moduleCache,
-            requiresSILEmission: coveredRuleIds.contains("exclusive-access")
+            phase: plan.phase
         )
         let compilerCapture = try runCompilerCapture(
             command: command,
@@ -179,9 +203,11 @@ public enum SwiftPMCompilerDiagnosticExporter {
             runner: runner
         )
         let sources = try loadSources(command: command, projectRoot: projectRoot)
+        let invocationId = command.id + ".swiftassist-" + plan.phase.rawValue
         let findings = try parseCapturedFindings(
             compilerCapture.diagnostics,
             command: command,
+            invocationId: invocationId,
             coveredRuleIds: coveredRuleIds,
             sources: sources.data,
             projectRoot: projectRoot
@@ -189,7 +215,7 @@ public enum SwiftPMCompilerDiagnosticExporter {
         let argumentsData = try JSONEncoder().encode(arguments)
         return (
             CompilerInvocationEvidence(
-                id: command.id,
+                id: invocationId,
                 moduleName: command.moduleName,
                 compilerVersion: compiler.version,
                 argumentsSHA256: SHA256Digest.hexDigest(argumentsData),
@@ -205,6 +231,7 @@ public enum SwiftPMCompilerDiagnosticExporter {
     private static func parseCapturedFindings(
         _ diagnostics: String,
         command: SwiftPMBuildDescription.Command,
+        invocationId: String,
         coveredRuleIds: Set<String>,
         sources: [String: Data],
         projectRoot: URL
@@ -228,7 +255,7 @@ public enum SwiftPMCompilerDiagnosticExporter {
         let parsedFindings = try CompilerEvidenceProducer.parseDiagnostics(
             diagnostics,
             path: "captured SwiftPM diagnostics for \(command.moduleName)",
-            invocationId: command.id,
+            invocationId: invocationId,
             mappings: mappedRules,
             coveredRules: parsedRuleIds,
             sources: sources,
@@ -253,7 +280,7 @@ public enum SwiftPMCompilerDiagnosticExporter {
     private static func captureArguments(
         for command: SwiftPMBuildDescription.Command,
         moduleCache: URL,
-        requiresSILEmission: Bool
+        phase: CapturePhase
     ) -> [String] {
         var arguments = SwiftPMBuildContext.compilerArguments(for: command)
         removeOption("-module-cache-path", from: &arguments)
@@ -270,17 +297,46 @@ public enum SwiftPMCompilerDiagnosticExporter {
             "-no-color-diagnostics",
             "-no-warnings-as-errors"
         ])
-        if requiresSILEmission {
+        switch phase {
+        case .sil:
             arguments.append(contentsOf: [
                 "-whole-module-optimization",
                 "-emit-sil",
                 "-o", discardedCompilerOutputPath,
             ])
-        } else {
+        case .module:
+            // Some API-evolution diagnostics, including the warning for an
+            // implementation-only import without library evolution, are
+            // emitted while constructing a module rather than while merely
+            // typechecking it.
+            arguments.append(contentsOf: [
+                "-emit-module",
+                "-o", moduleCache.appendingPathComponent(
+                    "\(command.moduleName).swiftmodule"
+                ).path,
+            ])
+        case .typecheck:
             arguments.append("-typecheck")
         }
         arguments.append(contentsOf: command.sources)
         return arguments
+    }
+
+    private static func capturePlans(for ruleIds: Set<String>) -> [CapturePlan] {
+        var remaining = ruleIds
+        var plans: [CapturePlan] = []
+
+        if remaining.remove("exclusive-access") != nil {
+            plans.append(CapturePlan(phase: .sil, ruleIds: ["exclusive-access"]))
+        }
+        if remaining.contains("deprecated-api") {
+            // Module emission performs full typechecking, so it supplies the
+            // non-SIL diagnostics as well as module-only API evolution warnings.
+            plans.append(CapturePlan(phase: .module, ruleIds: remaining))
+        } else if !remaining.isEmpty {
+            plans.append(CapturePlan(phase: .typecheck, ruleIds: remaining))
+        }
+        return plans
     }
 
     private static var discardedCompilerOutputPath: String {

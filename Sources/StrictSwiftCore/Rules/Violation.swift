@@ -173,6 +173,7 @@ public struct ViolationBuilder {
     private var matchedConstruct: String?
     private var supportingContext: [String: String] = [:]
     private var stableIdentityKey: String?
+    private var advisoryReason: String?
 
     public init(ruleId: String, category: RuleCategory, location: Location) {
         self.ruleId = ruleId
@@ -248,6 +249,17 @@ public struct ViolationBuilder {
         return builder
     }
 
+    /// Downgrade this individual finding to a non-gating review lead.
+    ///
+    /// Rule metadata remains the upper authority bound: an advisory rule can
+    /// never use this API to promote one of its findings to deterministic.
+    public func advisory(reason: String) -> ViolationBuilder {
+        var builder = self
+        builder.advisoryReason = reason
+        builder.supportingContext["advisoryReason"] = reason
+        return builder
+    }
+
     public func build() -> Violation {
         Violation(
             ruleId: ruleId,
@@ -259,6 +271,12 @@ public struct ViolationBuilder {
             suggestedFixes: suggestedFixes,
             structuredFixes: structuredFixes,
             context: context,
+            // Rules historically emit advisory raw findings and RuleEngine
+            // raises them to the descriptor's evidence tier. Preserve that
+            // direct-rule contract; `advisoryReason` is the explicit marker
+            // that prevents promotion for one finding.
+            evidence: .advisory,
+            gateable: false,
             matchedConstruct: matchedConstruct,
             supportingContext: supportingContext,
             stableIdentityKey: stableIdentityKey

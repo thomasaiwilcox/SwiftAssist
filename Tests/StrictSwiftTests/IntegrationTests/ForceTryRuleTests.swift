@@ -71,6 +71,22 @@ final class ForceTryRuleTests: XCTestCase {
         XCTAssertEqual(violations.count, 0)
     }
 
+    func testForceTryWithInvariantRationaleIsAdvisory() async throws {
+        let source = """
+        func loadFixture() {
+            // The bundled fixture is guaranteed to decode successfully.
+            let value = try! decodeFixture()
+        }
+        """
+        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+
+        let violations = await ForceTryRule().analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertEqual(violations.first?.context["documentationStatus"], "documented")
+    }
+
     func testForceTryRuleLocationAccuracy() async throws {
         // Create test source with specific line numbers
         let source = """

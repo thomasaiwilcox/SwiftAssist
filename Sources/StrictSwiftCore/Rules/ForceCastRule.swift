@@ -44,6 +44,11 @@ public final class ForceCastRule: Rule, @unchecked Sendable {
             if let structuredFix = fix {
                 builder = builder.addStructuredFix(structuredFix)
             }
+            builder = documentedDisposition(
+                for: Syntax(cast),
+                sourceFile: sourceFile,
+                builder: builder
+            )
             
             violations.append(builder.build())
         }
@@ -53,6 +58,21 @@ public final class ForceCastRule: Rule, @unchecked Sendable {
     
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
         return sourceFile.url.pathExtension == "swift"
+    }
+
+    private func documentedDisposition(
+        for node: Syntax,
+        sourceFile: SourceFile,
+        builder: ViolationBuilder
+    ) -> ViolationBuilder {
+        guard let rationale = SafetyRationaleDetector.rationale(before: node, in: sourceFile) else {
+            return builder
+        }
+        return builder
+            .addContext(key: "documentationStatus", value: "documented")
+            .addSupportingContext(key: "safetyRationale", value: rationale.text)
+            .addSupportingContext(key: "safetyRationaleKind", value: rationale.kind)
+            .advisory(reason: "An adjacent rationale documents the invariant behind this force cast.")
     }
 }
 

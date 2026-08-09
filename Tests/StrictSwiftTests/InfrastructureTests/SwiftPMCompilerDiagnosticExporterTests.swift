@@ -19,6 +19,9 @@ final class SwiftPMCompilerDiagnosticExporterTests: XCTestCase {
                 if arguments == ["--version"] {
                     return .init(status: 0, output: Data("Swift version 6.3\n".utf8))
                 }
+                XCTAssertTrue(arguments.contains("-emit-module"))
+                XCTAssertTrue(arguments.contains("-o"))
+                XCTAssertFalse(arguments.contains("-typecheck"))
                 return .init(status: 0, output: Data(diagnostic.utf8))
             }
         )
@@ -32,6 +35,38 @@ final class SwiftPMCompilerDiagnosticExporterTests: XCTestCase {
         XCTAssertEqual(manifest.findings.first?.diagnosticId, "availability_deprecated")
         XCTAssertEqual(manifest.findings.first?.file, "Sources/App.swift")
         XCTAssertEqual(manifest.findings.first?.matchedConstruct, "old()")
+    }
+
+    func testMapsImplementationOnlyLibraryEvolutionWarningToDeprecatedAPI() throws {
+        let fixture = try DiagnosticCaptureFixture(source: """
+        @_implementationOnly import Foundation
+        func value() -> Int { 1 }
+        """)
+        defer { fixture.cleanup() }
+        let diagnostic = fixture.sourceURL.path +
+            ":1:22: warning: using '@_implementationOnly' without library evolution " +
+            "[implementation_only_requires_library_evolution] [#ImplementationOnlyDeprecated]\n"
+
+        let manifest = try SwiftPMCompilerDiagnosticExporter.export(
+            projectRoot: fixture.root,
+            sourceFiles: [fixture.sourceFile],
+            buildPath: fixture.buildPath,
+            coveredRuleIds: ["deprecated-api"],
+            runner: { _, arguments, _, _ in
+                if arguments == ["--version"] {
+                    return .init(status: 0, output: Data("Swift version 6.3\n".utf8))
+                }
+                return .init(status: 0, output: Data(diagnostic.utf8))
+            }
+        )
+
+        XCTAssertEqual(manifest.findings.map(\.ruleId), ["deprecated-api"])
+        XCTAssertEqual(
+            manifest.findings.first?.diagnosticId,
+            "implementation_only_requires_library_evolution"
+        )
+        XCTAssertEqual(manifest.findings.first?.line, 1)
+        XCTAssertEqual(manifest.findings.first?.file, "Sources/App.swift")
     }
 
     func testExportsCompilerProvenConcurrentLocalCaptureAsDataRace() throws {
@@ -203,6 +238,46 @@ final class SwiftPMSharedMutableStateTests: XCTestCase {
 }
 
 final class SwiftPMCompilerDiagnosticPolicyTests: XCTestCase {
+    func testCombinedModuleAndSILRulesUseDistinctCompleteInvocations() throws {
+        let fixture = try DiagnosticCaptureFixture()
+        defer { fixture.cleanup() }
+
+        let manifest = try SwiftPMCompilerDiagnosticExporter.export(
+            projectRoot: fixture.root,
+            sourceFiles: [fixture.sourceFile],
+            buildPath: fixture.buildPath,
+            coveredRuleIds: ["deprecated-api", "exclusive-access"],
+            runner: { _, arguments, _, _ in
+                if arguments == ["--version"] {
+                    return .init(status: 0, output: Data("Swift version 6.3\n".utf8))
+                }
+                let emitsModule = arguments.contains("-emit-module")
+                let emitsSIL = arguments.contains("-emit-sil")
+                XCTAssertNotEqual(emitsModule, emitsSIL)
+                XCTAssertFalse(arguments.contains("-typecheck"))
+                return .init(status: 0, output: Data())
+            }
+        )
+
+        XCTAssertEqual(manifest.invocations.count, 2)
+        XCTAssertEqual(
+            Set(manifest.invocations.map(\.id)),
+            [
+                "C.App-debug.module.swiftassist-module",
+                "C.App-debug.module.swiftassist-sil",
+            ]
+        )
+        let coverage = Dictionary(uniqueKeysWithValues: manifest.coverage.map {
+            ($0.ruleId, $0.invocationIds)
+        })
+        XCTAssertEqual(coverage["deprecated-api"]?.count, 1)
+        XCTAssertEqual(coverage["exclusive-access"]?.count, 1)
+        XCTAssertNotEqual(
+            coverage["deprecated-api"]?.first,
+            coverage["exclusive-access"]?.first
+        )
+    }
+
     func testFailedTypecheckRefusesCompleteCoverage() throws {
         let fixture = try DiagnosticCaptureFixture()
         defer { fixture.cleanup() }
@@ -280,6 +355,30 @@ final class SwiftPMCompilerDiagnosticPolicyTests: XCTestCase {
         XCTAssertEqual(manifest.coverage.map(\.ruleId), ["exclusive-access"])
         XCTAssertEqual(manifest.invocations.first?.sources.count, 2)
         XCTAssertTrue(manifest.findings.isEmpty)
+    }
+
+    func testRealCompilerCapturesImplementationOnlyLibraryEvolutionWarning() throws {
+        let fixture = try DiagnosticCaptureFixture(
+            source: """
+            @_implementationOnly import Foundation
+            public func value() -> Int { 1 }
+            """,
+            includeSDK: false
+        )
+        defer { fixture.cleanup() }
+
+        let manifest = try SwiftPMCompilerDiagnosticExporter.export(
+            projectRoot: fixture.root,
+            sourceFiles: [fixture.sourceFile],
+            buildPath: fixture.buildPath,
+            coveredRuleIds: ["deprecated-api"]
+        )
+
+        XCTAssertEqual(manifest.findings.map(\.ruleId), ["deprecated-api"])
+        XCTAssertEqual(
+            manifest.findings.map(\.diagnosticId),
+            ["implementation_only_requires_library_evolution"]
+        )
     }
 
     func testExclusiveAccessCompilerFailureRefusesNegativeCoverage() throws {

@@ -272,6 +272,7 @@ extension Configuration {
 
         let config = try load(from: url)
         let selectedProfile = overrideProfile ? profile : config.profile
+        let advancedOverrides = try AdvancedConfigurationOverrideKeys.load(from: url)
         return Configuration(
             schema: config.schema,
             profile: selectedProfile,
@@ -280,7 +281,11 @@ extension Configuration {
             include: config.include.isEmpty ? selectedProfile.configuration.include : config.include,
             exclude: config.exclude.isEmpty ? selectedProfile.configuration.exclude : config.exclude,
             maxJobs: config.maxJobs > 0 ? config.maxJobs : selectedProfile.configuration.maxJobs,
-            advanced: config.advanced,
+            advanced: mergeWithProfile(
+                config.advanced,
+                profile: selectedProfile,
+                overrideKeys: advancedOverrides
+            ),
             useEnhancedRules: config.useEnhancedRules,
             semanticMode: config.semanticMode,
             semanticStrict: config.semanticStrict,
@@ -351,6 +356,34 @@ extension Configuration {
     }
 }
 
+private struct AdvancedConfigurationOverrideKeys {
+    let advanced: Set<String>
+    let thresholds: Set<String>
+
+    static func load(from url: URL) throws -> Self {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.control
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw ConfigurationError.documentTooLarge(StructuredDocumentLimits.control)
+        }
+        guard let yaml = String(data: data, encoding: .utf8),
+              let document = try Yams.load(yaml: yaml) as? [String: Any],
+              let advanced = document["advanced"] as? [String: Any] else {
+            return Self(advanced: [], thresholds: [])
+        }
+        let thresholdKeys = (advanced["thresholds"] as? [String: Any])?
+            .keys.map { $0 } ?? []
+        return Self(
+            advanced: Set(advanced.keys),
+            thresholds: Set(thresholdKeys)
+        )
+    }
+}
+
 /// Merge rules with profile defaults
 /// - If category is disabled in YAML, keep it disabled
 /// - If severity was explicitly set in YAML, use YAML severity
@@ -402,5 +435,78 @@ private func mergeCategory(yaml: RuleConfiguration, profile: RuleConfiguration) 
         options: effectiveOptions,
         severityExplicitlySet: yaml.hasSeverityOverride,
         optionsExplicitlySet: yaml.hasOptionsOverride
+    )
+}
+
+private func mergeWithProfile(
+    _ advanced: AdvancedConfiguration,
+    profile: Profile,
+    overrideKeys: AdvancedConfigurationOverrideKeys
+) -> AdvancedConfiguration {
+    let defaults = profile.configuration.advanced
+    var ruleSettings = defaults.ruleSettings
+    for (ruleID, override) in advanced.ruleSettings {
+        if let inherited = ruleSettings[ruleID] {
+            ruleSettings[ruleID] = inherited.merged(with: override)
+        } else {
+            ruleSettings[ruleID] = override
+        }
+    }
+
+    let inheritedThresholds = defaults.thresholds
+    let configuredThresholds = advanced.thresholds
+    func threshold(_ key: String, configured: Int, inherited: Int) -> Int {
+        overrideKeys.thresholds.contains(key) ? configured : inherited
+    }
+    let thresholds = ThresholdConfiguration(
+        maxCyclomaticComplexity: threshold(
+            "maxCyclomaticComplexity",
+            configured: configuredThresholds.maxCyclomaticComplexity,
+            inherited: inheritedThresholds.maxCyclomaticComplexity
+        ),
+        maxMethodLength: threshold(
+            "maxMethodLength",
+            configured: configuredThresholds.maxMethodLength,
+            inherited: inheritedThresholds.maxMethodLength
+        ),
+        maxTypeComplexity: threshold(
+            "maxTypeComplexity",
+            configured: configuredThresholds.maxTypeComplexity,
+            inherited: inheritedThresholds.maxTypeComplexity
+        ),
+        maxNestingDepth: threshold(
+            "maxNestingDepth",
+            configured: configuredThresholds.maxNestingDepth,
+            inherited: inheritedThresholds.maxNestingDepth
+        ),
+        maxParameterCount: threshold(
+            "maxParameterCount",
+            configured: configuredThresholds.maxParameterCount,
+            inherited: inheritedThresholds.maxParameterCount
+        ),
+        maxPropertyCount: threshold(
+            "maxPropertyCount",
+            configured: configuredThresholds.maxPropertyCount,
+            inherited: inheritedThresholds.maxPropertyCount
+        ),
+        maxFileLength: threshold(
+            "maxFileLength",
+            configured: configuredThresholds.maxFileLength,
+            inherited: inheritedThresholds.maxFileLength
+        )
+    )
+
+    return AdvancedConfiguration(
+        ruleSettings: ruleSettings,
+        conditionalSettings: overrideKeys.advanced.contains("conditionalSettings")
+            ? advanced.conditionalSettings
+            : defaults.conditionalSettings,
+        thresholds: thresholds,
+        performanceSettings: overrideKeys.advanced.contains("performanceSettings")
+            ? advanced.performanceSettings
+            : defaults.performanceSettings,
+        scopeSettings: overrideKeys.advanced.contains("scopeSettings")
+            ? advanced.scopeSettings
+            : defaults.scopeSettings
     )
 }

@@ -85,6 +85,7 @@ public enum OwnershipEdgeKind: String, Codable, CaseIterable, Sendable {
     case vendsLifetimeView = "vends-lifetime-view"
     case backedByStorage = "backed-by-storage"
     case taskOwnedBy = "task-owned-by"
+    case taskCreatedBy = "task-created-by"
     case taskCancelledBy = "task-cancelled-by"
     case taskClearedBy = "task-cleared-by"
     case subscriptionStoredBy = "subscription-stored-by"
@@ -96,12 +97,17 @@ public enum OwnershipEdgeKind: String, Codable, CaseIterable, Sendable {
     case cacheRetains = "cache-retains"
     case cacheEvictsBy = "cache-evicts-by"
     case unsafeScopeContainedBy = "unsafe-scope-contained-by"
+    case transfersToTask = "transfers-to-task"
+    case transfersToActor = "transfers-to-actor"
+    case placesInGlobalStorage = "places-in-global-storage"
+    case crossesObjectiveC = "crosses-objective-c"
+    case crossesUnsafeBoundary = "crosses-unsafe-boundary"
 
     /// Edges that may participate in a static retention path. This says
     /// nothing about a runtime root or whether the path survives execution.
     public var isRetaining: Bool {
         switch self {
-        case .strongReference, .stores, .capturesStrongly, .taskOwnedBy,
+        case .strongReference, .stores, .capturesStrongly,
              .subscriptionStoredBy, .cacheRetains:
             true
         default:
@@ -244,15 +250,21 @@ public struct OwnershipRetentionPath: Codable, Hashable, Sendable {
 public struct WorkspaceEvidenceOverlay: Codable, Sendable {
     /// Structural node identity -> declaration USR.
     public let semanticDeclarationUSRs: [String: String]
+    public let semanticRelations: [WorkspaceSemanticRelation]
     public let capabilityStatuses: [WorkspaceCapabilityStatus]
     public let supportingArtifactSHA256: [String]
 
     public init(
         semanticDeclarationUSRs: [String: String] = [:],
+        semanticRelations: [WorkspaceSemanticRelation] = [],
         capabilityStatuses: [WorkspaceCapabilityStatus] = [],
         supportingArtifactSHA256: [String] = []
     ) {
         self.semanticDeclarationUSRs = semanticDeclarationUSRs
+        self.semanticRelations = semanticRelations.sorted {
+            ($0.kind.rawValue, $0.source.value, $0.destination.value, $0.id) <
+                ($1.kind.rawValue, $1.source.value, $1.destination.value, $1.id)
+        }
         self.capabilityStatuses = capabilityStatuses.sorted {
             $0.capability.rawValue < $1.capability.rawValue
         }
@@ -273,6 +285,12 @@ public struct WorkspaceEvidenceOverlay: Codable, Sendable {
                 other.semanticDeclarationUSRs,
                 uniquingKeysWith: { _, new in new }
             ),
+            semanticRelations: Array(
+                Dictionary(
+                    (semanticRelations + other.semanticRelations).map { ($0.id, $0) },
+                    uniquingKeysWith: { _, new in new }
+                ).values
+            ),
             capabilityStatuses: Array(statuses.values),
             supportingArtifactSHA256: Array(
                 Set(supportingArtifactSHA256 + other.supportingArtifactSHA256)
@@ -289,6 +307,10 @@ public struct OwnershipMemorySnapshot: Codable, Sendable {
     public let nodes: [OwnershipNode]
     public let edges: [OwnershipEdge]
     public let lifecycleRoots: [LifecycleRoot]
+    public let semanticRelations: [WorkspaceSemanticRelation]
+    public let contractRegistry: OwnershipContractRegistry
+    public let signatures: [OwnershipSignature]
+    public let contractEvaluations: [OwnershipContractEvaluation]
     public let capabilities: [WorkspaceCapabilityStatus]
     public let limitations: [EvidenceLimitation]
 
@@ -303,6 +325,10 @@ public struct OwnershipMemorySnapshot: Codable, Sendable {
         nodes: [OwnershipNode],
         edges: [OwnershipEdge],
         lifecycleRoots: [LifecycleRoot],
+        semanticRelations: [WorkspaceSemanticRelation] = [],
+        contractRegistry: OwnershipContractRegistry = .empty,
+        signatures: [OwnershipSignature] = [],
+        contractEvaluations: [OwnershipContractEvaluation] = [],
         capabilities: [WorkspaceCapabilityStatus],
         limitations: [EvidenceLimitation]
     ) {
@@ -312,6 +338,19 @@ public struct OwnershipMemorySnapshot: Codable, Sendable {
         self.edges = edges.sorted(by: Self.edgePrecedes)
         self.lifecycleRoots = lifecycleRoots.sorted {
             ($0.symbol, $0.kind, $0.id) < ($1.symbol, $1.kind, $1.id)
+        }
+        self.semanticRelations = semanticRelations.sorted {
+            ($0.kind.rawValue, $0.source.value, $0.destination.value, $0.id) <
+                ($1.kind.rawValue, $1.source.value, $1.destination.value, $1.id)
+        }
+        self.contractRegistry = contractRegistry
+        self.signatures = signatures.sorted {
+            ($0.callableQualifiedName, $0.declarationSignature ?? "", $0.id) <
+                ($1.callableQualifiedName, $1.declarationSignature ?? "", $1.id)
+        }
+        self.contractEvaluations = contractEvaluations.sorted {
+            ($0.contractID, $0.requirement.rawValue, $0.requirementDetail) <
+                ($1.contractID, $1.requirement.rawValue, $1.requirementDetail)
         }
         self.capabilities = capabilities.sorted {
             $0.capability.rawValue < $1.capability.rawValue
@@ -348,6 +387,16 @@ public struct OwnershipMemorySnapshot: Codable, Sendable {
 
     public func edges(ofKind kind: OwnershipEdgeKind) -> [OwnershipEdge] {
         edgesByKind[kind.rawValue, default: []].map { edges[$0] }
+    }
+
+    public func signatures(matching subject: String) -> [OwnershipSignature] {
+        let exact = signatures.filter {
+            $0.callableQualifiedName == subject || $0.callableIdentity.value == subject
+        }
+        if !exact.isEmpty { return exact }
+        return signatures.filter {
+            $0.callableQualifiedName.hasSuffix("." + subject)
+        }
     }
 
     /// Bounded retaining paths beginning at `nodeID`. A path that returns to
@@ -408,7 +457,8 @@ public struct OwnershipMemorySnapshot: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case sourceSnapshotSHA256, topologySHA256, nodes, edges
-        case lifecycleRoots, capabilities, limitations
+        case lifecycleRoots, semanticRelations, contractRegistry, signatures, contractEvaluations
+        case capabilities, limitations
     }
 
     public init(from decoder: Decoder) throws {
@@ -419,6 +469,22 @@ public struct OwnershipMemorySnapshot: Codable, Sendable {
             nodes: try container.decode([OwnershipNode].self, forKey: .nodes),
             edges: try container.decode([OwnershipEdge].self, forKey: .edges),
             lifecycleRoots: try container.decode([LifecycleRoot].self, forKey: .lifecycleRoots),
+            semanticRelations: try container.decodeIfPresent(
+                [WorkspaceSemanticRelation].self,
+                forKey: .semanticRelations
+            ) ?? [],
+            contractRegistry: try container.decodeIfPresent(
+                OwnershipContractRegistry.self,
+                forKey: .contractRegistry
+            ) ?? .empty,
+            signatures: try container.decodeIfPresent(
+                [OwnershipSignature].self,
+                forKey: .signatures
+            ) ?? [],
+            contractEvaluations: try container.decodeIfPresent(
+                [OwnershipContractEvaluation].self,
+                forKey: .contractEvaluations
+            ) ?? [],
             capabilities: try container.decode([WorkspaceCapabilityStatus].self, forKey: .capabilities),
             limitations: try container.decode([EvidenceLimitation].self, forKey: .limitations)
         )
@@ -431,6 +497,10 @@ public struct OwnershipMemorySnapshot: Codable, Sendable {
         try container.encode(nodes, forKey: .nodes)
         try container.encode(edges, forKey: .edges)
         try container.encode(lifecycleRoots, forKey: .lifecycleRoots)
+        try container.encode(semanticRelations, forKey: .semanticRelations)
+        try container.encode(contractRegistry, forKey: .contractRegistry)
+        try container.encode(signatures, forKey: .signatures)
+        try container.encode(contractEvaluations, forKey: .contractEvaluations)
         try container.encode(capabilities, forKey: .capabilities)
         try container.encode(limitations, forKey: .limitations)
     }

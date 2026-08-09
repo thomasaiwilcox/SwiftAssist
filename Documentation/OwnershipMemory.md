@@ -10,7 +10,9 @@ from syntax, or claim that Swift has Rust's memory model. It makes ownership and
 lifetime decisions inspectable and keeps every generic source change behind
 `swiftassist transform apply`.
 
-The normative rationale is
+The normative ownership-contract rationale is
+[swiftassist-ownership-contracts-change-review-proposal-v0.1.md](../swiftassist-ownership-contracts-change-review-proposal-v0.1.md),
+building on
 [swiftassist-ownership-memory-engineering-proposal-v0.1.md](../swiftassist-ownership-memory-engineering-proposal-v0.1.md).
 This document describes the executable contract in the current repository.
 
@@ -57,6 +59,8 @@ Start with the inexpensive source snapshot:
 ```bash
 swiftassist inspect ownership TaskImportViewModel \
   --policy .swiftassist/memory.yml \
+  --signature \
+  --impact \
   --format agent
 
 swiftassist inspect retention TaskImportViewModel \
@@ -85,6 +89,23 @@ The snapshot represents:
 - `~Copyable` declarations and declared unique-resource lifecycles;
 - `~Escapable` and `Span` lifetime-view relationships;
 - lifecycle roots supplied by repository memory policy.
+- normalized ownership contracts, ownership zones, derived API ownership
+  signatures, and contract evaluations.
+
+`--signature` adds an evidence-labelled callable signature. `--impact` keeps
+resolved typed semantic calls, requirements, and conformances separate from
+conservative source-index name matches. Without a versioned workspace evidence
+overlay, resolved impact is empty with an explicit limitation.
+
+`inspect context` discovers the memory policy and emits a bounded ownership
+section whenever the subject intersects a contract or zone:
+
+```bash
+swiftassist inspect context TaskImportPipeline \
+  --memory-policy .swiftassist/memory.yml \
+  --workspace-evidence .swiftassist/workspace-evidence.json \
+  --format agent
+```
 
 Compiler functions, compiler sites, runtime objects, and source declarations
 remain distinct identities even when evidence links them.
@@ -99,6 +120,7 @@ swiftassist inspect memory TaskImportPipeline \
   --compiler-ownership-evidence .swiftassist/compiler-ownership.json \
   --runtime-memory-evidence .swiftassist/runtime-memory.json \
   --policy .swiftassist/memory.yml \
+  --workspace-evidence .swiftassist/workspace-evidence.json \
   --budget-bytes 12000 \
   --format agent
 
@@ -120,6 +142,13 @@ swiftassist inspect unsafe-boundaries \
 capabilities. `copies`, `allocation`, and `unsafe-boundaries` deliberately
 require compiler-ownership evidence because their public result is a compiled
 fact query, not a source heuristic.
+
+The shared `swiftassist-workspace-evidence-overlay` schema is strict,
+source-snapshot-bound, and carries typed semantic relations. It is not an
+ownership-only manifest, and the rule-specific resolved-call export is never
+reinterpreted as a general call graph. Compiler facts join a signature only by
+covered function identity. Runtime retained roots join a subject only through
+an explicit matching `allocationSiteIdentity`.
 
 Agent and JSON output is byte-bounded. Overflow is persisted as a complete
 SHA-256-addressed report artifact instead of being silently truncated.
@@ -164,6 +193,8 @@ swiftassist review memory \
   --compiler-ownership-evidence candidate-ownership.json \
   --baseline-runtime-memory-evidence baseline-runtime.json \
   --runtime-memory-evidence candidate-runtime.json \
+  --baseline-workspace-evidence baseline-semantic.json \
+  --workspace-evidence candidate-semantic.json \
   --project-evidence .swiftassist/project-evidence.json \
   --output .swiftassist/reviews/memory \
   --format agent
@@ -183,6 +214,8 @@ The report keeps these dimensions independent:
 - compiler-observed unsafe-site delta;
 - lifecycle, unique-resource, cache, hot-path, and unsafe-exception policy
   outcomes;
+- normalized contract and zone changes, contract-evaluation changes, derived
+  signature changes, and alias or escape deltas;
 - evidence freshness, scope, and comparability.
 
 Missing or incomparable evidence fails only when an explicit policy requires
@@ -193,6 +226,30 @@ being severe or surprising.
 The complete report is written as `memory-review.json`. Agent output includes a
 bounded index and an artifact reference. See [MemoryPolicy.md](MemoryPolicy.md)
 for policy field and gating semantics.
+
+Located findings can also be rendered as `--format sarif` or `--format xcode`.
+Repository-level limitations without an exact location are deliberately not
+fabricated as source diagnostics; SARIF records their omission as invocation
+warnings.
+
+When a passing review needs a durable audit envelope, request a proof beneath
+the existing output directory:
+
+```bash
+swiftassist review memory \
+  --base main \
+  --policy .swiftassist/memory.yml \
+  --output .swiftassist/reviews/ownership-change \
+  --ownership-proof-intent import-pipeline-v2 \
+  --proof-contract write-transaction task-import \
+  --decision-reference architecture-review-221 \
+  --format agent
+```
+
+Add `--transformation-proof PATH` only after an authorised apply. The emitted
+`ownership-change-proof.json` validates and references the existing passing
+`TransformationProofBundle`; it does not duplicate publication proof or grant
+new mutation authority.
 
 ## Rules, recipes, and scenarios
 

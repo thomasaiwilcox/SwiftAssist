@@ -38,6 +38,9 @@ extension RuleCatalog {
             .double("maxSleepSeconds", defaultValue: 5),
             .double("maxTimeoutSeconds", defaultValue: 30),
         ],
+        "assertion-coverage": [
+            .stringArray("assertionFunctionNames", defaultValue: []),
+        ],
         "circular-dependency": [
             .stringArray("sourceModuleMappings", defaultValue: []),
         ],

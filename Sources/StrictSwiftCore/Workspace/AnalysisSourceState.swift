@@ -22,6 +22,12 @@ final class AnalysisSourceState: @unchecked Sendable {
     private var annotationTracker: AnnotationScopeTracker?
     private let annotationLock = NSLock()
 
+    private var collectionConformingTypeNames: Set<String>?
+    private let collectionConformanceLock = NSLock()
+
+    private var assertionHelperNamesByTarget: [String: Set<String>]?
+    private let assertionHelperLock = NSLock()
+
     private var temporaryPathEvidence: TemporaryPathProjectEvidence?
     private let temporaryPathLock = NSLock()
 
@@ -218,6 +224,26 @@ final class AnalysisSourceState: @unchecked Sendable {
         return tracker
     }
 
+    func collectionConformers() -> Set<String> {
+        collectionConformanceLock.lock()
+        defer { collectionConformanceLock.unlock() }
+        if let collectionConformingTypeNames { return collectionConformingTypeNames }
+        let names = CollectionConformanceIndex.typeNames(in: allSourceFiles)
+        collectionConformingTypeNames = names
+        return names
+    }
+
+    func assertionHelpers(for sourceFile: SourceFile) -> Set<String> {
+        assertionHelperLock.lock()
+        defer { assertionHelperLock.unlock() }
+        if assertionHelperNamesByTarget == nil {
+            assertionHelperNamesByTarget = AssertionFunctionIndex.helperNamesByTarget(
+                in: allSourceFiles
+            )
+        }
+        return assertionHelperNamesByTarget?[AssertionFunctionIndex.targetKey(for: sourceFile)] ?? []
+    }
+
     func sharedTemporaryPathEvidence() -> TemporaryPathProjectEvidence {
         temporaryPathLock.lock()
         defer { temporaryPathLock.unlock() }
@@ -243,6 +269,14 @@ final class AnalysisSourceState: @unchecked Sendable {
         annotationLock.lock()
         annotationTracker = nil
         annotationLock.unlock()
+
+        collectionConformanceLock.lock()
+        collectionConformingTypeNames = nil
+        collectionConformanceLock.unlock()
+
+        assertionHelperLock.lock()
+        assertionHelperNamesByTarget = nil
+        assertionHelperLock.unlock()
 
         temporaryPathLock.lock()
         temporaryPathEvidence = nil

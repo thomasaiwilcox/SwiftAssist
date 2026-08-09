@@ -98,6 +98,94 @@ final class TestingRulesTests: XCTestCase {
         XCTAssertEqual(violations.count, 0)
     }
 
+    func testAssertionCoverageDiscoversTransitiveRepositoryHelpers() async throws {
+        let classification = SourceClassification(
+            role: .test,
+            targetName: "AppTests",
+            source: .authoritativeTarget
+        )
+        let helper = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Tests/AppTests/TestUtilities.swift"),
+            source: """
+            import XCTest
+            func assertLeaf(_ value: Int) { XCTAssertEqual(value, 42) }
+            func expectValue(_ value: Int) { assertLeaf(value) }
+            """,
+            moduleName: "AppTests",
+            classification: classification
+        )
+        let test = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Tests/AppTests/ValueTests.swift"),
+            source: """
+            import XCTest
+            final class ValueTests: XCTestCase {
+                func testValue() { expectValue(42) }
+            }
+            """,
+            moduleName: "AppTests",
+            classification: classification
+        )
+        let configuration = Configuration()
+        let context = AnalysisContext(
+            sourceFiles: [helper, test],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: configuration
+        )
+
+        let violations = await AssertionCoverageRule().analyze(test, in: context)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testAssertionCoverageAcceptsConfiguredExternalHelperName() async throws {
+        let classification = SourceClassification(
+            role: .test,
+            targetName: "AppTests",
+            source: .authoritativeTarget
+        )
+        let test = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Tests/AppTests/ValueTests.swift"),
+            source: """
+            import XCTest
+            final class ValueTests: XCTestCase {
+                func testValue() { verifySnapshot() }
+            }
+            """,
+            moduleName: "AppTests",
+            classification: classification
+        )
+        let settings = RuleSpecificConfiguration(
+            ruleId: "assertion-coverage",
+            parameters: ["assertionFunctionNames": .stringArray(["verifySnapshot"])]
+        )
+        let configuration = Configuration(
+            advanced: AdvancedConfiguration(ruleSettings: ["assertion-coverage": settings])
+        )
+        let context = AnalysisContext(
+            sourceFiles: [test],
+            workspace: URL(fileURLWithPath: "/tmp"),
+            configuration: configuration
+        )
+
+        let violations = await AssertionCoverageRule().analyze(test, in: context)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testAssertionCoverageDoesNotTrustExpectPrefixWithoutEvidence() async throws {
+        let code = """
+        import XCTest
+        final class MyTests: XCTestCase {
+            func testSomething() { expectValue() }
+        }
+        func expectValue() {}
+        """
+
+        let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
+
+        XCTAssertEqual(violations.count, 1)
+    }
+
     // MARK: - AsyncTestTimeoutRule Tests
 
     func testAsyncTestTimeoutRuleDetectsSleep() async throws {

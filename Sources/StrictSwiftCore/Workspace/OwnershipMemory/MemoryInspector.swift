@@ -10,6 +10,13 @@ public struct CompilerOwnershipInspectionSummary: Codable, Sendable {
     public let limitation: String?
 }
 
+public struct CompilerOwnershipSignatureJoin: Codable, Sendable {
+    public let signatureID: String
+    public let matchedFunctionIdentities: [String]
+    public let factCounts: [String: Int]
+    public let evidence: OwnershipSignatureEvidence
+}
+
 public struct RuntimeMemoryMetricObservation: Codable, Hashable, Sendable {
     public let id: String
     public let unit: String
@@ -26,6 +33,8 @@ public struct RuntimeMemoryInspectionSummary: Codable, Sendable {
     public let metrics: [RuntimeMemoryMetricObservation]
     public let outcome: RuntimeMemoryOutcome?
     public let retainedRoots: [RuntimeRetainedRootObservation]
+    public let linkedRetainedRoots: [RuntimeRetainedRootObservation]
+    public let unlinkedRetainedRootCount: Int
     public let limitation: String?
 }
 
@@ -34,19 +43,28 @@ public struct MemoryInspectionPolicyScope: Codable, Sendable {
     public let lifecycles: [MemoryLifecyclePolicy]
     public let uniqueResources: [MemoryUniqueResourcePolicy]
     public let caches: [MemoryCachePolicy]
+    public let ownershipContracts: [NormalizedOwnershipContract]
+    public let ownershipZones: [OwnershipZone]
 
-    public init(subject: String, policy: MemoryPolicy?) {
-        hotPaths = policy?.hotPaths.filter {
+    public init(subject: String, subjectPath: String?, policy: LoadedMemoryPolicy?) {
+        let sourcePolicy = policy?.policy
+        hotPaths = sourcePolicy?.hotPaths.filter {
             $0.symbols.contains { Self.matches(subject, value: $0) }
         } ?? []
-        lifecycles = policy?.lifecycles.filter {
+        lifecycles = sourcePolicy?.lifecycles.filter {
             Self.matches(subject, value: $0.owner) || Self.matches(subject, value: $0.member)
         } ?? []
-        uniqueResources = policy?.uniqueResources.filter {
+        uniqueResources = sourcePolicy?.uniqueResources.filter {
             Self.matches(subject, value: $0.type)
         } ?? []
-        caches = policy?.caches.filter {
+        caches = sourcePolicy?.caches.filter {
             Self.matches(subject, value: $0.symbol)
+        } ?? []
+        ownershipContracts = policy?.normalizedPolicy.contractRegistry.contracts.filter {
+            Self.matches(subject, value: $0.subject.qualifiedSymbol)
+        } ?? []
+        ownershipZones = subjectPath.map {
+            policy?.normalizedPolicy.contractRegistry.zones(containingRepositoryRelativePath: $0) ?? []
         } ?? []
     }
 
@@ -61,6 +79,7 @@ public struct MemoryInspectionPacket: Codable, Sendable {
     public let subject: String
     public let ownership: OwnershipMemoryInspectionPacket
     public let compiled: CompilerOwnershipInspectionSummary
+    public let compilerSignatureJoin: CompilerOwnershipSignatureJoin?
     public let runtime: RuntimeMemoryInspectionSummary
     public let policyScope: MemoryInspectionPolicyScope
     public let performanceClaim: String
@@ -69,14 +88,16 @@ public struct MemoryInspectionPacket: Codable, Sendable {
         subject: String,
         ownership: OwnershipMemoryInspectionPacket,
         compiled: CompilerOwnershipInspectionSummary,
+        compilerSignatureJoin: CompilerOwnershipSignatureJoin?,
         runtime: RuntimeMemoryInspectionSummary,
         policyScope: MemoryInspectionPolicyScope
     ) {
-        schemaVersion = 1
+        schemaVersion = 2
         format = "swiftassist-memory-inspection"
         self.subject = subject
         self.ownership = ownership
         self.compiled = compiled
+        self.compilerSignatureJoin = compilerSignatureJoin
         self.runtime = runtime
         self.policyScope = policyScope
         performanceClaim = "No performance benefit is established by an unpaired inspection. Use matched review evidence and explicit repository budgets."
@@ -98,7 +119,9 @@ public struct MemoryInspector: Sendable {
         let policyReference = policy.map {
             OwnershipMemoryPolicyReference(
                 path: $0.sourceURL.lastPathComponent,
-                sha256: $0.sourceSHA256
+                sha256: $0.sourceSHA256,
+                normalizedSHA256: $0.normalizedSHA256,
+                schemaVersion: $0.sourceSchemaVersion
             )
         }
         let ownership = try OwnershipMemoryInspector().inspect(
@@ -107,7 +130,8 @@ public struct MemoryInspector: Sendable {
             in: ownershipSnapshot,
             maximumItems: maximumItems,
             maximumDepth: maximumDepth,
-            policy: policyReference
+            policy: policyReference,
+            includeSignature: true
         )
         let compiled = compilerSummary(
             subject: subject,
@@ -115,13 +139,48 @@ public struct MemoryInspector: Sendable {
             store: compilerOwnership,
             maximumItems: maximumItems
         )
-        let runtime = runtimeSummary(store: runtimeMemory, maximumItems: maximumItems)
+        let runtime = runtimeSummary(
+            store: runtimeMemory,
+            ownership: ownership,
+            maximumItems: maximumItems
+        )
         return MemoryInspectionPacket(
             subject: subject,
             ownership: ownership,
             compiled: compiled,
+            compilerSignatureJoin: compilerSignatureJoin(
+                signature: ownership.signature,
+                summary: compiled,
+                store: compilerOwnership
+            ),
             runtime: runtime,
-            policyScope: MemoryInspectionPolicyScope(subject: subject, policy: policy?.policy)
+            policyScope: MemoryInspectionPolicyScope(
+                subject: subject,
+                subjectPath: ownership.matchedNode.identity.path,
+                policy: policy
+            )
+        )
+    }
+
+    private func compilerSignatureJoin(
+        signature: OwnershipSignature?,
+        summary: CompilerOwnershipInspectionSummary,
+        store: CompilerOwnershipEvidenceStore?
+    ) -> CompilerOwnershipSignatureJoin? {
+        guard let signature, let store, !summary.matchedFunctionIdentities.isEmpty else {
+            return nil
+        }
+        return CompilerOwnershipSignatureJoin(
+            signatureID: signature.id,
+            matchedFunctionIdentities: summary.matchedFunctionIdentities,
+            factCounts: summary.factCounts,
+            evidence: OwnershipSignatureEvidence(
+                provenance: .compilerOwnership,
+                identityCompleteness: summary.coverage,
+                effectCompleteness: summary.coverage,
+                supportingArtifactSHA256: [store.manifestSHA256],
+                limitation: "Compiler operations are exact for the recorded build; they do not establish execution frequency or source-level escape semantics."
+            )
         )
     }
 
@@ -172,6 +231,7 @@ public struct MemoryInspector: Sendable {
 
     private func runtimeSummary(
         store: RuntimeMemoryEvidenceStore?,
+        ownership: OwnershipMemoryInspectionPacket,
         maximumItems: Int
     ) -> RuntimeMemoryInspectionSummary {
         guard let store else {
@@ -182,8 +242,18 @@ public struct MemoryInspector: Sendable {
                 metrics: [],
                 outcome: nil,
                 retainedRoots: [],
+                linkedRetainedRoots: [],
+                unlinkedRetainedRootCount: 0,
                 limitation: "No runtime-memory evidence was supplied."
             )
+        }
+        let linkIdentities = Set(([ownership.matchedNode] + ownership.relatedNodes)
+            .filter { $0.kind == .allocationSite || $0.id == ownership.matchedNode.id }
+            .flatMap { node in
+                [node.id, node.identity.value, node.identity.declarationUSR].compactMap { $0 }
+            })
+        let linked = store.manifest.retainedRoots.filter { root in
+            root.allocationSiteIdentity.map(linkIdentities.contains) ?? false
         }
         return RuntimeMemoryInspectionSummary(
             supplied: true,
@@ -201,6 +271,8 @@ public struct MemoryInspector: Sendable {
             },
             outcome: store.manifest.outcome,
             retainedRoots: Array(store.manifest.retainedRoots.prefix(maximumItems)),
+            linkedRetainedRoots: Array(linked.prefix(maximumItems)),
+            unlinkedRetainedRootCount: store.manifest.retainedRoots.count - linked.count,
             limitation: "Runtime observations apply only to the recorded build, fixture, environment, and scenario."
         )
     }

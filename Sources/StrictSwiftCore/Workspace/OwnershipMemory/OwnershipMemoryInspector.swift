@@ -8,10 +8,19 @@ public enum OwnershipMemoryInspectionKind: String, Codable, Sendable {
 public struct OwnershipMemoryPolicyReference: Codable, Hashable, Sendable {
     public let path: String
     public let sha256: String
+    public let normalizedSHA256: String?
+    public let schemaVersion: Int?
 
-    public init(path: String, sha256: String) {
+    public init(
+        path: String,
+        sha256: String,
+        normalizedSHA256: String? = nil,
+        schemaVersion: Int? = nil
+    ) {
         self.path = path
         self.sha256 = sha256
+        self.normalizedSHA256 = normalizedSHA256
+        self.schemaVersion = schemaVersion
     }
 }
 
@@ -58,6 +67,11 @@ public struct OwnershipMemoryInspectionPacket: Codable, Sendable {
     public let retentionPaths: [OwnershipRetentionPath]
     public let lifecycleRoots: [LifecycleRoot]
     public let policy: OwnershipMemoryPolicyReference?
+    public let applicableContracts: [NormalizedOwnershipContract]
+    public let applicableZones: [OwnershipZone]
+    public let contractEvaluations: [OwnershipContractEvaluation]
+    public let signature: OwnershipSignature?
+    public let impact: OwnershipImpactReport?
     public let capabilities: [WorkspaceCapabilityStatus]
     public let authority: OwnershipMemoryInspectionAuthority
     public let limitations: [EvidenceLimitation]
@@ -70,9 +84,11 @@ public struct OwnershipMemoryInspectionPacket: Codable, Sendable {
         relatedNodes: [OwnershipNode],
         edges: [OwnershipEdge],
         retentionPaths: [OwnershipRetentionPath],
-        policy: OwnershipMemoryPolicyReference?
+        policy: OwnershipMemoryPolicyReference?,
+        signature: OwnershipSignature? = nil,
+        impact: OwnershipImpactReport? = nil
     ) {
-        schemaVersion = 1
+        schemaVersion = 2
         format = "swiftassist-ownership-memory-inspection"
         self.inspection = inspection
         self.subject = subject
@@ -84,6 +100,27 @@ public struct OwnershipMemoryInspectionPacket: Codable, Sendable {
         self.retentionPaths = retentionPaths
         lifecycleRoots = snapshot.lifecycleRoots
         self.policy = policy
+        let resolvedContractIDs = Set(snapshot.contractEvaluations.compactMap { evaluation in
+            evaluation.resolution.resolvedNodeIDs.contains(matchedNode.id)
+                ? evaluation.contractID : nil
+        })
+        applicableContracts = snapshot.contractRegistry.contracts.filter { contract in
+            let matched = matchedNode.qualifiedName
+            return resolvedContractIDs.contains(contract.id) ||
+                contract.subject.qualifiedSymbol == matched ||
+                contract.subject.symbol == matched ||
+                matched.hasSuffix("." + contract.subject.symbol) ||
+                contract.subject.qualifiedSymbol.hasSuffix("." + matched)
+        }
+        applicableZones = matchedNode.identity.path.map {
+            snapshot.contractRegistry.zones(containingRepositoryRelativePath: $0)
+        } ?? []
+        let contractIDs = Set(applicableContracts.map(\.id))
+        contractEvaluations = snapshot.contractEvaluations.filter {
+            contractIDs.contains($0.contractID)
+        }
+        self.signature = signature
+        self.impact = impact
         capabilities = snapshot.capabilities
         authority = Self.authority(for: matchedNode, snapshot: snapshot)
         limitations = snapshot.limitations
@@ -126,7 +163,9 @@ public struct OwnershipMemoryInspector: Sendable {
         in snapshot: OwnershipMemorySnapshot,
         maximumItems: Int = 20,
         maximumDepth: Int = 12,
-        policy: OwnershipMemoryPolicyReference? = nil
+        policy: OwnershipMemoryPolicyReference? = nil,
+        includeSignature: Bool = false,
+        impact: OwnershipImpactReport? = nil
     ) throws -> OwnershipMemoryInspectionPacket {
         guard maximumItems > 0 else {
             throw WorkspaceError.invalidMaximumItems(maximumItems)
@@ -165,6 +204,22 @@ public struct OwnershipMemoryInspector: Sendable {
         }.uniqued(by: \OwnershipNode.id)
             .sorted(by: nodePrecedes)
 
+        let signature: OwnershipSignature?
+        if includeSignature {
+            if matched.kind == .declaration {
+                signature = snapshot.signatures(matching: matched.qualifiedName).first ??
+                    OwnershipSignatureDeriver().derive(callable: matched, in: snapshot)
+            } else if let callableEdge = snapshot.outgoingEdges(from: matched.id).first(where: {
+                $0.kind == .containedBy && snapshot.node(id: $0.destination)?.kind == .declaration
+            }), let callable = snapshot.node(id: callableEdge.destination) {
+                signature = snapshot.signatures(matching: callable.qualifiedName).first ??
+                    OwnershipSignatureDeriver().derive(callable: callable, in: snapshot)
+            } else {
+                signature = nil
+            }
+        } else {
+            signature = nil
+        }
         return OwnershipMemoryInspectionPacket(
             inspection: kind,
             subject: subject,
@@ -173,7 +228,9 @@ public struct OwnershipMemoryInspector: Sendable {
             relatedNodes: Array(related.prefix(maximumItems)),
             edges: reportEdges,
             retentionPaths: paths,
-            policy: policy
+            policy: policy,
+            signature: signature,
+            impact: impact
         )
     }
 

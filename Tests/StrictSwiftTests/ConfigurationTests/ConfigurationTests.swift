@@ -181,6 +181,95 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(appleApp.configuration(for: "arc-churn").severity, .info)
     }
 
+    func testLibraryProfileUsesLowLevelLibraryThresholdsAndWarnings() {
+        let library = Profile.library.configuration
+
+        XCTAssertEqual(
+            library.configuration(for: "file-length").parameter(
+                "maxFileLength",
+                defaultValue: 0
+            ),
+            800
+        )
+        XCTAssertEqual(
+            library.configuration(for: "function-length").parameter(
+                "maxFunctionLength",
+                defaultValue: 0
+            ),
+            100
+        )
+        XCTAssertEqual(
+            library.configuration(for: "parameter-count").parameter(
+                "maxParameterCount",
+                defaultValue: 0
+            ),
+            8
+        )
+        for ruleID in [
+            "fatal-error", "force-unwrap", "force-try", "force-cast",
+            "unsafe-documentation", "unimplemented-code",
+        ] {
+            XCTAssertEqual(library.configuration(for: ruleID).severity, .warning)
+        }
+        XCTAssertEqual(Profile.standard.configuration.configuration(for: "force-unwrap").severity, .error)
+        XCTAssertEqual(Profile.critical.configuration.configuration(for: "fatal-error").severity, .error)
+    }
+
+    func testLibraryProfileAdvancedDefaultsSurviveConfigurationDocument() throws {
+        let library = try loadConfiguration(
+            """
+            schema: 2
+            profile: library
+            """
+        )
+
+        XCTAssertEqual(
+            library.configuration(for: "file-length")
+                .parameter("maxFileLength", defaultValue: 0),
+            800
+        )
+        XCTAssertEqual(
+            library.configuration(for: "function-length")
+                .parameter("maxFunctionLength", defaultValue: 0),
+            100
+        )
+        XCTAssertEqual(
+            library.configuration(for: "parameter-count")
+                .parameter("maxParameterCount", defaultValue: 0),
+            8
+        )
+        XCTAssertEqual(library.configuration(for: "force-unwrap").severity, .warning)
+        XCTAssertEqual(library.configuration(for: "fatal-error").severity, .warning)
+    }
+
+    func testLibraryProfileAdvancedDefaultsHonorExactDocumentOverrides() throws {
+        let library = try loadConfiguration(
+            """
+            schema: 2
+            profile: library
+            advanced:
+              thresholds:
+                maxFileLength: 450
+              ruleSettings:
+                force-unwrap:
+                  severity: error
+            """
+        )
+
+        XCTAssertEqual(
+            library.configuration(for: "file-length")
+                .parameter("maxFileLength", defaultValue: 0),
+            450
+        )
+        XCTAssertEqual(
+            library.configuration(for: "function-length")
+                .parameter("maxFunctionLength", defaultValue: 0),
+            100
+        )
+        XCTAssertEqual(library.configuration(for: "force-unwrap").severity, .error)
+        XCTAssertEqual(library.configuration(for: "fatal-error").severity, .warning)
+    }
+
     func testRuleSpecificSeverityOverridesCategoryOnlyWhenDeclared() throws {
         let inherited = try loadConfiguration(
             """

@@ -124,6 +124,7 @@ extension Configuration {
         try validateMetricOption(value, option: option.name, ruleId: ruleId)
         try validatePolicyOption(value, option: option.name, ruleId: ruleId)
         try validateUnsafeOperationOption(value, option: option.name, ruleId: ruleId)
+        try validateAssertionFunctionNames(value, option: option.name, ruleId: ruleId)
         try validateAllowedValues(value, option: option, ruleId: ruleId)
     }
 
@@ -249,6 +250,26 @@ extension Configuration {
             ruleId: ruleId,
             option: option,
             expected: UnsafeDocumentedOperation.defaults.joined(separator: "|")
+        )
+    }
+
+    private static func validateAssertionFunctionNames(
+        _ value: ConfigurationValue,
+        option: String,
+        ruleId: String
+    ) throws {
+        guard ruleId == "assertion-coverage", option == "assertionFunctionNames" else {
+            return
+        }
+        let valid = value.stringArray.allSatisfy { name in
+            guard let first = name.first, first == "_" || first.isLetter else { return false }
+            return name.dropFirst().allSatisfy { $0 == "_" || $0.isLetter || $0.isNumber }
+        }
+        try require(
+            valid,
+            ruleId: ruleId,
+            option: option,
+            expected: "unqualified Swift function identifiers"
         )
     }
 
