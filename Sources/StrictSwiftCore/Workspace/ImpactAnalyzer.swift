@@ -37,11 +37,14 @@ public struct ImpactPacket: Codable, Sendable {
 public struct ImpactAnalyzer: Sendable {
     public init() {}
 
+    /// Builds an impact packet while preserving complete group counts.
+    /// Nonpositive limits omit group items and mark nonempty groups as truncated.
     public func inspect(
         subject: String,
         in snapshot: WorkspaceSnapshot,
         maximumItemsPerGroup: Int = 20
     ) -> ImpactPacket {
+        let itemLimit = max(0, maximumItemsPerGroup)
         let declarations = snapshot.index.declarations(matching: subject)
         let canonical = declarations.count == 1 ? declarations[0] : nil
         let references = snapshot.index.references(to: subject)
@@ -61,21 +64,21 @@ public struct ImpactAnalyzer: Sendable {
                 count: references.count,
                 completeness: .conservative,
                 provenance: .syntax,
-                items: references.prefix(maximumItemsPerGroup).map(Self.referenceSummary)
+                items: references.prefix(itemLimit).map(Self.referenceSummary)
             ),
             ImpactGroup(
                 name: "construction-sites",
                 count: constructionSites.count,
                 completeness: .notProvenComplete,
                 provenance: .syntax,
-                items: constructionSites.prefix(maximumItemsPerGroup).map(Self.referenceSummary)
+                items: constructionSites.prefix(itemLimit).map(Self.referenceSummary)
             ),
             ImpactGroup(
                 name: "conformers",
                 count: conformers.count,
                 completeness: .conservative,
                 provenance: .syntax,
-                items: conformers.prefix(maximumItemsPerGroup).map {
+                items: conformers.prefix(itemLimit).map {
                     "\($0.typeName) — \($0.path):\($0.line)"
                 }
             ),
@@ -84,7 +87,7 @@ public struct ImpactAnalyzer: Sendable {
                 count: switches.count,
                 completeness: .notProvenComplete,
                 provenance: .syntax,
-                items: switches.prefix(maximumItemsPerGroup).map {
+                items: switches.prefix(itemLimit).map {
                     "\($0.subject) — \($0.path):\($0.line) default=\($0.hasDefault)"
                 }
             ),
@@ -93,14 +96,14 @@ public struct ImpactAnalyzer: Sendable {
                 count: tests.count,
                 completeness: .conservative,
                 provenance: .syntax,
-                items: tests.prefix(maximumItemsPerGroup).map(Self.declarationSummary)
+                items: tests.prefix(itemLimit).map(Self.declarationSummary)
             ),
             ImpactGroup(
                 name: "representation-candidates",
                 count: representationCandidates.count,
                 completeness: .conservative,
                 provenance: .syntax,
-                items: representationCandidates.prefix(maximumItemsPerGroup).map(Self.declarationSummary)
+                items: representationCandidates.prefix(itemLimit).map(Self.declarationSummary)
             )
         ]
         let isTruncated = groups.contains { $0.count > $0.items.count }

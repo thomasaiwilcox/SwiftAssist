@@ -37,6 +37,31 @@ final class CodeDuplicationRuleTests: XCTestCase {
         XCTAssertEqual(violations.first?.duplication?.recommendation, .reviewParameterization)
     }
 
+    func testRenamedCloneFamilySubsumesItsExactSubset() async throws {
+        let renamed = """
+        let input = load()
+        validate(input)
+        let mapped = transform(input)
+        persist(mapped)
+        log(mapped)
+        finish(99)
+        """
+        let fixture = makeFixture(secondBody: sharedBody)
+        let third = SourceFile(
+            url: fixture.root.appendingPathComponent("Sources/App/Third.swift"),
+            source: wrappedFunction(name: "third", body: renamed)
+        )
+
+        let violations = await analyze(
+            fixture.files + [third],
+            configuration: testConfiguration()
+        )
+
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(violations.first?.duplication?.classification, .renamed)
+        XCTAssertEqual(violations.first?.duplication?.regions.count, 3)
+    }
+
     func testUnicodeIdentifiersStillParticipateInRenamedCloneDetection() async throws {
         let first = """
         let café = load()
@@ -142,6 +167,34 @@ final class CodeDuplicationRuleTests: XCTestCase {
 
         XCTAssertEqual(violations.count, 1)
         XCTAssertEqual(violations.first?.duplication?.classification, .exact)
+    }
+
+    func testOverlappingGroupsPreferTheLargestRepeatedRegion() async throws {
+        let repeated = """
+        let value = load()
+        validate(value)
+        let result = transform(value)
+        persist(result)
+        log(result)
+        finish(result)
+        """
+        let root = URL(fileURLWithPath: "/tmp/StrictSwiftDuplicationMaximalRegionTests")
+        let files = ["First", "Second"].map { name in
+            SourceFile(
+                url: root.appendingPathComponent("Sources/App/\(name).swift"),
+                source: wrappedFunction(
+                    name: name.lowercased(),
+                    body: "begin()\n\(repeated)\nend()"
+                )
+            )
+        }
+
+        let violations = await analyze(files, configuration: testConfiguration())
+
+        let region = try XCTUnwrap(violations.first?.duplication?.regions.first)
+        XCTAssertEqual(violations.count, 1)
+        XCTAssertEqual(region.range.startLine, 2)
+        XCTAssertEqual(region.range.endLine, 9)
     }
 
     func testRedundancyCheckKeepsDistinctFilesWithSameSymbolAndRanges() async throws {
@@ -507,6 +560,7 @@ final class CodeDuplicationRuleTests: XCTestCase {
         XCTAssertEqual(options["minimumTokens"]?.defaultValue, .integerValue(50))
         XCTAssertEqual(options["minimumStructuralSimilarity"]?.defaultValue, .doubleValue(0.82))
         XCTAssertEqual(options["compareAcrossModules"]?.defaultValue, .booleanValue(false))
+        XCTAssertEqual(options["analyzeFuzzyTestMatches"]?.defaultValue, .booleanValue(false))
     }
 
     func testSimilarityThresholdOutsideUnitIntervalIsRejected() {
@@ -558,7 +612,7 @@ final class CodeDuplicationRuleTests: XCTestCase {
         XCTAssertEqual(originalFinding.first?.stableId, shiftedFinding.first?.stableId)
     }
 
-    private let sharedBody = """
+    let sharedBody = """
     let value = load()
     validate(value)
     let result = transform(value)
@@ -580,7 +634,7 @@ final class CodeDuplicationRuleTests: XCTestCase {
         return ([first, second], root)
     }
 
-    private func wrappedFunction(name: String, body: String) -> String {
+    func wrappedFunction(name: String, body: String) -> String {
         """
         func \(name)() {
         \(body)
@@ -588,7 +642,10 @@ final class CodeDuplicationRuleTests: XCTestCase {
         """
     }
 
-    private func testConfiguration(compareAcrossModules: Bool = false) -> Configuration {
+    func testConfiguration(
+        compareAcrossModules: Bool = false,
+        analyzeFuzzyTestMatches: Bool = false
+    ) -> Configuration {
         Configuration(
             advanced: AdvancedConfiguration(
                 ruleSettings: [
@@ -601,11 +658,13 @@ final class CodeDuplicationRuleTests: XCTestCase {
                             "minimumBehavioralSimilarity": .doubleValue(0.70),
                             "compareAcrossModules": .booleanValue(compareAcrossModules),
                             "analyzeTests": .booleanValue(true),
+                            "analyzeFuzzyTestMatches": .booleanValue(analyzeFuzzyTestMatches),
                             "excludeGenerated": .booleanValue(true),
                             "maxCandidatesPerRegion": .integerValue(32)
                         ]
                     )
-                ]
+                ],
+                scopeSettings: ScopeConfiguration(scope: .all, testPolicy: .strict)
             ),
             semanticMode: .off
         )
@@ -630,6 +689,7 @@ final class CodeDuplicationRuleTests: XCTestCase {
             symbol: symbol,
             module: "App",
             role: .production,
+            isTestEntryPoint: false,
             declaredContracts: [],
             exactTokens: exactTokens,
             renamedTokens: exactTokens,
@@ -662,7 +722,7 @@ final class CodeDuplicationRuleTests: XCTestCase {
         )
     }
 
-    private func analyze(
+    func analyze(
         _ files: [SourceFile],
         configuration: Configuration
     ) async -> [Violation] {

@@ -158,14 +158,6 @@ final class WeakSelfCaptureRuleTests: XCTestCase {
     }
 
     private func violations(in source: String) async throws -> [Violation] {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let file = directory.appendingPathComponent("Input.swift")
-        try source.write(to: file, atomically: true, encoding: .utf8)
-        let sourceFile = try SourceFile(url: file)
-        let context = AnalysisContext(configuration: .loadCritical(), projectRoot: directory)
-        return await WeakSelfCaptureRule().analyze(sourceFile, in: context)
+        try await analyzeTemporarySource(with: WeakSelfCaptureRule(), source: source)
     }
 }

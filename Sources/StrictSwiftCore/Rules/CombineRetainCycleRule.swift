@@ -4,38 +4,38 @@ import SwiftSyntax
 /// Reports an exact lexical owner -> stored cancellable -> sink closure ->
 /// owner chain. Runtime roots and cancellation behaviour remain unknown, so
 /// the finding is advisory and deliberately supplies no blanket weak-self fix.
-public final class CombineRetainCycleRule: Rule, @unchecked Sendable {
+public final class CombineRetainCycleRule: Rule {
     public var id: String { "combine-retain-cycle" }
     public var name: String { "Combine Retain Cycle" }
     public var description: String { "Reports owner-stored Combine subscription chains whose sink closure strongly captures that owner" }
     public var category: RuleCategory { .memory }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
-    
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
         let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
         guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
-        
+
         // Check if file uses Combine (via import or AnyCancellable usage)
         let combineDetector = CombineUsageDetector()
         combineDetector.walk(sourceFile.tree)
-        
+
         // If no Combine usage detected, skip this file
         guard combineDetector.usesCombine else { return [] }
-        
+
         // Analyze for retain cycles
         let analyzer = CombineRetainCycleAnalyzer(
             sourceFile: sourceFile,
             severity: ruleConfig.severity
         )
         analyzer.walk(sourceFile.tree)
-        
+
         return analyzer.violations
     }
-    
+
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
         return sourceFile.url.pathExtension == "swift"
     }
@@ -44,11 +44,11 @@ public final class CombineRetainCycleRule: Rule, @unchecked Sendable {
 /// Detects if a file uses Combine framework
 private class CombineUsageDetector: SyntaxAnyVisitor {
     var usesCombine = false
-    
+
     init() {
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
         let moduleName = node.path.first?.name.text ?? ""
         if moduleName == "Combine" || moduleName == "SwiftUI" {
@@ -56,7 +56,7 @@ private class CombineUsageDetector: SyntaxAnyVisitor {
         }
         return .skipChildren
     }
-    
+
     // Also detect AnyCancellable usage (covers transitive imports)
     override func visit(_ node: TypeAnnotationSyntax) -> SyntaxVisitorContinueKind {
         let typeText = node.type.trimmedDescription
@@ -66,7 +66,7 @@ private class CombineUsageDetector: SyntaxAnyVisitor {
         }
         return .skipChildren
     }
-    
+
     // Detect Set<AnyCancellable> or [AnyCancellable] patterns
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         let declText = node.trimmedDescription
@@ -160,7 +160,7 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
         }
         return ""
     }
-    
+
     private func enclosingStoredCancellable(
         for sink: FunctionCallExprSyntax,
         storedProperties: Set<String>
@@ -192,12 +192,12 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
         // Check if closure has capture list with weak/unowned self
         var hasWeakSelf = false
         var hasUnownedSelf = false
-        
+
         if let captureClause = closure.signature?.capture {
             for item in captureClause.items {
                 let specifier = item.specifier?.specifier.text.lowercased() ?? ""
                 let capturedName = item.expression.trimmedDescription
-                
+
                 if capturedName == "self" || capturedName.hasPrefix("self.") {
                     if specifier == "weak" {
                         hasWeakSelf = true
@@ -207,16 +207,16 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
                 }
             }
         }
-        
+
         // If already has weak/unowned self, no issue
         if hasWeakSelf || hasUnownedSelf {
             return
         }
-        
+
         // Check if closure body references self
         let selfChecker = SelfReferenceChecker()
         selfChecker.walk(closure)
-        
+
         if selfChecker.referencesSelf {
             let location = sourceFile.location(for: closure.position)
             let violation = ViolationBuilder(
@@ -231,7 +231,7 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
             .addContext(key: "subscription_storage", value: storage)
             .addContext(key: "runtime_root", value: "unknown")
             .build()
-            
+
             violations.append(violation)
         }
     }
@@ -240,18 +240,18 @@ private class CombineRetainCycleAnalyzer: SyntaxAnyVisitor {
 /// Checks if a closure body references self
 private class SelfReferenceChecker: SyntaxAnyVisitor {
     var referencesSelf = false
-    
+
     init() {
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
         if node.baseName.text == "self" {
             referencesSelf = true
         }
         return .visitChildren
     }
-    
+
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         // Check for implicit self (e.g., `property` instead of `self.property`)
         // This is harder to detect without semantic analysis, so we focus on explicit self

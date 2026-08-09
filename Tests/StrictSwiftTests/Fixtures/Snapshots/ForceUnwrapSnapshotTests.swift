@@ -5,10 +5,10 @@ import Foundation
 /// Snapshot tests for ForceUnwrapRule to provide regression protection
 final class ForceUnwrapSnapshotTests: XCTestCase {
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         // Create snapshot directory in test bundle instead of temp directory
-        createSnapshotDirectory()
+        try createSnapshotDirectory()
     }
 
     func testSnapshotForceUnwrapViolations() async throws {
@@ -164,7 +164,7 @@ final class ForceUnwrapSnapshotTests: XCTestCase {
 
         // Register cleanup
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
+            await removeTemporaryItem(at: fileURL)
         }
 
         return try SourceFile(url: fileURL)
@@ -192,7 +192,7 @@ final class ForceUnwrapSnapshotTests: XCTestCase {
                 let uuidEndIndex = filename.index(filename.startIndex, offsetBy: 36)
                 let potentialUUID = String(filename.prefix(upTo: uuidEndIndex))
                 // Check if this looks like a UUID (has hyphens in right positions)
-                if potentialUUID.count == 36 && 
+                if potentialUUID.count == 36 &&
                    potentialUUID[potentialUUID.index(potentialUUID.startIndex, offsetBy: 8)] == "-" &&
                    potentialUUID[potentialUUID.index(potentialUUID.startIndex, offsetBy: 13)] == "-" &&
                    filename[uuidEndIndex] == "-" {
@@ -226,9 +226,12 @@ final class ForceUnwrapSnapshotTests: XCTestCase {
         return result
     }
 
-    private func createSnapshotDirectory() {
+    private func createSnapshotDirectory() throws {
         let snapshotsDir = snapshotsDirectory()
-        try? FileManager.default.createDirectory(at: snapshotsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: snapshotsDir,
+            withIntermediateDirectories: true
+        )
     }
 
     private func snapshotsDirectory() -> URL {
@@ -237,17 +240,11 @@ final class ForceUnwrapSnapshotTests: XCTestCase {
             .appendingPathComponent("StrictSwiftSnapshotTests")
             .appendingPathComponent("Snapshots")
 
-        // Create directory if it doesn't exist
-        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-
         return tempDir
     }
 
     private func assertSnapshot(_ snapshot: String, testName: String, file: StaticString = #filePath, line: UInt = #line) {
         let snapshotFile = snapshotsDirectory().appendingPathComponent("\(testName).snapshot")
-
-        // Create snapshot directory if it doesn't exist
-        createSnapshotDirectory()
 
         if !FileManager.default.fileExists(atPath: snapshotFile.path) {
             // First run - create snapshot
@@ -277,8 +274,13 @@ final class ForceUnwrapSnapshotTests: XCTestCase {
 
                 // For debugging, write actual to .failed file
                 let failedFile = snapshotFile.appendingPathExtension("failed")
-                try? snapshot.write(to: failedFile, atomically: true, encoding: .utf8)
-                print("💾 Saved actual snapshot to: \(failedFile.path)")
+                do {
+                    try snapshot.write(to: failedFile, atomically: true, encoding: .utf8)
+                    print("💾 Saved actual snapshot to: \(failedFile.path)")
+                } catch {
+                    // Best-effort: the primary snapshot mismatch remains the test failure.
+                    print("Unable to save failed snapshot at \(failedFile.path): \(error)")
+                }
 
                 XCTFail("Snapshot does not match expected value for \(testName)", file: file, line: line)
             }

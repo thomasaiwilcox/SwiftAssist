@@ -53,10 +53,13 @@ public final class ImportTracker: SyntaxAnyVisitor {
             kind = .regular
         }
 
+        let sourceLocation = converter.location(
+            for: node.positionAfterSkippingLeadingTrivia
+        )
         let location = Location(
             file: fileURL,
-            line: converter.location(for: node.position).line,
-            column: converter.location(for: node.position).column
+            line: sourceLocation.line,
+            column: sourceLocation.column
         )
 
         let `import` = Import(

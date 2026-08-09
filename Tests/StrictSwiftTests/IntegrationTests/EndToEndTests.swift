@@ -57,7 +57,7 @@ final class EndToEndTests: XCTestCase {
 
         // Run analysis
         let allViolations = try await analyzer.analyze(paths: [sourceFile.url.path])
-        
+
         // Filter to only force-unwrap violations for this test
         let violations = allViolations.filter { $0.ruleId == "force-unwrap" }
 
@@ -227,7 +227,7 @@ final class EndToEndTests: XCTestCase {
 
         // Register cleanup
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
+            await removeTemporaryItem(at: fileURL)
         }
 
         return try SourceFile(url: fileURL)

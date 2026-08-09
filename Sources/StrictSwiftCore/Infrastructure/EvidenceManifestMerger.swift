@@ -50,13 +50,19 @@ public enum EvidenceManifestMerger {
         guard !manifests.isEmpty else {
             throw EvidenceProductionError.invalidSpec("at least one compiler evidence manifest is required")
         }
+        let schemas = Set(manifests.map(\.schema))
+        guard schemas.count == 1, let schema = schemas.first else {
+            throw EvidenceProductionError.invalidSpec(
+                "compiler evidence manifests must use the same schema; mixed schema-2/schema-3 merges are not allowed"
+            )
+        }
+        guard CompilerEvidenceManifest.supportedSchemaVersions.contains(schema) else {
+            throw EvidenceProductionError.unsupportedSchema(schema)
+        }
         var invocationsById: [String: CompilerInvocationEvidence] = [:]
         var invocationIdsByRule: [String: Set<String>] = [:]
         var findings: [CompilerDiagnosticEvidence] = []
         for manifest in manifests {
-            guard manifest.schema == CompilerEvidenceManifest.currentSchemaVersion else {
-                throw EvidenceProductionError.unsupportedSchema(manifest.schema)
-            }
             guard manifest.format == CompilerEvidenceManifest.formatIdentifier else {
                 throw EvidenceProductionError.invalidFormat(manifest.format)
             }
@@ -81,10 +87,60 @@ public enum EvidenceManifestMerger {
         }
         findings = deduplicatedCompilerFindings(findings)
         return CompilerEvidenceManifest(
-            producer: "strictswift-evidence-merge/2",
+            schema: schema,
+            producer: "strictswift-evidence-merge/\(schema)",
             invocations: invocationsById.values.sorted { $0.id < $1.id },
             coverage: coverage,
             findings: findings
+        )
+    }
+
+    /// Creates a self-contained compiler evidence bundle without converting
+    /// resolved-call authority into a synthetic compiler invocation.
+    public static func bundleCompiler(
+        manifests: [CompilerEvidenceManifest],
+        resolvedCallArtifacts: [CompilerResolvedCallArtifact]
+    ) throws -> CompilerEvidenceBundle {
+        let componentCount = manifests.count + resolvedCallArtifacts.count
+        guard !resolvedCallArtifacts.isEmpty,
+              (2...CompilerEvidenceBundle.maximumComponentCount).contains(componentCount) else {
+            throw EvidenceProductionError.invalidSpec(
+                "compiler evidence bundles require " +
+                    "2...\(CompilerEvidenceBundle.maximumComponentCount) components, " +
+                    "including a resolved-call artifact"
+            )
+        }
+        for manifest in manifests {
+            guard CompilerEvidenceManifest.supportedSchemaVersions.contains(manifest.schema) else {
+                throw EvidenceProductionError.unsupportedSchema(manifest.schema)
+            }
+            guard manifest.format == CompilerEvidenceManifest.formatIdentifier else {
+                throw EvidenceProductionError.invalidFormat(manifest.format)
+            }
+        }
+        for artifact in resolvedCallArtifacts {
+            guard [2, CompilerResolvedCallArtifact.currentSchemaVersion].contains(artifact.schema) else {
+                throw EvidenceProductionError.unsupportedSchema(artifact.schema)
+            }
+            guard artifact.format == CompilerResolvedCallArtifact.formatIdentifier else {
+                throw EvidenceProductionError.invalidFormat(artifact.format)
+            }
+        }
+
+        let sortedManifests = try sortedUniqueComponents(manifests)
+        let sortedArtifacts = try sortedUniqueComponents(resolvedCallArtifacts)
+        let manifestHashes = try sortedManifests.map { try canonicalDigest($0) }
+        let artifactHashes = try sortedArtifacts.map { try canonicalDigest($0) }
+        let componentHashes = manifestHashes + artifactHashes
+        guard Set(componentHashes).count == componentCount else {
+            throw EvidenceProductionError.invalidSpec(
+                "compiler evidence bundle components must be unique"
+            )
+        }
+        return CompilerEvidenceBundle(
+            producer: "swiftassist-evidence-merge/1",
+            manifests: sortedManifests,
+            resolvedCallArtifacts: sortedArtifacts
         )
     }
 
@@ -189,5 +245,23 @@ public enum EvidenceManifestMerger {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return String(decoding: (try? encoder.encode(value)) ?? Data(), as: UTF8.self)
+    }
+
+    private static func sortedUniqueComponents<T: Encodable>(_ values: [T]) throws -> [T] {
+        let keyed = try values.map { value in
+            (digest: try canonicalDigest(value), value: value)
+        }.sorted { $0.digest < $1.digest }
+        guard Set(keyed.map(\.digest)).count == keyed.count else {
+            throw EvidenceProductionError.invalidSpec(
+                "compiler evidence bundle components must be unique"
+            )
+        }
+        return keyed.map(\.value)
+    }
+
+    private static func canonicalDigest<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return SHA256Digest.hexDigest(try encoder.encode(value))
     }
 }

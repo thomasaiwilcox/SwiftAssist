@@ -1,0 +1,10 @@
+[
+  "swiftc",
+  "-typecheck",
+  "Sources/App.swift",
+  "-debug-diagnostic-names",
+  "-diagnostic-style",
+  "llvm",
+  "-locale",
+  "en"
+]

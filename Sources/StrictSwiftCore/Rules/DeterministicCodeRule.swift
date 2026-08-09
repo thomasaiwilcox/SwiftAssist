@@ -2,27 +2,27 @@ import Foundation
 import SwiftSyntax
 
 /// Advisory review leads for implicit clocks, UUIDs, and randomness in test code.
-public final class DeterministicCodeRule: Rule, @unchecked Sendable {
+public final class DeterministicCodeRule: Rule {
     public var id: String { "deterministic-code" }
     public var name: String { "Test Nondeterminism" }
     public var description: String { "Advises on implicit clocks and randomness in tests" }
     public var category: RuleCategory { .testing }
     public var defaultSeverity: DiagnosticSeverity { .warning }
     public var enabledByDefault: Bool { true }
-    
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
         let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
         guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
-        
+
         let analyzer = DeterministicCodeAnalyzer(sourceFile: sourceFile)
         analyzer.walk(sourceFile.tree)
-        
+
         return analyzer.violations
     }
-    
+
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
         sourceFile.url.pathExtension == "swift" && sourceFile.isTestSource
     }
@@ -32,20 +32,20 @@ public final class DeterministicCodeRule: Rule, @unchecked Sendable {
 private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
     private let sourceFile: SourceFile
     var violations: [Violation] = []
-    
+
     init(sourceFile: SourceFile) {
         self.sourceFile = sourceFile
         super.init(viewMode: .sourceAccurate)
     }
-    
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         // Extract the function name being called
         let calleeName = extractCalleeName(from: node)
-        
+
         // Check for non-deterministic patterns
         if let operation = detectNonDeterministicOperation(calleeName: calleeName, node: node) {
             let location = sourceFile.location(of: node)
-            
+
             let violation = ViolationBuilder(
                 ruleId: "deterministic-code",
                 category: .testing,
@@ -55,13 +55,13 @@ private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
             .severity(.warning)
             .addContext(key: "operation", value: operation)
             .build()
-            
+
             violations.append(violation)
         }
-        
+
         return .visitChildren
     }
-    
+
     /// Extract the callee name from a function call expression
     private func extractCalleeName(from node: FunctionCallExprSyntax) -> String {
         // Handle different callee types
@@ -76,22 +76,22 @@ private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
                 return memberExpr.declName.baseName.text
             }
         }
-        
+
         // Return full description as fallback
         return node.calledExpression.description.trimmingCharacters(in: .whitespaces)
     }
-    
+
     /// Detect non-deterministic operations
     /// Returns the operation name if non-deterministic, nil otherwise
     private func detectNonDeterministicOperation(calleeName: String, node: FunctionCallExprSyntax) -> String? {
         // Pattern 1: Date() initializer
         if calleeName == "Date" && node.arguments.isEmpty {
             // Check if it's a member access or standalone
-            if let _ = node.calledExpression.as(DeclReferenceExprSyntax.self) {
+            if node.calledExpression.is(DeclReferenceExprSyntax.self) {
                 return "Date()"
             }
         }
-        
+
         // Pattern 2: UUID() initializer
         if calleeName == "UUID" && node.arguments.isEmpty {
             if node.calledExpression.is(DeclReferenceExprSyntax.self),
@@ -99,22 +99,22 @@ private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
                 return "UUID()"
             }
         }
-        
+
         // Pattern 3: random() method calls (Int.random, Double.random, etc.)
         if calleeName == "random" {
             return extractFullExpression(from: node)
         }
-        
+
         // Pattern 4: arc4random and related functions
         if calleeName.hasPrefix("arc4random") {
             return calleeName + "()"
         }
-        
+
         // Pattern 5: randomElement() on collections
         if calleeName == "randomElement" {
             return extractFullExpression(from: node)
         }
-        
+
         return nil
     }
 
@@ -142,7 +142,7 @@ private class DeterministicCodeAnalyzer: SyntaxAnyVisitor {
         }
         return false
     }
-    
+
     /// Extract full expression for better error messages
     private func extractFullExpression(from node: FunctionCallExprSyntax) -> String {
         let expr = node.description.trimmingCharacters(in: .whitespacesAndNewlines)

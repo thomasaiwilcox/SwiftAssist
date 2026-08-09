@@ -58,7 +58,7 @@ public struct WorkspaceSourceIdentity: Codable, Hashable, Sendable {
 
 /// One immutable parse of a repository. Analysis and transformation planning
 /// consume this value without acquiring mutation authority over source files.
-public struct WorkspaceSnapshot: @unchecked Sendable {
+public struct WorkspaceSnapshot: Sendable {
     public let projectRoot: URL
     public let sourceFiles: [SourceFile]
     public let sources: [WorkspaceSourceIdentity]
@@ -95,7 +95,10 @@ public enum WorkspaceError: Error, LocalizedError, Equatable {
     case unsafePath(String)
     case ambiguousSymbol(String, candidates: [String])
     case symbolNotFound(String)
+    case invalidMaximumItems(Int)
+    case invalidMaximumDepth(Int)
     case invalidReportBudget(Int)
+    case insufficientArtifactReferenceBudget(actual: Int, minimum: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -107,8 +110,14 @@ public enum WorkspaceError: Error, LocalizedError, Equatable {
             return "Symbol '\(name)' is ambiguous: \(candidates.sorted().joined(separator: ", "))"
         case .symbolNotFound(let name):
             return "No declaration named '\(name)' was found in the workspace."
+        case .invalidMaximumItems(let value):
+            return "Maximum item count \(value) must be greater than zero."
+        case .invalidMaximumDepth(let value):
+            return "Maximum traversal depth \(value) must be greater than zero."
         case .invalidReportBudget(let bytes):
             return "Report budget \(bytes) bytes is too small; use at least 256 bytes."
+        case .insufficientArtifactReferenceBudget(let actual, let minimum):
+            return "Report budget \(actual) bytes cannot contain the continuation reference; use at least \(minimum) bytes."
         }
     }
 }

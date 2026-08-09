@@ -1,14 +1,52 @@
 import Foundation
 
+enum LearningContextIdentity {
+    private static let format = "swiftassist-learning-context-v1"
+
+    static func hash(for violation: Violation) -> String {
+        var components = [
+            format,
+            component("rule", violation.ruleId),
+            component("message", violation.message),
+            component("construct", violation.matchedConstruct),
+            component("stable-identity", violation.stableIdentityKey),
+            component("evidence", violation.evidence.rawValue),
+            component("provenance", violation.provenance.rawValue),
+            component("source-role", (violation.sourceRole ?? .production).rawValue),
+            component("target", violation.targetName),
+        ]
+        append(violation.context, namespace: "context", to: &components)
+        append(violation.supportingContext, namespace: "support", to: &components)
+        return SHA256Digest.hexDigest(components.joined(separator: "\n"))
+    }
+
+    private static func append(
+        _ values: [String: String],
+        namespace: String,
+        to components: inout [String]
+    ) {
+        for (key, value) in values.sorted(by: { $0.key < $1.key }) {
+            components.append(component("\(namespace)-key", key))
+            components.append(component("\(namespace)-value", value))
+        }
+    }
+
+    private static func component(_ name: String, _ value: String?) -> String {
+        guard let value else { return "\(name)|none" }
+        return "\(name)|some|\(value.utf8.count)|\(value)"
+    }
+}
+
 // MARK: - Learned Corrections Storage
 
 /// Storage for explicit feedback on violations from agents and users
 /// This implements Phase 1 of the learning system - explicit corrections
 public actor LearnedCorrections {
-    
+    private static let storageVersion = 1
+
     /// Default filename for corrections storage
     public static let defaultFileName = ".strictswift-corrections.json"
-    
+
     /// The feedback type for a violation
     public enum FeedbackType: String, Codable, Sendable {
         /// The violation was useful/accurate - a true positive
@@ -19,7 +57,7 @@ public actor LearnedCorrections {
         case fixApplied
         case fixRejected
     }
-    
+
     /// A recorded correction/feedback entry
     public struct CorrectionEntry: Codable, Sendable, Equatable {
         public let id: UUID, violationId: String, ruleId: String, filePath: String
@@ -28,7 +66,7 @@ public actor LearnedCorrections {
         public let note: String?, contextHash: String?
         public let timestamp: Date
         public let source: String
-        
+
         public init(id: UUID = UUID(), violationId: String, ruleId: String, filePath: String,
                     line: Int, feedback: FeedbackType, note: String? = nil,
                     timestamp: Date = Date(), source: String = "user", contextHash: String? = nil) {
@@ -38,49 +76,65 @@ public actor LearnedCorrections {
             self.contextHash = contextHash
         }
     }
-    
+
     private var corrections: [CorrectionEntry] = []
     private var byRuleId: [String: [CorrectionEntry]] = [:]
     private var byFilePath: [String: [CorrectionEntry]] = [:]
     private var byContextHash: [String: [CorrectionEntry]] = [:]
     private let storageURL: URL
     private var isDirty: Bool = false
-    
+
     // MARK: - Initialization
-    
+
     public init(projectRoot: URL) { self.storageURL = projectRoot.appendingPathComponent(Self.defaultFileName) }
     public init(storageURL: URL) { self.storageURL = storageURL }
-    
+
     // MARK: - Loading and Saving
-    
+
     /// Load corrections from disk
     public func load() throws {
         guard let storage = try LearningStorageFile.load(CorrectionStorage.self, from: storageURL) else {
             return
         }
+
+        guard storage.version == Self.storageVersion else {
+            throw corruptedStorageError(
+                "Unsupported version '\(storage.version)'; expected \(Self.storageVersion)"
+            )
+        }
+        var correctionIDs: Set<UUID> = []
+        correctionIDs.reserveCapacity(storage.corrections.count)
+        for correction in storage.corrections {
+            guard correctionIDs.insert(correction.id).inserted else {
+                throw corruptedStorageError(
+                    "Duplicate corrections.id identity '\(correction.id.uuidString)'"
+                )
+            }
+        }
+
         self.corrections = storage.corrections
-        
+
         // Rebuild indexes
         rebuildIndexes()
         isDirty = false
     }
-    
+
     /// Save corrections to disk
     public func save() throws {
         guard isDirty else { return }
-        
+
         let storage = CorrectionStorage(
-            version: 1,
+            version: Self.storageVersion,
             lastUpdated: Date(),
             corrections: corrections
         )
-        
+
         try LearningStorageFile.save(storage, to: storageURL)
         isDirty = false
     }
-    
+
     // MARK: - Recording Feedback
-    
+
     /// Record feedback for a violation
     public func recordFeedback(
         violationId: String,
@@ -102,20 +156,20 @@ public actor LearnedCorrections {
             source: source,
             contextHash: contextHash
         )
-        
+
         corrections.append(entry)
-        
+
         // Update indexes
         byRuleId[ruleId, default: []].append(entry)
         byFilePath[filePath, default: []].append(entry)
         if let hash = contextHash {
             byContextHash[hash, default: []].append(entry)
         }
-        
+
         isDirty = true
         return entry
     }
-    
+
     /// Record feedback from a Violation object
     public func recordFeedback(
         for violation: Violation,
@@ -123,50 +177,47 @@ public actor LearnedCorrections {
         note: String? = nil,
         source: String = "user"
     ) -> CorrectionEntry {
-        let contextHash = computeContextHash(violation: violation)
-        let violationId = generateViolationId(violation: violation)
-        
         return recordFeedback(
-            violationId: violationId,
+            violationId: violation.stableId,
             ruleId: violation.ruleId,
             filePath: violation.location.file.path,
             line: violation.location.line,
             feedback: feedback,
             note: note,
             source: source,
-            contextHash: contextHash
+            contextHash: LearningContextIdentity.hash(for: violation)
         )
     }
-    
+
     // MARK: - Querying
-    
+
     /// Get all corrections for a rule
     public func corrections(forRule ruleId: String) -> [CorrectionEntry] {
         return byRuleId[ruleId] ?? []
     }
-    
+
     /// Get all corrections for a file
     public func corrections(forFile filePath: String) -> [CorrectionEntry] {
         return byFilePath[filePath] ?? []
     }
-    
+
     /// Get corrections matching a context hash
     public func corrections(matchingContext contextHash: String) -> [CorrectionEntry] {
         return byContextHash[contextHash] ?? []
     }
-    
+
     /// Get all corrections
     public func allCorrections() -> [CorrectionEntry] {
         return corrections
     }
-    
+
     /// Get corrections within a time range
     public func corrections(from startDate: Date, to endDate: Date) -> [CorrectionEntry] {
         return corrections.filter { entry in
             entry.timestamp >= startDate && entry.timestamp <= endDate
         }
     }
-    
+
     /// Check if a similar violation has been marked as unused (false positive)
     public func hasFalsePositiveMatch(
         ruleId: String,
@@ -179,52 +230,52 @@ public actor LearnedCorrections {
                 return true
             }
         }
-        
+
         // Fall back to rule-level statistics
         let ruleCorrections = byRuleId[ruleId] ?? []
-        let recentUnused = ruleCorrections.filter { 
-            $0.feedback == .unused && 
+        let recentUnused = ruleCorrections.filter {
+            $0.feedback == .unused &&
             $0.timestamp > Date().addingTimeInterval(-30 * 24 * 60 * 60) // Last 30 days
         }
-        
+
         return recentUnused.count >= 3 // Threshold for suppression
     }
-    
+
     /// Get confidence adjustment for a rule based on feedback
     /// Returns a multiplier (0.0 - 1.0) to apply to the rule's confidence
     public func confidenceAdjustment(forRule ruleId: String) -> Double {
         let ruleCorrections = byRuleId[ruleId] ?? []
         guard !ruleCorrections.isEmpty else { return 1.0 }
-        
+
         let used = ruleCorrections.filter { $0.feedback == .used || $0.feedback == .fixApplied }.count
         let unused = ruleCorrections.filter { $0.feedback == .unused || $0.feedback == .fixRejected }.count
-        
+
         let total = used + unused
         guard total > 0 else { return 1.0 }
-        
+
         // Calculate accuracy rate
         let accuracy = Double(used) / Double(total)
-        
+
         // Apply a smoothed adjustment (don't go below 0.5 unless very confident)
         // More samples = more confident adjustment
         let sampleWeight = min(1.0, Double(total) / 20.0) // Full weight at 20+ samples
         return 1.0 - (sampleWeight * (1.0 - accuracy) * 0.5)
     }
-    
+
     // MARK: - Statistics
-    
+
     /// Summary statistics for learned corrections
     public struct Summary: Sendable {
         public let totalCorrections, usedCount, unusedCount, fixAppliedCount, fixRejectedCount, rulesWithFeedback: Int
         public let overallAccuracy: Double
     }
-    
+
     /// Statistics for a single rule
     public struct RuleStats: Sendable {
         public let totalFeedback, positiveCount, negativeCount: Int
         public let accuracy, confidenceAdjustment: Double
     }
-    
+
     /// Get summary statistics
     public func summary() -> Summary {
         var used = 0, unused = 0, fixApplied = 0, fixRejected = 0
@@ -242,7 +293,7 @@ public actor LearnedCorrections {
                        fixAppliedCount: fixApplied, fixRejectedCount: fixRejected,
                        rulesWithFeedback: byRuleId.count, overallAccuracy: accuracy)
     }
-    
+
     /// Get per-rule statistics
     public func ruleStatistics() -> [String: RuleStats] {
         var stats: [String: RuleStats] = [:]
@@ -258,17 +309,20 @@ public actor LearnedCorrections {
         }
         return stats
     }
-    
+
     // MARK: - Maintenance
-    
-    /// Remove old corrections beyond retention period
+
+    /// Remove old corrections beyond a positive retention period.
+    /// Nonpositive periods are ignored to prevent an invalid value from
+    /// moving the cutoff into the future and deleting current corrections.
     public func pruneOldCorrections(olderThan days: Int = 90) {
+        guard days > 0 else { return }
         let cutoff = Date().addingTimeInterval(-Double(days) * 24 * 60 * 60)
         let originalCount = corrections.count
         corrections.removeAll { $0.timestamp < cutoff }
         if corrections.count != originalCount { rebuildIndexes(); isDirty = true }
     }
-    
+
     /// Clear all corrections
     public func clear() {
         corrections.removeAll()
@@ -277,14 +331,14 @@ public actor LearnedCorrections {
         byContextHash.removeAll()
         isDirty = true
     }
-    
+
     // MARK: - Private Helpers
-    
+
     private func rebuildIndexes() {
         byRuleId.removeAll()
         byFilePath.removeAll()
         byContextHash.removeAll()
-        
+
         for entry in corrections {
             byRuleId[entry.ruleId, default: []].append(entry)
             byFilePath[entry.filePath, default: []].append(entry)
@@ -293,26 +347,16 @@ public actor LearnedCorrections {
             }
         }
     }
-    
-    private func generateViolationId(violation: Violation) -> String {
-        // Generate a stable ID from violation properties
-        var hasher = Hasher()
-        hasher.combine(violation.ruleId)
-        hasher.combine(violation.location.file.path)
-        hasher.combine(violation.location.line)
-        hasher.combine(violation.location.column)
-        hasher.combine(violation.message)
-        return String(format: "%08x", hasher.finalize() & 0xFFFFFFFF)
+
+    private func corruptedStorageError(_ description: String) -> DecodingError {
+        .dataCorrupted(
+            .init(
+                codingPath: [],
+                debugDescription: "\(description) in \(storageURL.lastPathComponent)."
+            )
+        )
     }
-    
-    private func computeContextHash(violation: Violation) -> String {
-        // Create a hash from the violation's context for pattern matching
-        // This allows us to recognize similar code patterns across files
-        var hasher = Hasher()
-        hasher.combine(violation.ruleId)
-        hasher.combine(violation.message)
-        return String(format: "%08x", hasher.finalize() & 0xFFFFFFFF)
-    }
+
 }
 
 // MARK: - Storage Format

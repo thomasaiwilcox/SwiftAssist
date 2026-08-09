@@ -1,101 +1,175 @@
 import Foundation
 import SwiftSyntax
 
-/// Rule that detects dynamic type casts that can fail at runtime
-public final class DynamicCastRule: Rule, @unchecked Sendable {
+/// Detects repeated runtime type dispatch on the same expression.
+public final class DynamicCastRule: Rule {
     public var id: String { "dynamic-cast" }
     public var name: String { "Dynamic Cast" }
-    public var description: String { "Identifies files with repeated runtime casts and reports each cast boundary for review" }
+    public var description: String {
+        "Identifies scopes that repeatedly inspect the same value with runtime type operations"
+    }
     public var category: RuleCategory { .safety }
     public var defaultSeverity: DiagnosticSeverity { .info }
     public var enabledByDefault: Bool { true }
-    
+
     public init() {}
-    
+
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
         let ruleConfig = context.configuration.configuration(for: id, sourceFile: sourceFile)
         guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile) else { return [] }
         guard ruleConfig.enabled else { return [] }
-        
-        let analyzer = DynamicCastAnalyzer(sourceFile: sourceFile)
+
+        let analyzer = DynamicCastAnalyzer()
         analyzer.walk(sourceFile.tree)
-        
-        // Check if there's a pattern and generate violations
-        let totalCasts = analyzer.casts.count + analyzer.typeChecks.count
-        if totalCasts >= 3 {
-            var violations: [Violation] = []
-            for cast in analyzer.casts {
-                // Determine cast type from the text
-                let castText = cast.description
-                let castType = castText.contains("as!") ? "as!" : "as?"
-                let location = sourceFile.location(of: cast)
-                
-                let violation = ViolationBuilder(
-                    ruleId: id,
-                    category: category,
-                    location: location
-                )
-                .message("This file contains \(totalCasts) runtime type operations; review whether this \(castType) cast is an intentional boundary")
-                .severity(ruleConfig.severity)
-                .addContext(key: "cast_type", value: castType)
-                .addContext(key: "total_casts", value: String(totalCasts))
-                .build()
-                
-                violations.append(violation)
-            }
-            return violations
+
+        return analyzer.clusters(minimumOperations: 3).map { cluster in
+            let operationKinds = Set(cluster.operations.map(\.kind)).sorted().joined(separator: ",")
+            return ViolationBuilder(
+                ruleId: id,
+                category: category,
+                location: sourceFile.location(of: cluster.operations[0].node)
+            )
+            .message(
+                "This scope performs \(cluster.operations.count) runtime type operations on "
+                    + "the same expression; prefer typed polymorphism or document the intentional untyped boundary"
+            )
+            .severity(ruleConfig.severity)
+            .addContext(key: "operation_count", value: String(cluster.operations.count))
+            .addContext(key: "operation_kinds", value: operationKinds)
+            .addContext(key: "subject", value: cluster.subject)
+            .build()
         }
-        
-        return []
     }
-    
+
     public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
+        sourceFile.url.pathExtension == "swift"
     }
 }
 
-/// Analyzes dynamic cast usage
-private class DynamicCastAnalyzer: SyntaxAnyVisitor {
-    private let sourceFile: SourceFile
-    var casts: [SyntaxProtocol] = []  // Store any syntax node for location tracking
-    var typeChecks: [IsExprSyntax] = []
-    
-    init(sourceFile: SourceFile) {
-        self.sourceFile = sourceFile
+private struct RuntimeTypeOperation {
+    let node: Syntax
+    let kind: String
+}
+
+private struct RuntimeTypeOperationCluster {
+    let subject: String
+    let operations: [RuntimeTypeOperation]
+}
+
+private struct RuntimeTypeOperationKey: Hashable {
+    let scopeOffset: Int
+    let subject: String
+}
+
+private final class DynamicCastAnalyzer: SyntaxAnyVisitor {
+    private var operationsByKey: [RuntimeTypeOperationKey: [RuntimeTypeOperation]] = [:]
+
+    init() {
         super.init(viewMode: .sourceAccurate)
     }
-    
-    override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check for as? or as! in sequence expressions
-        let exprText = node.description
-        if exprText.contains("as?") || exprText.contains("as!") {
-            // Found a cast - add it to our list
-            casts.append(node)
-        }
-        return .visitChildren
-    }
-    
+
     override func visit(_ node: AsExprSyntax) -> SyntaxVisitorContinueKind {
-        // Check if this is a runtime cast (as? or as!)
-        guard node.asKeyword.tokenKind == .keyword(.as),
-              let mark = node.questionOrExclamationMark else {
+        guard let mark = node.questionOrExclamationMark else {
             return .visitChildren
         }
-        
-        // Track both as? and as!
-        let isForceCast = mark.tokenKind == .exclamationMark
-        let isOptionalCast = mark.tokenKind == .postfixQuestionMark
-        
-        if isForceCast || isOptionalCast {
-            casts.append(node)
+
+        let kind: String
+        switch mark.tokenKind {
+        case .exclamationMark:
+            kind = "as!"
+        case .postfixQuestionMark:
+            kind = "as?"
+        default:
+            return .visitChildren
         }
-        
+
+        record(node: Syntax(node), expression: Syntax(node.expression), kind: kind)
         return .visitChildren
     }
-    
-    // Also check for 'is' type checks which often accompany casts
-    override func visit(_ node: IsExprSyntax) -> SyntaxVisitorContinueKind {
-        typeChecks.append(node)
+
+    override func visit(_ node: UnresolvedAsExprSyntax) -> SyntaxVisitorContinueKind {
+        guard let mark = node.questionOrExclamationMark,
+              let expression = expressionBeforeOperator(Syntax(node)) else {
+            return .visitChildren
+        }
+
+        let kind: String
+        switch mark.tokenKind {
+        case .exclamationMark:
+            kind = "as!"
+        case .postfixQuestionMark:
+            kind = "as?"
+        default:
+            return .visitChildren
+        }
+
+        record(node: Syntax(node), expression: expression, kind: kind)
         return .visitChildren
+    }
+
+    override func visit(_ node: IsExprSyntax) -> SyntaxVisitorContinueKind {
+        record(node: Syntax(node), expression: Syntax(node.expression), kind: "is")
+        return .visitChildren
+    }
+
+    override func visit(_ node: UnresolvedIsExprSyntax) -> SyntaxVisitorContinueKind {
+        guard let expression = expressionBeforeOperator(Syntax(node)) else {
+            return .visitChildren
+        }
+        record(node: Syntax(node), expression: expression, kind: "is")
+        return .visitChildren
+    }
+
+    func clusters(minimumOperations: Int) -> [RuntimeTypeOperationCluster] {
+        operationsByKey.compactMap { key, operations in
+            guard operations.count >= minimumOperations else { return nil }
+            return RuntimeTypeOperationCluster(
+                subject: key.subject,
+                operations: operations.sorted {
+                    $0.node.positionAfterSkippingLeadingTrivia
+                        < $1.node.positionAfterSkippingLeadingTrivia
+                }
+            )
+        }
+        .sorted {
+            $0.operations[0].node.positionAfterSkippingLeadingTrivia
+                < $1.operations[0].node.positionAfterSkippingLeadingTrivia
+        }
+    }
+
+    private func record(node: Syntax, expression: Syntax, kind: String) {
+        let subject = expression.trimmedDescription
+        guard !subject.isEmpty else { return }
+
+        let key = RuntimeTypeOperationKey(
+            scopeOffset: enclosingExecutableScopeOffset(of: node),
+            subject: subject
+        )
+        operationsByKey[key, default: []].append(RuntimeTypeOperation(node: node, kind: kind))
+    }
+
+    private func expressionBeforeOperator(_ node: Syntax) -> Syntax? {
+        guard let sequence = node.parent?.parent?.as(SequenceExprSyntax.self) else { return nil }
+        let elements = Array(sequence.elements)
+        guard let index = elements.firstIndex(where: { Syntax($0).id == node.id }), index > 0 else {
+            return nil
+        }
+        return Syntax(elements[index - 1])
+    }
+
+    private func enclosingExecutableScopeOffset(of node: Syntax) -> Int {
+        var ancestor = node.parent
+        while let current = ancestor {
+            if current.is(FunctionDeclSyntax.self)
+                || current.is(InitializerDeclSyntax.self)
+                || current.is(DeinitializerDeclSyntax.self)
+                || current.is(SubscriptDeclSyntax.self)
+                || current.is(AccessorDeclSyntax.self)
+                || current.is(ClosureExprSyntax.self) {
+                return current.positionAfterSkippingLeadingTrivia.utf8Offset
+            }
+            ancestor = current.parent
+        }
+        return -1
     }
 }

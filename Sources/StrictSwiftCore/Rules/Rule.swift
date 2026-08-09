@@ -44,26 +44,15 @@ public extension Rule {
 }
 
 /// Context information for analysis
-/// SAFETY: @unchecked Sendable is safe because all mutable state (_sourceFiles, _globalGraph) is protected
-/// by NSLock for thread-safe access. Consider migrating to actor in future versions.
+/// SAFETY: Source-derived state is synchronized by `AnalysisSourceState`; semantic,
+/// capability, and cycle state are each protected by their dedicated `NSLock`.
 public final class AnalysisContext: @unchecked Sendable {
     /// Configuration for the analysis
     public let configuration: Configuration
     /// Project root directory
     public let projectRoot: URL
-    /// All source files being analyzed
-    private var _sourceFiles: [URL: SourceFile] = [:]
-    /// Lexicographically first source file, maintained incrementally so
-    /// project-scoped rules can elect one owner without sorting the project
-    /// once per file.
-    private var _canonicalSourceFile: SourceFile?
-    private let lock = NSLock()
-    
-    /// Lazily-built global reference graph for cross-file analysis
-    /// Only built when first accessed by a graph-requiring rule
-    private var _globalGraph: GlobalReferenceGraph?
-    private let graphLock = NSLock()
-    
+    private let sourceState: AnalysisSourceState
+
     /// Semantic analysis configuration
     private var _semanticResolver: SemanticTypeResolver?
     private var _semanticModeResolved: SemanticModeResolver.ResolvedConfiguration?
@@ -75,16 +64,11 @@ public final class AnalysisContext: @unchecked Sendable {
         configurationSource: "Default"
     )
     private let semanticLock = NSLock()
-    
+
     /// Track reported cycles to avoid duplicate violations across files
     /// Key is a set of type names (order-independent) representing the cycle
     private var _reportedCycles: Set<Set<String>> = []
     private let cycleLock = NSLock()
-    
-    /// Annotation scope tracker for custom annotations
-    /// Lazily built when first accessed
-    private var _annotationTracker: AnnotationScopeTracker?
-    private let annotationLock = NSLock()
 
     /// Capabilities available to this analysis run.
     private var _capabilities: Set<AnalysisCapability> = [.syntax, .projectGraph]
@@ -93,21 +77,13 @@ public final class AnalysisContext: @unchecked Sendable {
     private var _compilerEvidence: CompilerEvidenceStore?
     private var _projectEvidence: ProjectEvidenceStore?
     private let capabilityLock = NSLock()
-    /// Shared parse-once recomposition plan for the two cohesion rules. The
-    /// complete computation is serialized so concurrently scheduled
-    /// project-scoped rules cannot duplicate the inventory pass.
-    private var _recompositionPlan: RecompositionPlan?
-    private var _recompositionPlanningFailed = false
-    private let recompositionLock = NSLock()
-    /// Shared immutable source-derived ownership projection used by the
-    /// project-scoped ownership rules. Building it here preserves parse-once
-    /// behavior and avoids one graph build per source file.
-    private var _ownershipMemorySnapshot: OwnershipMemorySnapshot?
-    private let ownershipMemoryLock = NSLock()
-
     public init(configuration: Configuration, projectRoot: URL) {
         self.configuration = configuration
         self.projectRoot = projectRoot
+        self.sourceState = AnalysisSourceState(
+            configuration: configuration,
+            projectRoot: projectRoot
+        )
     }
 
     /// Analysis capabilities currently available to rules.
@@ -145,8 +121,9 @@ public final class AnalysisContext: @unchecked Sendable {
     /// Install source/input-hash-validated Apple project evidence for this run.
     public func setProjectEvidence(_ evidence: ProjectEvidenceStore) {
         capabilityLock.lock()
-        defer { capabilityLock.unlock() }
         _projectEvidence = evidence
+        capabilityLock.unlock()
+        sourceState.invalidateRecompositionPlan()
     }
 
     /// Promote the run-level compiler capability only when the installed
@@ -276,224 +253,73 @@ public final class AnalysisContext: @unchecked Sendable {
 
     /// Get or add a source file
     public func sourceFile(at url: URL) -> SourceFile? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _sourceFiles[url]
+        sourceState.sourceFile(at: url)
     }
 
     /// Add a source file to the context
     public func addSourceFile(_ sourceFile: SourceFile) {
-        lock.lock()
-        defer { lock.unlock() }
-        _sourceFiles[sourceFile.url] = sourceFile
-        if let canonicalSourceFile = _canonicalSourceFile {
-            if sourceFile.url == canonicalSourceFile.url ||
-                sourceFile.url.path < canonicalSourceFile.url.path {
-                _canonicalSourceFile = sourceFile
-            }
-        } else {
-            _canonicalSourceFile = sourceFile
-        }
+        sourceState.addSourceFile(sourceFile)
     }
 
     /// Stable owner used by rules that analyze a whole-project construct once.
     public var canonicalSourceFile: SourceFile? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _canonicalSourceFile
+        sourceState.canonicalFile
     }
 
     /// Get all source files
     public var allSourceFiles: [SourceFile] {
-        lock.lock()
-        defer { lock.unlock() }
-        return _sourceFiles.values.sorted { $0.url.path < $1.url.path }
+        sourceState.allSourceFiles
     }
 
     /// Source-derived ownership snapshot for advisory rules. Compiler and
     /// runtime capabilities are intentionally unavailable here; validated
     /// evidence enters through the dedicated inspect/review surfaces.
     public func ownershipMemorySnapshot() -> OwnershipMemorySnapshot {
-        ownershipMemoryLock.lock()
-        defer { ownershipMemoryLock.unlock() }
-        if let snapshot = _ownershipMemorySnapshot { return snapshot }
-
-        let files = allSourceFiles
-        let identities = files.map { file in
-            WorkspaceSourceIdentity(
-                path: WorkspaceLoader.relativePath(file.url, from: projectRoot),
-                sha256: file.contentSHA256,
-                module: file.moduleName,
-                target: file.targetName,
-                sourceRole: file.sourceRole,
-                classificationSource: file.classification.source
-            )
-        }.sorted { $0.path < $1.path }
-        let sourceLines = identities.map { "\($0.path)|\($0.sha256)" }
-        let topologyLines = identities.map {
-            "\($0.path)|\($0.target ?? "")|\($0.module)|\($0.sourceRole.rawValue)|\($0.classificationSource.rawValue)"
-        }
-        let authoritativeTopology = identities.allSatisfy {
-            $0.classificationSource == .authoritativeTarget ||
-                $0.classificationSource == .swiftPackage
-        }
-        let capabilities = [
-            WorkspaceCapabilityStatus(
-                capability: .syntax,
-                availability: .available,
-                provenance: .syntax,
-                authoritative: true,
-                detail: "Every selected Swift source was parsed from exact SHA-256-bound bytes."
-            ),
-            WorkspaceCapabilityStatus(
-                capability: .projectGraph,
-                availability: authoritativeTopology ? .available : .degraded,
-                provenance: .projectGraph,
-                authoritative: authoritativeTopology,
-                detail: authoritativeTopology
-                    ? "Target topology is authoritative."
-                    : "Some target topology is inferred."
-            ),
-            WorkspaceCapabilityStatus(
-                capability: .semantic,
-                availability: .unavailable,
-                provenance: .semantic,
-                authoritative: false,
-                detail: "The advisory rule snapshot has no semantic identity overlay."
-            ),
-            WorkspaceCapabilityStatus(
-                capability: .index,
-                availability: .unavailable,
-                provenance: .index,
-                authoritative: false,
-                detail: "The advisory rule snapshot has no compiler index."
-            ),
-            WorkspaceCapabilityStatus(
-                capability: .compiler,
-                availability: .unavailable,
-                provenance: .compiler,
-                authoritative: false,
-                detail: "Compiler diagnostics are separate evidence."
-            ),
-            WorkspaceCapabilityStatus(
-                capability: .compilerOwnership,
-                availability: .unavailable,
-                provenance: .compilerOwnership,
-                authoritative: false,
-                detail: "Compiler ownership facts are separate evidence."
-            ),
-            WorkspaceCapabilityStatus(
-                capability: .runtimeMemory,
-                availability: .unavailable,
-                provenance: .runtimeMemory,
-                authoritative: false,
-                detail: "Runtime memory observations are separate evidence."
-            ),
-        ]
-        let workspace = WorkspaceSnapshot(
-            projectRoot: projectRoot,
-            sourceFiles: files,
-            sources: identities,
-            capabilities: capabilities,
-            sourceSnapshotSHA256: SHA256Digest.hexDigest(sourceLines.joined(separator: "\n")),
-            topologySHA256: SHA256Digest.hexDigest(topologyLines.joined(separator: "\n")),
-            index: SourceDocumentIndex(sourceFiles: files, projectRoot: projectRoot)
-        )
-        let snapshot = OwnershipMemorySnapshotBuilder().build(from: workspace)
-        _ownershipMemorySnapshot = snapshot
-        return snapshot
+        sourceState.ownershipSnapshot()
     }
 
     /// Returns the shared read-only cohesion plan for this analysis run.
     public func recompositionPlan() -> RecompositionPlan? {
-        recompositionLock.lock()
-        defer { recompositionLock.unlock() }
-        if let plan = _recompositionPlan { return plan }
-        if _recompositionPlanningFailed { return nil }
-        do {
-            let sources = allSourceFiles
-            capabilityLock.lock()
-            let evidenceTargets = Dictionary(uniqueKeysWithValues: sources.compactMap {
-                sourceFile -> (String, String)? in
-                guard let target = _projectEvidence?.recompositionTargetName(
-                    for: sourceFile
-                ) else {
-                    return nil
-                }
-                let root = projectRoot.standardizedFileURL.path
-                let path = sourceFile.url.standardizedFileURL.path
-                let relative = path.hasPrefix(root + "/")
-                    ? String(path.dropFirst(root.count + 1))
-                    : path
-                return (relative, target)
-            })
-            capabilityLock.unlock()
-            let plan = try RecompositionPlanner(
-                projectRoot: projectRoot,
-                configuration: configuration,
-                projectEvidenceTargets: evidenceTargets
-            ).makePlan(sourceFiles: sources)
-            _recompositionPlan = plan
-            return plan
-        } catch {
-            _recompositionPlanningFailed = true
-            return nil
-        }
+        capabilityLock.lock()
+        let projectEvidence = _projectEvidence
+        capabilityLock.unlock()
+        return sourceState.sharedRecompositionPlan(projectEvidence: projectEvidence)
     }
-    
+
     /// Get or build the global reference graph for cross-file analysis
     /// The graph is lazily built on first access and cached for reuse
     public func globalGraph() -> GlobalReferenceGraph {
-        graphLock.lock()
-        defer { graphLock.unlock() }
-        
-        if let existing = _globalGraph {
-            return existing
-        }
-        
-        // Build the graph from all source files
-        let files = allSourceFiles
-        let graph = GlobalReferenceGraph()
-        graph.build(from: files)
-        _globalGraph = graph
-        return graph
+        sourceState.referenceGraph()
     }
-    
+
     /// Get or build the annotation scope tracker
     /// The tracker is lazily built on first access and cached for reuse
     public func annotationTracker() -> AnnotationScopeTracker {
-        annotationLock.lock()
-        defer { annotationLock.unlock() }
-        
-        if let existing = _annotationTracker {
-            return existing
-        }
-        
-        // Build the tracker from all source files
-        let files = allSourceFiles
-        let tracker = AnnotationScopeTracker.analyze(files)
-        _annotationTracker = tracker
-        return tracker
+        sourceState.annotations()
     }
-    
+
+    func temporaryPathEvidence() -> TemporaryPathProjectEvidence {
+        sourceState.sharedTemporaryPathEvidence()
+    }
+
     // MARK: - Cycle Tracking
-    
+
     /// Check if a cycle has already been reported and register it if not.
     /// Returns true if this is a new cycle that should be reported.
     /// Thread-safe for concurrent analysis.
     public func shouldReportCycle(withTypes types: Set<String>) -> Bool {
         cycleLock.lock()
         defer { cycleLock.unlock() }
-        
+
         if _reportedCycles.contains(types) {
             return false
         }
         _reportedCycles.insert(types)
         return true
     }
-    
+
     // MARK: - Semantic Analysis
-    
+
     /// Set the semantic type resolver (called by Analyzer after initialization)
     public func setSemanticResolver(
         _ resolver: SemanticTypeResolver,
@@ -534,33 +360,33 @@ public final class AnalysisContext: @unchecked Sendable {
         defer { semanticLock.unlock() }
         _semanticExecutionStatus = status
     }
-    
+
     /// Get the semantic type resolver if available
     public var semanticResolver: SemanticTypeResolver? {
         semanticLock.lock()
         defer { semanticLock.unlock() }
         return _semanticResolver
     }
-    
+
     /// Get the resolved semantic mode configuration
     public var semanticModeResolved: SemanticModeResolver.ResolvedConfiguration? {
         semanticLock.lock()
         defer { semanticLock.unlock() }
         return _semanticModeResolved
     }
-    
+
     /// Get the resolved semantic mode configuration for a specific rule.
     /// This enables per-rule semantic mode overrides from configuration.
     /// Falls back to the global resolved configuration if no per-rule override exists.
     public func semanticModeForRule(_ ruleId: String) -> SemanticModeResolver.ResolvedConfiguration? {
         semanticLock.lock()
         defer { semanticLock.unlock() }
-        
+
         // If we have a mode resolver and YAML config, resolve for this specific rule
         if let modeResolver = _semanticModeResolver, let yamlConfig = _semanticYAMLConfig {
             // Check if there's a per-rule override for this rule
             let hasOverride = yamlConfig.perRuleModes[ruleId] != nil || yamlConfig.perRuleStrict[ruleId] != nil
-            
+
             if hasOverride {
                 // Resolve with rule-specific configuration.
                 // NOTE: We intentionally pass nil for cliMode/cliStrict here because:
@@ -575,18 +401,18 @@ public final class AnalysisContext: @unchecked Sendable {
                 )
             }
         }
-        
+
         // Fall back to global resolved configuration
         return _semanticModeResolved
     }
-    
+
     /// Whether semantic analysis is enabled (global check)
     public var hasSemanticAnalysis: Bool {
         semanticLock.lock()
         defer { semanticLock.unlock() }
         return _semanticModeResolved?.hasSemantic ?? false
     }
-    
+
     /// Whether semantic analysis is enabled for a specific rule.
     /// This respects per-rule semantic mode overrides from configuration.
     public func hasSemanticAnalysis(forRule ruleId: String) -> Bool {
@@ -603,14 +429,14 @@ public final class AnalysisContext: @unchecked Sendable {
         guard let resolved = semanticModeForRule(ruleId) else { return false }
         return resolved.hasSemantic && resolved.requestedMode != .auto
     }
-    
+
     /// The effective semantic mode (global)
     public var effectiveSemanticMode: SemanticMode {
         semanticLock.lock()
         defer { semanticLock.unlock() }
         return _semanticModeResolved?.effectiveMode ?? .off
     }
-    
+
     /// The effective semantic mode for a specific rule.
     /// This respects per-rule semantic mode overrides from configuration.
     public func effectiveSemanticMode(forRule ruleId: String) -> SemanticMode {
@@ -619,7 +445,7 @@ public final class AnalysisContext: @unchecked Sendable {
         }
         return effectiveSemanticMode
     }
-    
+
     /// Check if strict mode is enabled for a specific rule.
     /// When strict mode is enabled and the requested semantic mode can't be satisfied,
     /// analysis should fail rather than silently degrading.

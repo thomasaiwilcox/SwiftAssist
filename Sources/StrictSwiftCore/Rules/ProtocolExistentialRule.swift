@@ -1,148 +1,203 @@
 import Foundation
 import SwiftSyntax
 
-/// Detects existential types (any Protocol) that can impact performance
+/// Reports explicit existential representation in declared performance-critical code.
 public final class ProtocolExistentialRule: Rule {
-    public var id: String { "protocol-existential" }
-    public var name: String { "Protocol Existential" }
-    public var description: String { "Flags existential types (any Protocol) that can impact performance; suggests using generics when possible" }
-    public var category: RuleCategory { .performance }
-    public var defaultSeverity: DiagnosticSeverity { .info }
-    public var enabledByDefault: Bool { true }
+    public static let version = "1.1.0"
+
+    public let id = "protocol-existential"
+    public let name = "Protocol Existential"
+    public let description =
+        "Reports explicit existential types in declared hot paths where dispatch or boxing cost is unmeasured"
+    public let category = RuleCategory.performance
+    public let defaultSeverity = DiagnosticSeverity.info
+    public let enabledByDefault = true
 
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let visitor = ProtocolExistentialVisitor(sourceFile: sourceFile)
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              configuration.enabled else { return [] }
+
+        let visitor = ProtocolExistentialVisitor(
+            sourceFile: sourceFile,
+            severity: configuration.severity,
+            requireHotPathAnnotation: configuration.parameter(
+                "requireHotPathAnnotation",
+                defaultValue: true
+            )
+        )
         visitor.walk(sourceFile.tree)
         return visitor.violations
     }
-
-    public func shouldAnalyze(_ sourceFile: SourceFile) -> Bool {
-        return sourceFile.url.pathExtension == "swift"
-    }
 }
 
-/// Syntax visitor that finds existential type usages
 private final class ProtocolExistentialVisitor: SyntaxVisitor {
-    let sourceFile: SourceFile
-    var violations: [Violation] = []
+    private let sourceFile: SourceFile
+    private let severity: DiagnosticSeverity
+    private let requireHotPathAnnotation: Bool
+    private(set) var violations: [Violation] = []
 
-    init(sourceFile: SourceFile) {
+    init(
+        sourceFile: SourceFile,
+        severity: DiagnosticSeverity,
+        requireHotPathAnnotation: Bool
+    ) {
         self.sourceFile = sourceFile
+        self.severity = severity
+        self.requireHotPathAnnotation = requireHotPathAnnotation
         super.init(viewMode: .sourceAccurate)
     }
 
-    // Check variable declarations for existential types
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        // Check each binding in the variable declaration
         for binding in node.bindings {
-            if let typeAnnotation = binding.typeAnnotation {
-                checkTypeForExistential(typeAnnotation.type, at: typeAnnotation)
+            if let type = binding.typeAnnotation?.type {
+                reportExistentials(in: type, siteKind: "binding", contextNode: node)
             }
         }
         return .visitChildren
     }
 
-    // Check function parameters for existential types
     override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
-        checkTypeForExistential(node.type, at: node.type)
+        reportExistentials(in: node.type, siteKind: "parameter", contextNode: node)
         return .visitChildren
     }
 
-    // Check function return types for existential types
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        if let returnClause = node.signature.returnClause {
-            checkTypeForExistential(returnClause.type, at: returnClause.type)
+        if let type = node.signature.returnClause?.type {
+            reportExistentials(in: type, siteKind: "return", contextNode: node)
         }
         return .visitChildren
     }
 
-    // Check typealiases for existential types
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
-        checkTypeForExistential(node.initializer.value, at: node.initializer.value)
+        reportExistentials(
+            in: node.initializer.value,
+            siteKind: "typealias",
+            contextNode: node
+        )
         return .visitChildren
     }
 
-    /// Check if a type uses an existential (any Protocol) and flag it if appropriate
-    private func checkTypeForExistential(_ type: TypeSyntax, at node: some SyntaxProtocol) {
-        // Skip if we're in an allowed context (collection, optional, composition)
-        if isInAllowedContext(type) {
+    private func reportExistentials(
+        in type: TypeSyntax,
+        siteKind: String,
+        contextNode: some SyntaxProtocol
+    ) {
+        let hotPath = hasLocalHotPathEvidence(contextNode)
+        guard (!requireHotPathAnnotation || hotPath),
+              !hasIntentionalExistentialRationale(contextNode) else {
             return
         }
 
-        // Look for SomeOrAnyTypeSyntax with 'any' specifier
-        if let someOrAnyType = type.as(SomeOrAnyTypeSyntax.self) {
-            // Check if it's specifically 'any' (not 'some')
-            let specifier = someOrAnyType.someOrAnySpecifier
-            if specifier.tokenKind == .keyword(.any) {
-                // Check if the constraint is a protocol composition (any Protocol1 & Protocol2)
-                if someOrAnyType.constraint.is(CompositionTypeSyntax.self) {
-                    // Protocol composition is allowed - generics can't express this easily
-                    return
-                }
-                
-                let protocolName = someOrAnyType.constraint.trimmedDescription
-                createViolation(for: protocolName, at: node)
-            }
+        let collector = ExplicitExistentialCollector()
+        collector.walk(type)
+        for existential in collector.existentials {
+            let constraint = existential.constraint.trimmedDescription
+            violations.append(
+                ViolationBuilder(
+                    ruleId: "protocol-existential",
+                    category: .performance,
+                    location: sourceFile.location(of: existential)
+                )
+                .message(
+                    "\(hotPath ? "Hot-path" : "Explicit") \(siteKind) uses existential type " +
+                        "'any \(constraint)'; dispatch or boxing cost is unmeasured"
+                )
+                .suggestFix(
+                    "Measure this path; preserve the existential when heterogeneity or type erasure " +
+                        "is required, and consider generics only when semantics remain equivalent"
+                )
+                .severity(severity)
+                .matchedConstruct(existential.trimmedDescription)
+                .addSupportingContext(key: "existentialConstraint", value: constraint)
+                .addSupportingContext(key: "siteKind", value: siteKind)
+                .addSupportingContext(
+                    key: "hotPathEvidence",
+                    value: hotPath ? "annotation" : "configuration-disabled-requirement"
+                )
+                .addSupportingContext(key: "runtimeCostEvidence", value: "unmeasured")
+                .addSupportingContext(key: "heterogeneityRequirement", value: "unproven")
+                .addSupportingContext(
+                    key: "transformationAuthority",
+                    value: "measurement-and-semantics-review"
+                )
+                .stableIdentityKey(
+                    "\(siteKind)|\(constraint)|" +
+                        "\(existential.positionAfterSkippingLeadingTrivia.utf8Offset)"
+                )
+                .build()
+            )
         }
     }
 
-    /// Check if the type is in an allowed context where existentials are acceptable
-    private func isInAllowedContext(_ type: TypeSyntax) -> Bool {
-        // Check for array types: [any Protocol]
-        if type.is(ArrayTypeSyntax.self) {
-            return true
-        }
-
-        // Check for dictionary types: [String: any Protocol]
-        if type.is(DictionaryTypeSyntax.self) {
-            return true
-        }
-
-        // Check for optional types: (any Protocol)?
-        if let optionalType = type.as(OptionalTypeSyntax.self) {
-            // Check if the wrapped type is an existential
-            if let someOrAnyType = optionalType.wrappedType.as(SomeOrAnyTypeSyntax.self) {
-                let specifier = someOrAnyType.someOrAnySpecifier
-                if specifier.tokenKind == .keyword(.any) {
-                    return true
-                }
+    private func hasLocalHotPathEvidence(_ node: some SyntaxProtocol) -> Bool {
+        var current: Syntax? = Syntax(node)
+        while let syntax = current {
+            if let function = syntax.as(FunctionDeclSyntax.self) {
+                return HotPathAnnotation.hasHotPathAttribute(function.attributes)
             }
+            if let initializer = syntax.as(InitializerDeclSyntax.self) {
+                return HotPathAnnotation.hasHotPathAttribute(initializer.attributes)
+            }
+            if let variable = syntax.as(VariableDeclSyntax.self),
+               HotPathAnnotation.hasHotPathAttribute(variable.attributes) {
+                return true
+            }
+            if syntax.is(ClosureExprSyntax.self) {
+                return false
+            }
+            current = syntax.parent
         }
-
-        // Check for protocol composition: any Protocol1 & Protocol2
-        if type.is(CompositionTypeSyntax.self) {
-            return true
-        }
-
-        // Check if type contains an array or optional in its structure
-        // This handles cases like Array<any Protocol> or Optional<any Protocol>
-        let typeDescription = type.trimmedDescription
-        if typeDescription.hasPrefix("[") && typeDescription.hasSuffix("]") {
-            return true
-        }
-        if typeDescription.hasSuffix("?") && typeDescription.contains("any ") {
-            // This catches (any Protocol)? patterns
-            return true
-        }
-
         return false
     }
 
-    /// Create a violation for an existential type usage
-    private func createViolation(for protocolName: String, at node: some SyntaxProtocol) {
-        let location = sourceFile.location(of: node)
-        
-        let builder = ViolationBuilder(
-            ruleId: "protocol-existential",
-            category: .performance,
-            location: location
-        )
-        .message("Existential type 'any \(protocolName)' uses runtime type erasure/dynamic dispatch; measure this site before considering a generic redesign")
-        .severity(.info)
-        .addContext(key: "protocol", value: protocolName)
-        
-        violations.append(builder.build())
+    private func hasIntentionalExistentialRationale(_ node: some SyntaxProtocol) -> Bool {
+        var current: Syntax? = Syntax(node)
+        while let syntax = current {
+            for piece in syntax.leadingTrivia {
+                let comment: String
+                switch piece {
+                case .lineComment(let text),
+                     .docLineComment(let text),
+                     .blockComment(let text),
+                     .docBlockComment(let text):
+                    comment = text.lowercased()
+                default:
+                    continue
+                }
+                guard let marker = comment.range(of: "existential-dispatch:"),
+                      !comment[marker.upperBound...]
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "*/"))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .isEmpty else {
+                    continue
+                }
+                return true
+            }
+            if syntax.is(CodeBlockItemSyntax.self) || syntax.is(ClosureExprSyntax.self) {
+                return false
+            }
+            current = syntax.parent
+        }
+        return false
+    }
+}
+
+private final class ExplicitExistentialCollector: SyntaxVisitor {
+    private(set) var existentials: [SomeOrAnyTypeSyntax] = []
+
+    init() {
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: SomeOrAnyTypeSyntax) -> SyntaxVisitorContinueKind {
+        guard node.someOrAnySpecifier.tokenKind == .keyword(.any) else {
+            return .visitChildren
+        }
+        existentials.append(node)
+        return .skipChildren
     }
 }

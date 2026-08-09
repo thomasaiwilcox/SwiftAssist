@@ -7,13 +7,13 @@ public struct AnalysisMetadata: Sendable {
 
     /// The semantic analysis mode that was used
     public let semanticMode: SemanticMode
-    
+
     /// Where the mode was configured from
     public let modeSource: String
-    
+
     /// Whether the mode was degraded from a higher request
     public let degradedFrom: SemanticMode?
-    
+
     /// Reason for degradation if any
     public let degradationReason: String?
     public let capabilities: Set<AnalysisCapability>
@@ -21,7 +21,7 @@ public struct AnalysisMetadata: Sendable {
     public let analysisScope: AnalysisScope
     public let sourceCounts: [SourceRole: Int]
     public let classificationWarnings: [String]
-    
+
     public init(
         semanticMode: SemanticMode,
         modeSource: String,
@@ -75,7 +75,7 @@ public struct AnalysisMetadata: Sendable {
         self.sourceCounts = sourceCounts
         self.classificationWarnings = classificationWarnings
     }
-    
+
     /// Create from SemanticModeResolver.ResolvedConfiguration
     public init(from resolved: SemanticModeResolver.ResolvedConfiguration) {
         self.semanticStatus = SemanticExecutionStatus(
@@ -97,7 +97,7 @@ public struct AnalysisMetadata: Sendable {
         self.sourceCounts = [:]
         self.classificationWarnings = []
     }
-    
+
     /// Default metadata when semantic analysis is not configured
     public static let `default` = AnalysisMetadata(
         semanticMode: .off,
@@ -109,7 +109,7 @@ public struct AnalysisMetadata: Sendable {
 public protocol Reporter: Sendable {
     /// Generate report for violations
     func generateReport(_ violations: [Violation]) throws -> String
-    
+
     /// Generate report for violations with analysis metadata
     func generateReport(_ violations: [Violation], metadata: AnalysisMetadata?) throws -> String
 }
@@ -135,12 +135,7 @@ enum ReportingOrder {
                 rhs.location.file.path, rhs.location.line, rhs.location.column,
                 rhs.ruleId, rhs.message, rhs.stableId
             )
-            if left.0 != right.0 { return left.0 < right.0 }
-            if left.1 != right.1 { return left.1 < right.1 }
-            if left.2 != right.2 { return left.2 < right.2 }
-            if left.3 != right.3 { return left.3 < right.3 }
-            if left.4 != right.4 { return left.4 < right.4 }
-            return left.5 < right.5
+            return left < right
         }
     }
 

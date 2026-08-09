@@ -7,12 +7,12 @@ import Foundation
 /// SAFETY: @unchecked Sendable is safe because all mutable state is managed through
 /// actor-based subsystems (AnalysisCache, LearningSystem) ensuring safe concurrent access.
 public final class AnalysisRunner: @unchecked Sendable {
-    
+
     private let configuration: Configuration
     private let cache: AnalysisCache?
     private let learning: LearningSystem?
     private let analyzer: Analyzer
-    
+
     /// Initialize with configuration and optional subsystems
     public init(
         configuration: Configuration,
@@ -35,7 +35,7 @@ public final class AnalysisRunner: @unchecked Sendable {
             targetName: targetName
         )
     }
-    
+
     /// Initialize with project root (creates default subsystems)
     public init(configuration: Configuration, projectRoot: URL, enableLearning: Bool = false) {
         self.configuration = configuration
@@ -47,23 +47,23 @@ public final class AnalysisRunner: @unchecked Sendable {
             projectRoot: projectRoot
         )
     }
-    
+
     // MARK: - Analysis
-    
+
     /// Analyze paths with learning system integration
     public func analyze(paths: [String]) async throws -> AnalysisRunResult {
         if let learning = learning { try await learning.load() }
-        
+
         let analysis = try await runAnalysis(paths: paths)
         let rawViolations = analysis.violations
-        
+
         if let learning = learning { await learning.recordViolationsReported(rawViolations) }
-        
-        let (finalViolations, learningStats) = await applyLearning(to: rawViolations)
-        
+
+        let (finalViolations, learningStats) = try await applyLearning(to: rawViolations)
+
         // Cache violations for feedback lookup
         await ViolationCache.shared.storeViolations(finalViolations)
-        
+
         return AnalysisRunResult(
             violations: finalViolations,
             rawViolationCount: rawViolations.count,
@@ -79,7 +79,7 @@ public final class AnalysisRunner: @unchecked Sendable {
             semanticStatuses: analysis.semanticStatuses
         )
     }
-    
+
     private func runAnalysis(
         paths: [String]
     ) async throws -> (
@@ -124,15 +124,17 @@ public final class AnalysisRunner: @unchecked Sendable {
             result.semanticStatuses
         )
     }
-    
-    private func applyLearning(to violations: [Violation]) async -> ([Violation], LearningStatisticsSummary?) {
+
+    private func applyLearning(
+        to violations: [Violation]
+    ) async throws -> ([Violation], LearningStatisticsSummary?) {
         guard let learning = learning else { return (violations, nil) }
         let filtered = await learning.applyLearning(to: violations)
         let stats = await learning.overallStatistics()
-        try? await learning.save()
+        try await learning.save()
         return (filtered, stats)
     }
-    
+
     /// Record feedback for a violation
     public func recordFeedback(for violation: Violation, feedback: LearnedCorrections.FeedbackType,
                                note: String? = nil, source: String = "user") async throws {

@@ -41,7 +41,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let functionName = extractFunctionName(from: node.calledExpression)
         let fullExpr = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        
+
         // Only an argument-free Date() reads the current wall clock. Fixed
         // initializers such as Date(timeIntervalSince1970:) are deterministic.
         if (functionName == "Date" || fullExpr == "Date()"), node.arguments.isEmpty {
@@ -61,7 +61,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 )
             }
         }
-        
+
         // Check for network calls without mocking indicators
         if isNetworkCall(functionName, calledExpression: node.calledExpression.trimmedDescription) {
             let location = sourceFile.location(of: node)
@@ -77,7 +77,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 .build()
             )
         }
-        
+
         // Check for Task.yield or other race-condition-prone patterns
         if functionName == "yield" && fullExpr.contains("Task") {
             let location = sourceFile.location(of: node)
@@ -93,16 +93,16 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 .build()
             )
         }
-        
+
         return .visitChildren
     }
-    
+
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         let memberName = node.declName.baseName.text
-        
+
         // Check for timeIntervalSinceNow or similar timing-dependent properties
         let timingProperties = ["timeIntervalSinceNow", "timeIntervalSince1970", "timeIntervalSinceReferenceDate"]
-        
+
         if timingProperties.contains(memberName) {
             // Check if being used in assertion
             if isInAssertionContext(node) && !isInAssertionWithTolerance(node) {
@@ -120,19 +120,19 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 )
             }
         }
-        
+
         return .visitChildren
     }
-    
+
     override func visit(_ node: InfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
         let opText = node.operator.description.trimmingCharacters(in: .whitespaces)
-        
+
         // Check for equality comparisons on floating point from timing
         if opText == "==" || opText == "!=" {
             // Check if comparing Date or TimeInterval
             let leftText = node.leftOperand.description
             let rightText = node.rightOperand.description
-            
+
             if containsTimingType(leftText) || containsTimingType(rightText) {
                 let location = sourceFile.location(of: node)
                 violations.append(
@@ -148,10 +148,32 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
                 )
             }
         }
-        
+
         return .visitChildren
     }
-    
+
+    override func visit(_ node: TryExprSyntax) -> SyntaxVisitorContinueKind {
+        guard node.questionOrExclamationMark?.text == "?",
+              node.parent?.is(CodeBlockItemSyntax.self) == true,
+              isInsideTestSetup(node) else {
+            return .visitChildren
+        }
+
+        let location = sourceFile.location(of: node)
+        violations.append(
+            ViolationBuilder(
+                ruleId: "flaky-test-pattern",
+                category: .testing,
+                location: location
+            )
+            .message("Discarded XCTest setup error can leave a partially initialized fixture")
+            .suggestFix("Override setUpWithError() and propagate the setup failure with try")
+            .severity(.warning)
+            .build()
+        )
+        return .visitChildren
+    }
+
     private func extractFunctionName(from expr: ExprSyntax) -> String {
         if let declRef = expr.as(DeclReferenceExprSyntax.self) {
             return declRef.baseName.text
@@ -161,7 +183,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
         }
         return ""
     }
-    
+
     private func isInComparisonContext(_ node: SyntaxProtocol) -> Bool {
         var current: Syntax? = node._syntaxNode
         while let parent = current?.parent {
@@ -182,7 +204,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
         }
         return false
     }
-    
+
     private func isInAssertionContext(_ node: SyntaxProtocol) -> Bool {
         var current: Syntax? = node._syntaxNode
         while let parent = current?.parent {
@@ -211,7 +233,18 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
         }
         return false
     }
-    
+
+    private func isInsideTestSetup(_ node: SyntaxProtocol) -> Bool {
+        var current: Syntax? = node._syntaxNode.parent
+        while let syntax = current {
+            if let function = syntax.as(FunctionDeclSyntax.self) {
+                return function.name.text == "setUp" || function.name.text == "setUpWithError"
+            }
+            current = syntax.parent
+        }
+        return false
+    }
+
     private func isNetworkCall(_ functionName: String, calledExpression: String) -> Bool {
         // URLSession data tasks
         if calledExpression.contains("URLSession") {
@@ -229,7 +262,7 @@ private final class FlakyTestPatternVisitor: SyntaxVisitor {
 
         return false
     }
-    
+
     private func containsTimingType(_ text: String) -> Bool {
         let timingIndicators = [
             "Date", "TimeInterval", "timeInterval", "timestamp",

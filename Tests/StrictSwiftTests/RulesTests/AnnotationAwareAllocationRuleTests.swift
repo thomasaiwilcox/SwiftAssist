@@ -2,7 +2,7 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class ConsolidatedAnnotationAwareAllocationTests: XCTestCase {
-    
+
     func testDetectsAllocationInPerformanceCriticalCode() async throws {
         let source = """
         @PerformanceCritical
@@ -13,21 +13,11 @@ final class ConsolidatedAnnotationAwareAllocationTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        context.addSourceFile(sourceFile)
-        
-        let rule = RepeatedAllocationRule()
-        let violations = await rule.analyze(sourceFile, in: context)
+
+        let violations = try await analyzeTemporarySource(
+            with: RepeatedAllocationRule(),
+            source: source
+        )
 
         let annotationAwareFindings = violations.filter {
             $0.message.contains("stricter threshold in @PerformanceCritical/@HotPath code")
@@ -35,7 +25,7 @@ final class ConsolidatedAnnotationAwareAllocationTests: XCTestCase {
         XCTAssertFalse(annotationAwareFindings.isEmpty)
         XCTAssertTrue(annotationAwareFindings.allSatisfy { $0.ruleId == "repeated-allocation" })
     }
-    
+
     func testIgnoresAllocationOutsideAnnotatedCode() async throws {
         let source = """
         func regularFunction() {
@@ -45,21 +35,11 @@ final class ConsolidatedAnnotationAwareAllocationTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        context.addSourceFile(sourceFile)
-        
-        let rule = RepeatedAllocationRule()
-        let violations = await rule.analyze(sourceFile, in: context)
+
+        let violations = try await analyzeTemporarySource(
+            with: RepeatedAllocationRule(),
+            source: source
+        )
 
         XCTAssertFalse(violations.contains {
             $0.message.contains("stricter threshold in @PerformanceCritical/@HotPath code")

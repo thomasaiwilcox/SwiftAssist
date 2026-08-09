@@ -24,6 +24,8 @@ public struct ContextPacket: Codable, Sendable {
 public struct ContextAnalyzer: Sendable {
     public init() {}
 
+    /// Builds context using the impact analyzer's bounded-item semantics.
+    /// Nonpositive limits retain counts but omit items from every impact group.
     public func inspect(
         subject: String,
         in snapshot: WorkspaceSnapshot,

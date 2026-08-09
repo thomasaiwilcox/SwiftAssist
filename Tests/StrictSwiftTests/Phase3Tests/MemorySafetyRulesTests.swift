@@ -1,10 +1,9 @@
-import XCTest
 @testable import SwiftAssistCore
-import SwiftSyntax
 import SwiftParser
+import SwiftSyntax
+import XCTest
 
 final class MemorySafetyRulesTests: XCTestCase {
-
     // MARK: - EscapingReferenceRule Tests
 
     func testEscapingReferenceRuleDetection() async throws {
@@ -103,92 +102,6 @@ final class MemorySafetyRulesTests: XCTestCase {
         XCTAssertFalse(warningViolations.isEmpty, "Should have warning severity violations")
     }
 
-    // MARK: - ExclusiveAccessRule Tests
-
-    func testExclusiveAccessRuleDetection() async throws {
-        let sourceCode = """
-        import Foundation
-
-        class SharedResource {
-            private var counter = 0
-
-            func increment() {
-                counter += 1
-            }
-
-            func reset() {
-                counter = 0
-            }
-        }
-
-        func testConcurrentAccess() {
-            let resource = SharedResource()
-
-            // These could potentially be called concurrently
-            resource.increment()
-            resource.reset()
-            resource.increment()
-        }
-        """
-
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = ExclusiveAccessRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
-        )
-
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Should analyze the exclusive access patterns
-        let accessViolations = violations.filter { $0.ruleId == "exclusive-access" }
-        // Note: This might not detect violations in simple cases, but should at least run without errors
-        XCTAssertNotNil(accessViolations, "Should complete analysis without errors")
-    }
-
-    func testExclusiveAccessRuleInOutParameters() async throws {
-        let sourceCode = """
-        import Foundation
-
-        struct Counter {
-            var value: Int = 0
-        }
-
-        func increment(inout counter: Counter) {
-            counter.value += 1
-        }
-
-        func modifyCounters() {
-            var counter1 = Counter()
-            var counter2 = Counter()
-
-            increment(&counter1)
-            increment(&counter2)
-        }
-        """
-
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = ExclusiveAccessRule()
-
-        // Configure to check in-out parameters
-        var config = Configuration()
-        config.setRuleParameter("exclusive-access", "checkInOutParameters", value: true)
-        config.setRuleParameter("exclusive-access", "maxConcurrentAccess", value: 1)
-        config.enableRule("exclusive-access", enabled: true)
-
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: config
-        )
-
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Should analyze in-out parameter usage
-        XCTAssertNotNil(violations, "Should complete in-out parameter analysis")
-    }
-
     // MARK: - Location Accuracy Tests
 
     func testMemorySafetyRulesLocationAccuracy() async throws {
@@ -244,7 +157,6 @@ final class MemorySafetyRulesTests: XCTestCase {
 // MARK: - Performance and Stress Tests
 
 extension MemorySafetyRulesTests {
-
     func testMemorySafetyRulesPerformance() async throws {
         // Create a larger source file to test performance
         // Note: These closures are assigned to local variables before being added to an array.
@@ -261,7 +173,7 @@ extension MemorySafetyRulesTests {
         """
 
         // Add many closure generations
-        for i in 1...100 {
+        for i in 1 ... 100 {
             sourceCode += """
 
                 let closure\(i) = {

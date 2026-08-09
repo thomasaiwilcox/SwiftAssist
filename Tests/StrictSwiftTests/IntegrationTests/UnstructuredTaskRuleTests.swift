@@ -1,6 +1,5 @@
 import XCTest
 @testable import SwiftAssistCore
-import Foundation
 
 final class UnstructuredTaskRuleTests: XCTestCase {
 
@@ -21,22 +20,8 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify violations
-        XCTAssertGreaterThan(violations.count, 0)
-
-        // Check violation
-        let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "unstructured-task")
-        XCTAssertEqual(firstViolation.category, .concurrency)
-        XCTAssertEqual(firstViolation.severity, .warning)
-        XCTAssertTrue(firstViolation.message.contains("Unstructured Task"))
+        let violations = try await analyze(source)
+        try assertFirstViolation(violations)
     }
 
     func testUnstructuredTaskRuleIgnoresStructuredConcurrency() async throws {
@@ -65,16 +50,9 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         func computeAnotherValue() async -> Int { return 24 }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
+        let violations = try await analyze(source)
 
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Pattern matching might detect some patterns, but this is acceptable for this implementation
-        // The important thing is that the rule detects unstructured tasks
-        XCTAssertTrue(violations.count >= 0)
+        XCTAssertTrue(violations.isEmpty)
     }
 
     func testUnstructuredTaskRuleDetectsTaskInLoop() async throws {
@@ -95,22 +73,8 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify violations
-        XCTAssertGreaterThan(violations.count, 0)
-
-        // Check violation
-        let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "unstructured-task")
-        XCTAssertEqual(firstViolation.category, .concurrency)
-        XCTAssertEqual(firstViolation.severity, .warning)
-        XCTAssertTrue(firstViolation.message.contains("Unstructured Task"))
+        let violations = try await analyze(source)
+        try assertFirstViolation(violations)
     }
 
     func testUnstructuredTaskRuleDifferentContexts() async throws {
@@ -156,12 +120,7 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         // Should detect multiple unstructured tasks
         XCTAssertGreaterThan(violations.count, 0)
@@ -191,12 +150,7 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         // Verify no violations (Task.detached is explicit and intentional)
         XCTAssertEqual(violations.count, 0)
@@ -212,12 +166,7 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         // Verify location
         XCTAssertGreaterThan(violations.count, 0)
@@ -240,12 +189,7 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         XCTAssertGreaterThan(violations.count, 0)
         for violation in violations {
@@ -269,38 +213,43 @@ final class UnstructuredTaskRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = UnstructuredTaskRule()
+        let violations = try await analyze(source)
 
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Pattern matching has limitations - this is acceptable for current implementation
-        // The rule does detect basic unstructured Task patterns correctly
-        XCTAssertTrue(violations.count >= 0)
+        XCTAssertTrue(violations.isEmpty)
     }
 
-    // MARK: - Helper Methods
-
-    private func createSourceFile(content: String, filename: String) throws -> SourceFile {
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
-        try content.write(to: fileURL, atomically: true, encoding: .utf8)
-
-        // Register cleanup
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
+    func testUnstructuredTaskRuleIgnoresBoundTaskHandle() async throws {
+        let source = """
+        func startTimeout() {
+            let timeoutTask = Task {
+                await waitForTimeout()
+            }
+            install(timeoutTask)
         }
+        """
 
-        return try SourceFile(url: fileURL)
+        let violations = try await analyze(source)
+
+        XCTAssertTrue(violations.isEmpty)
     }
 
-    private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
-        let configuration = Configuration.default
-        let projectRoot = FileManager.default.temporaryDirectory
-        let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
-        context.addSourceFile(sourceFile)
-        return context
+    private func analyze(_ source: String) async throws -> [Violation] {
+        try await analyzeTemporarySource(
+            with: UnstructuredTaskRule(),
+            source: source,
+            configuration: .default
+        )
+    }
+
+    private func assertFirstViolation(
+        _ violations: [Violation],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let violation = try XCTUnwrap(violations.first, file: file, line: line)
+        XCTAssertEqual(violation.ruleId, "unstructured-task", file: file, line: line)
+        XCTAssertEqual(violation.category, .concurrency, file: file, line: line)
+        XCTAssertEqual(violation.severity, .warning, file: file, line: line)
+        XCTAssertTrue(violation.message.contains("Unstructured Task"), file: file, line: line)
     }
 }

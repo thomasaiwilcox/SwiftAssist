@@ -179,8 +179,10 @@ final class PerformanceAnalysisTests: XCTestCase {
                 processLargeStruct(largeStruct)
             }
 
+            @HotPath
             func processLargeStruct(_ large: VeryLargeStruct) {
-                print("Processing large struct")
+                let copy = large
+                print(copy.prop1)
             }
         }
         """

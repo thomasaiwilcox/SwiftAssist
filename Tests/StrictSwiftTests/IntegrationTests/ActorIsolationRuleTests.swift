@@ -1,97 +1,54 @@
+import Foundation
 import XCTest
 @testable import SwiftAssistCore
-import Foundation
 
-final class ActorIsolationRuleTests: XCTestCase {
-
-    func testActorIsolationRuleDetectsActorWithRiskyOperations() async throws {
-        // Create test source with actor using risky APIs
-        let source = """
+final class ActorIsolationRuleLexicalLeadTests: XCTestCase {
+    func testRiskyAPIsInsideActorProduceAdvisoryLexicalLeads() async {
+        let violations = await analyze("""
         import Foundation
 
         actor DataProcessor {
-            let data: [String] = []
-
             func processData() {
-                // Risky operation in actor context
                 DispatchQueue.main.async {
-                    print("Processing on main thread")
+                    print("Processing")
                 }
-
-                // Another risky operation
                 NotificationCenter.default.post(name: .notification, object: nil)
             }
         }
+        """)
 
-        extension Notification.Name {
-            static let notification = Notification.Name("test")
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify violations
-        XCTAssertGreaterThan(violations.count, 0)
-
-        // Check violation (pattern matching results may vary)
-        if !violations.isEmpty {
-            let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "actor-isolation")
-            XCTAssertEqual(firstViolation.category, .concurrency)
-            XCTAssertEqual(firstViolation.severity, .warning)
-        }
+        assertAdvisoryLexicalLeads(violations)
+        XCTAssertTrue(violations.contains { $0.message.contains("'DispatchQueue'") })
+        XCTAssertTrue(violations.contains { $0.message.contains("'NotificationCenter'") })
     }
 
-    func testActorIsolationRuleDetectsMainActorViolations() async throws {
-        // Create test source with MainActor violations
-        let source = """
+    func testRiskyAPIsInsideMainActorProduceAdvisoryLexicalLeads() async {
+        let violations = await analyze("""
         import Foundation
 
         @MainActor
-        class ViewModel {
+        final class ViewModel {
             func updateUI() {
-                // Risky operation in MainActor context
                 DispatchQueue.global().async {
                     self.backgroundWork()
                 }
             }
 
-            func backgroundWork() {
-                // Background work
-            }
+            func backgroundWork() {}
 
-            func riskyOperation() {
-                // Accessing non-actor isolated APIs in MainActor
+            func persist() {
                 UserDefaults.standard.set("value", forKey: "key")
             }
         }
-        """
+        """)
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify violations
-        XCTAssertGreaterThan(violations.count, 0)
-
-        // All violations should be actor isolation violations
-        for violation in violations {
-            XCTAssertEqual(violation.ruleId, "actor-isolation")
-            XCTAssertEqual(violation.category, .concurrency)
-            XCTAssertEqual(violation.severity, .warning)
-        }
+        assertAdvisoryLexicalLeads(violations)
+        XCTAssertTrue(violations.contains { $0.message.contains("'DispatchQueue'") })
+        XCTAssertTrue(violations.contains { $0.message.contains("'UserDefaults'") })
     }
 
-    func testMainActorIsolationDoesNotLeakToFollowingDeclarations() async throws {
-        let source = """
+    func testMainActorIsolationDoesNotLeakToFollowingDeclarations() async {
+        let violations = await analyze("""
         @MainActor
         func updateUI() {}
 
@@ -100,13 +57,7 @@ final class ActorIsolationRuleTests: XCTestCase {
                 print("background")
             }
         }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        let violations = await rule.analyze(sourceFile, in: context)
+        """)
 
         XCTAssertTrue(
             violations.isEmpty,
@@ -114,230 +65,107 @@ final class ActorIsolationRuleTests: XCTestCase {
         )
     }
 
-    func testUncheckedSendableRequiresExplicitSafetyJustification() async throws {
-        let source = """
+    func testUncheckedSendableRequiresExplicitSafetyJustification() async {
+        let violations = await analyze("""
         final class MissingRationale:
             // This type is used across tasks.
             @unchecked Sendable {}
 
         // SAFETY: Instances are immutable after initialization.
         final class DocumentedConformance: @unchecked Sendable {}
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        let violations = await rule.analyze(sourceFile, in: context)
-        let undocumentedConformances = violations.filter {
+        """)
+        let undocumented = violations.filter {
             $0.message.contains("@unchecked Sendable conformance")
         }
 
-        XCTAssertEqual(undocumentedConformances.count, 1)
-        XCTAssertEqual(undocumentedConformances.first?.location.line, 3)
+        XCTAssertEqual(undocumented.count, 1)
+        XCTAssertEqual(undocumented.first?.location.line, 3)
+        assertAdvisoryLexicalLeads(undocumented)
     }
 
-    func testActorIsolationRuleDetectsNonisolatedBypass() async throws {
-        // Create test source with nonisolated function that accesses self
-        // The rule detects nonisolated functions that have 'self.' in their body
-        let source = """
-        import Foundation
-
+    func testNonisolatedActorStateAccessProducesAdvisoryLexicalLead() async {
+        let violations = await analyze("""
         actor DataManager {
             var data: [String] = []
 
             nonisolated func riskyBypass() {
-                let _ = self.data  // Direct access to actor state in nonisolated function
+                _ = self.data
             }
         }
-        """
+        """)
+        let nonisolated = violations.filter { $0.message.contains("nonisolated") }
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify violations - the nonisolated function accessing self should trigger
-        // Note: The current rule implementation checks for self. access in nonisolated functions
-        XCTAssertGreaterThan(violations.count, 0, "Should detect nonisolated function accessing actor state via self")
-
-        // Check violation details if we got any
-        if !violations.isEmpty {
-            let nonisolatedViolations = violations.filter { $0.message.contains("nonisolated") }
-            XCTAssertFalse(nonisolatedViolations.isEmpty, "Should have at least one nonisolated violation")
-        }
+        XCTAssertEqual(nonisolated.count, 1)
+        XCTAssertTrue(nonisolated[0].message.contains("riskyBypass"))
+        assertAdvisoryLexicalLeads(nonisolated)
     }
 
-    func testActorIsolationRuleDifferentActorTypes() async throws {
-        // Create test source with various actor types
-        let source = """
-        import Foundation
+    func testProperActorUsageProducesNoLexicalLead() async {
+        let violations = await analyze("""
+        actor SafeStore {
+            private var data: [String] = []
 
-        // Custom actor
-        actor DatabaseActor {
-            let connection: String = ""
+            func addItem(_ item: String) {
+                data.append(item)
+            }
 
-            func riskyOperation() {
-                // Risky operation in custom actor
-                Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { _ in
-                    print("Timer fired")
-                }
+            func items() -> [String] {
+                data
             }
         }
 
-        // Global actor
-        @GlobalActor
-        class Service {
-            func process() {
-                // Risky operation in global actor context
-                NotificationCenter.default.addObserver(forName: .notification, object: nil, queue: nil) { _ in
-                    print("Notification received")
-                }
-            }
-        }
-
-        @globalActor
-        actor GlobalActor {
-            static let shared = GlobalActor()
-        }
-
-        extension Notification.Name {
-            static let notification = Notification.Name("test")
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Should detect multiple actor isolation violations
-        XCTAssertGreaterThan(violations.count, 0)
-
-        // All violations should be actor isolation violations
-        for violation in violations {
-            XCTAssertEqual(violation.ruleId, "actor-isolation")
-            XCTAssertEqual(violation.category, .concurrency)
-            XCTAssertEqual(violation.severity, .warning)
-        }
-    }
-
-    func testActorIsolationRuleIgnoresSafeActorCode() async throws {
-        // Create test source with safe actor code (should not trigger)
-        let source = """
-        import Foundation
-
-        actor SafeActor {
-            private let value: Int = 42
-
-            func safeOperation() async -> Int {
-                // Safe operation within actor
-                return value * 2
-            }
-
-            func anotherSafeOperation(input: String) async -> String {
-                // Another safe operation
-                return input.uppercased()
-            }
-        }
-
-        // Safe MainActor usage
         @MainActor
-        class SafeClass {
-            @MainActor
+        final class SafeViewModel {
             func updateUI() {
-                // Safe UI update
                 print("Updating UI")
             }
-
-            func safeComputation() -> Int {
-                // Safe computation
-                return 42
-            }
         }
-        """
+        """)
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        XCTAssertTrue(violations.isEmpty, "Safe actor code should not produce violations: \(violations)")
+        XCTAssertTrue(violations.isEmpty, "Safe actor code produced leads: \(violations)")
     }
 
-    func testActorIsolationRuleLocationAccuracy() async throws {
-        // Create test source with specific line numbers
-        let source = """
+    func testLexicalLeadReportsMatchedSourceLocation() async throws {
+        let violations = await analyze("""
         actor TestActor {
             func risky() {
-                DispatchQueue.main.async { }
+                DispatchQueue.main.async {}
             }
         }
-        """
+        """)
+        let violation = try XCTUnwrap(violations.first)
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify location
-        XCTAssertGreaterThan(violations.count, 0)
-        let violation = violations[0]
-        XCTAssertGreaterThan(violation.location.line, 0)
-        XCTAssertTrue(violation.location.file.lastPathComponent.contains("test.swift"))
+        XCTAssertEqual(violation.location.line, 3)
+        XCTAssertEqual(violation.location.file.lastPathComponent, "ActorIsolationRuleTests.swift")
+        assertAdvisoryLexicalLeads(violations)
     }
 
-    func testActorIsolationRuleSeverity() async throws {
-        // Verify that actor isolation violations are warnings
-        let source = """
-        actor TestActor {
-            func risky() {
-                UserDefaults.standard.set("test", forKey: "key")
-            }
-        }
-        """
+    private func analyze(_ source: String) async -> [Violation] {
+        let file = SourceFile(
+            url: URL(fileURLWithPath: "/virtual/ActorIsolationRuleTests.swift"),
+            source: source
+        )
+        let context = AnalysisContext(
+            sourceFiles: [file],
+            workspace: file.url.deletingLastPathComponent(),
+            configuration: .default
+        )
+        return await ActorIsolationRule().analyze(file, in: context)
+    }
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = ActorIsolationRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        XCTAssertGreaterThan(violations.count, 0)
+    private func assertAdvisoryLexicalLeads(
+        _ violations: [Violation],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertFalse(violations.isEmpty, file: file, line: line)
         for violation in violations {
-            XCTAssertEqual(violation.severity, .warning)
+            XCTAssertEqual(violation.ruleId, "actor-isolation", file: file, line: line)
+            XCTAssertEqual(violation.category, .concurrency, file: file, line: line)
+            XCTAssertEqual(violation.severity, .warning, file: file, line: line)
+            XCTAssertEqual(violation.evidence, .advisory, file: file, line: line)
+            XCTAssertEqual(violation.provenance, .syntax, file: file, line: line)
+            XCTAssertFalse(violation.gateable, file: file, line: line)
         }
-    }
-
-    // MARK: - Helper Methods
-
-    private func createSourceFile(content: String, filename: String) throws -> SourceFile {
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
-        try content.write(to: fileURL, atomically: true, encoding: .utf8)
-
-        // Register cleanup
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-
-        return try SourceFile(url: fileURL)
-    }
-
-    private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
-        let configuration = Configuration.default
-        let projectRoot = FileManager.default.temporaryDirectory
-        let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
-        context.addSourceFile(sourceFile)
-        return context
     }
 }

@@ -1,218 +1,242 @@
 import XCTest
 @testable import SwiftAssistCore
-import SwiftSyntax
-import SwiftParser
 
 final class SQLInjectionPatternRuleTests: XCTestCase {
-    
-    // MARK: - False Positive Prevention Tests
-    
-    func testDoesNotFlagSwiftUnionMethod() async throws {
-        let sourceCode = """
-        import Foundation
-        
-        func process(items: Set<Int>) -> Set<Int> {
-            let result = "Combined set: \\(items.union(otherSet))"
-            return items
+    func testReportsOneFindingPerInterpolatedSQLLiteral() async throws {
+        let findings = try await analyze("""
+        func fetch(id: String) {
+            let unsafeQuery = "SELECT * FROM users WHERE id = '\\(id)'"
+            print(unsafeQuery)
         }
-        
-        let otherSet: Set<Int> = []
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertTrue(violations.isEmpty, "Should not flag .union() Swift method as SQL UNION")
+        """)
+
+        let finding = try XCTUnwrap(findings.first)
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(finding.supportingContext["statementKind"], "SELECT")
+        XCTAssertEqual(finding.supportingContext["sourceContext"], "binding")
+        XCTAssertEqual(finding.supportingContext["sourceContextDetail"], "unsafeQuery")
+        XCTAssertEqual(finding.supportingContext["interpolationCount"], "1")
+        XCTAssertEqual(finding.supportingContext["inputTrustEvidence"], "unproven")
+        XCTAssertEqual(finding.supportingContext["parameterBindingEvidence"], "none-visible-in-literal")
+        XCTAssertTrue(finding.structuredFixes.isEmpty)
     }
-    
-    func testDoesNotFlagUpdatePropertyName() async throws {
-        let sourceCode = """
-        struct Tracker {
-            var lastUpdate: Date = Date()
-            var updateCount: Int = 0
-            
-            func logUpdate() {
-                print("Last update: \\(lastUpdate), count: \\(updateCount)")
-            }
-        }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+
+    func testDescriptorRemainsSyntaxAdvisoryWithoutFixAuthority() throws {
+        let descriptor = try XCTUnwrap(
+            RuleEngine.defaultRegistry.descriptor(for: "sql-injection-pattern")
         )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertTrue(violations.isEmpty, "Should not flag 'update' in property names as SQL UPDATE")
+
+        XCTAssertEqual(descriptor.evidence, .advisory)
+        XCTAssertEqual(descriptor.provenance, .syntax)
+        XCTAssertEqual(descriptor.requiredCapabilities, [.syntax])
+        XCTAssertEqual(descriptor.fixPolicy, .none)
+        XCTAssertFalse(descriptor.gateable)
     }
-    
-    func testDoesNotFlagSelectedPropertyName() async throws {
-        let sourceCode = """
-        struct SelectableItem {
-            var isSelected: Bool = false
-            var selectedItems: [String] = []
-            
-            func showSelection() {
-                print("Selected: \\(isSelected), items: \\(selectedItems)")
-            }
-        }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+
+    func testUsesConfiguredSeverity() async throws {
+        let configuration = Configuration(
+            advanced: AdvancedConfiguration(
+                ruleSettings: [
+                    "sql-injection-pattern": RuleSpecificConfiguration(
+                        ruleId: "sql-injection-pattern",
+                        severity: .warning
+                    ),
+                ]
+            )
         )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertTrue(violations.isEmpty, "Should not flag 'selected' in property names as SQL SELECT")
+
+        let findings = try await analyze(
+            #"let query = "SELECT * FROM users WHERE id = '\(id)'""#,
+            configuration: configuration
+        )
+
+        XCTAssertEqual(findings.map(\.severity), [.warning])
     }
-    
-    func testDoesNotFlagCreateMethodName() async throws {
-        let sourceCode = """
-        class Factory {
-            func createWidget(name: String) -> String {
-                return "Created: \\(name)"
-            }
-        }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+
+    func testHonorsDisabledConfiguration() async throws {
+        let configuration = Configuration(
+            advanced: AdvancedConfiguration(
+                ruleSettings: [
+                    "sql-injection-pattern": RuleSpecificConfiguration(
+                        ruleId: "sql-injection-pattern",
+                        enabled: false
+                    ),
+                ]
+            )
         )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertTrue(violations.isEmpty, "Should not flag 'create' in method names as SQL CREATE")
+
+        let findings = try await analyze(
+            #"let query = "SELECT * FROM users WHERE id = '\(id)'""#,
+            configuration: configuration
+        )
+
+        XCTAssertTrue(findings.isEmpty)
     }
-    
-    // MARK: - Real SQL Injection Detection Tests
-    
-    func testFlagsRealSelectFromQuery() async throws {
-        let sourceCode = """
-        func fetchUser(userId: String) {
-            let query = "SELECT * FROM users WHERE id = '\\(userId)'"
-            print(query)
+
+    func testClassifiesDirectDatabaseCallContext() async throws {
+        let findings = try await analyze("""
+        func remove(id: String) {
+            database.execute("DELETE FROM users WHERE id = '\\(id)'")
         }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertFalse(violations.isEmpty, "Should flag real SELECT FROM SQL with interpolation")
+        """)
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(findings.first?.supportingContext["statementKind"], "DELETE")
+        XCTAssertEqual(findings.first?.supportingContext["sourceContext"], "database-call")
+        XCTAssertEqual(findings.first?.supportingContext["sourceContextDetail"], "execute")
     }
-    
-    func testFlagsRealInsertIntoQuery() async throws {
-        let sourceCode = """
-        func insertUser(name: String) {
-            let query = "INSERT INTO users (name) VALUES ('\\(name)')"
-            print(query)
+
+    func testClassifiesDirectReturnContext() async throws {
+        let findings = try await analyze("""
+        func insert(name: String) -> String {
+            return "INSERT INTO users (name) VALUES ('\\(name)')"
         }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertFalse(violations.isEmpty, "Should flag real INSERT INTO SQL with interpolation")
+        """)
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(findings.first?.supportingContext["statementKind"], "INSERT")
+        XCTAssertEqual(findings.first?.supportingContext["sourceContext"], "return")
     }
-    
-    func testFlagsRealUpdateSetQuery() async throws {
-        let sourceCode = """
-        func updateUser(id: String, name: String) {
-            let query = "UPDATE users SET name = '\\(name)' WHERE id = \\(id)"
-            print(query)
-        }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
-        )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertFalse(violations.isEmpty, "Should flag real UPDATE SET SQL with interpolation")
+
+    func testCountsMultipleInterpolationsWithoutDuplicatingFinding() async throws {
+        let findings = try await analyze("""
+        let query = "UPDATE users SET name = '\\(name)' WHERE id = \\(id)"
+        """)
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(findings.first?.supportingContext["statementKind"], "UPDATE")
+        XCTAssertEqual(findings.first?.supportingContext["interpolationCount"], "2")
     }
-    
-    func testFlagsRealDeleteFromQuery() async throws {
-        let sourceCode = """
-        func deleteUser(userId: String) {
-            let query = "DELETE FROM users WHERE id = '\\(userId)'"
-            print(query)
-        }
+
+    func testRecognizesSupportedStatementShapes() async throws {
+        let source = """
+        let select = "SELECT id FROM users WHERE id = \\(id)"
+        let insert = "INSERT INTO users VALUES (\\(id))"
+        let update = "UPDATE users SET enabled = \\(enabled)"
+        let delete = "DELETE FROM users WHERE id = \\(id)"
+        let create = "CREATE TABLE \\(table) (id INTEGER)"
+        let drop = "DROP INDEX \\(index)"
+        let alter = "ALTER TABLE users ADD COLUMN \\(column) TEXT"
+        let truncate = "TRUNCATE TABLE \\(table)"
+        let merge = "MERGE INTO users USING \\(source)"
+        let replace = "REPLACE INTO users VALUES (\\(id))"
+        let execute = "EXECUTE \\(procedure)"
+        let cte = "WITH recent AS (SELECT id FROM events) SELECT * FROM recent WHERE id = \\(id)"
         """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+
+        let findings = try await analyze(source)
+
+        XCTAssertEqual(findings.count, 12)
+        XCTAssertEqual(
+            Set(findings.compactMap { $0.supportingContext["statementKind"] }),
+            ["SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "CREATE", "DROP", "ALTER", "TRUNCATE", "MERGE", "REPLACE", "EXECUTE"]
         )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertFalse(violations.isEmpty, "Should flag real DELETE FROM SQL with interpolation")
     }
-    
-    func testDoesNotFlagSafeParameterizedQuery() async throws {
-        let sourceCode = """
-        func fetchUser(userId: String) {
-            // Safe - using parameterized query
-            let query = "SELECT * FROM users WHERE id = ?"
-            database.execute(query, parameters: [userId])
-        }
-        
-        struct database {
-            static func execute(_ query: String, parameters: [String]) {}
-        }
-        """
-        
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = SQLInjectionPatternRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+
+    func testRecognizesStatementsAfterLeadingSQLComments() async throws {
+        let findings = try await analyze(#"""
+        let lineComment = """
+            -- tenant lookup
+            SELECT id FROM users WHERE tenant_id = \(tenantID)
+            """
+        let blockComment = """
+            /* tenant cleanup */
+            DELETE FROM sessions WHERE tenant_id = \(tenantID)
+            """
+        """#)
+
+        XCTAssertEqual(findings.count, 2)
+        XCTAssertEqual(
+            Set(findings.compactMap { $0.supportingContext["statementKind"] }),
+            ["SELECT", "DELETE"]
         )
-        
-        let violations = await rule.analyze(sourceFile, in: context)
-        
-        XCTAssertTrue(violations.isEmpty, "Should not flag parameterized queries without interpolation")
+    }
+
+    func testRejectsUnterminatedLeadingSQLComments() async throws {
+        let findings = try await analyze(#"let query = "/* SELECT id FROM users \(id)""#)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testRecognizesMultilineSQL() async throws {
+        let findings = try await analyze(#"""
+        let query = """
+            SELECT id, name
+            FROM users
+            WHERE tenant_id = \(tenantID)
+            """
+        """#)
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(findings.first?.supportingContext["statementKind"], "SELECT")
+    }
+
+    func testRecognizesRawStringInterpolation() async throws {
+        let findings = try await analyze(##"""
+        let query = #"SELECT * FROM users WHERE id = \#(id)"#
+        """##)
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(findings.first?.supportingContext["statementKind"], "SELECT")
+    }
+
+    func testConstantInterpolationStillRequiresReviewWithoutClaimingUntrustedInput() async throws {
+        let findings = try await analyze(#"let query = "SELECT * FROM users LIMIT \(10)""#)
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(findings.first?.supportingContext["inputTrustEvidence"], "unproven")
+        XCTAssertFalse(findings.first?.message.contains("untrusted") ?? true)
+    }
+
+    func testAllowsParameterizedAndConstantQueries() async throws {
+        let findings = try await analyze("""
+        let parameterized = "SELECT * FROM users WHERE id = ?"
+        let constant = "DELETE FROM sessions WHERE expired = true"
+        database.execute(parameterized, parameters: [id])
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testRejectsIncompleteSQLKeywordFragments() async throws {
+        let findings = try await analyze("""
+        let select = "SELECT \\(selection)"
+        let insert = "INSERT \\(description)"
+        let update = "UPDATE \\(status)"
+        let delete = "DELETE \\(item)"
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testRejectsInterpolatedProductProse() async throws {
+        let findings = try await analyze("""
+        let message = "Drop projects here to move them into \\(visibleTitle)."
+        let label = "Create task from capture, \\(visibleTitle)"
+        let summary = "Selected \\(count) items from the list"
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testRejectsSwiftAPINamesThatContainSQLWords() async throws {
+        let findings = try await analyze("""
+        let combined = "Combined: \\(left.union(right))"
+        let update = "Last update: \\(lastUpdate)"
+        let selection = "Selected: \\(selectedItems)"
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    private func analyze(
+        _ source: String,
+        configuration: Configuration = Configuration()
+    ) async throws -> [Violation] {
+        try await analyzeTemporarySource(
+            with: SQLInjectionPatternRule(),
+            source: source,
+            configuration: configuration
+        )
     }
 }

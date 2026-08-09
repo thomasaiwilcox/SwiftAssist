@@ -1,4 +1,5 @@
 import Foundation
+import SwiftParser
 import SwiftSyntax
 
 /// Detects force unwraps in Swift code
@@ -42,17 +43,18 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
     public override func visit(_ node: ForceUnwrapExprSyntax) -> SyntaxVisitorContinueKind {
         // Get the location from the position (skipping leading trivia for accurate line numbers)
         let location = sourceFile.location(of: node)
-        
+
         // Extract the expression being force-unwrapped
         let expression = node.expression.description.trimmingCharacters(in: .whitespaces)
-        
-        // Generate a binding name from the expression
-        let bindingName = generateBindingName(from: expression)
-        
+
+        // Derive the binding from syntax rather than rendered source. Rendered
+        // calls include their argument list and cannot be used as identifiers.
+        let bindingName = generateBindingName(from: node.expression)
+
         // Calculate the source range for the force unwrap expression
         let endLocation = sourceFile.location(for: node.endPosition)
         let range = SourceRange(start: location, end: endLocation)
-        
+
         // Build the violation with structured fixes
         var builder = ViolationBuilder(
             ruleId: "force-unwrap",
@@ -63,7 +65,7 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
         .suggestFix("Replace with optional binding: if let \(bindingName) = \(expression) { ... }")
         .severity(.error)
         .matchedConstruct(node.trimmedDescription)
-        
+
         // Add structured fix for nil-coalescing operator (simplest fix)
         let nilCoalescingFix = StructuredFix(
             title: "Use nil-coalescing operator",
@@ -75,19 +77,7 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
             ruleId: "force-unwrap"
         )
         builder = builder.addStructuredFix(nilCoalescingFix)
-        
-        // Add structured fix for optional chaining (if applicable)
-        let optionalChainingFix = StructuredFix(
-            title: "Use optional chaining",
-            kind: .replace,
-            edits: [TextEdit(range: range, newText: "\(expression)?")],
-            isPreferred: false,
-            safety: .reviewRequired,
-            description: "Replace force unwrap with optional chaining",
-            ruleId: "force-unwrap"
-        )
-        builder = builder.addStructuredFix(optionalChainingFix)
-        
+
         // Add context for the expression
         builder = builder.addContext(key: "expression", value: expression)
         builder = builder.addContext(key: "bindingName", value: bindingName)
@@ -98,44 +88,62 @@ private final class ForceUnwrapVisitor: SyntaxAnyVisitor {
         return .visitChildren
     }
 
-    /// Generate a reasonable binding name from an expression
-    private func generateBindingName(from expression: String) -> String {
-        // Remove common prefixes and clean up
-        var name = expression
-        
-        // Handle property access (e.g., "self.value" -> "value")
-        if let dotIndex = name.lastIndex(of: ".") {
-            name = String(name[name.index(after: dotIndex)...])
+    /// Generate a valid, source-derived binding name without treating an
+    /// expression's rendered arguments or operators as identifier text.
+    private func generateBindingName(from expression: ExprSyntax) -> String {
+        if let reference = expression.as(DeclReferenceExprSyntax.self),
+           let identifier = identifier(from: reference.baseName) {
+            return bindingName(from: identifier)
         }
-        
-        // Handle method calls (e.g., "getValue()" -> "value")
-        if name.hasSuffix("()") {
-            name = String(name.dropLast(2))
-            if name.hasPrefix("get") {
-                name = String(name.dropFirst(3))
-                if let first = name.first {
-                    name = first.lowercased() + name.dropFirst()
-                }
+        if let member = expression.as(MemberAccessExprSyntax.self),
+           let identifier = identifier(from: member.declName.baseName) {
+            return bindingName(from: identifier)
+        }
+        if let call = expression.as(FunctionCallExprSyntax.self) {
+            return generateBindingName(from: call.calledExpression)
+        }
+        if expression.is(SubscriptCallExprSyntax.self) {
+            return "element"
+        }
+        return "unwrappedValue"
+    }
+
+    private func identifier(from token: TokenSyntax) -> String? {
+        guard case let .identifier(identifier) = token.tokenKind,
+              identifier != "_" else {
+            return nil
+        }
+        return identifier
+    }
+
+    private func bindingName(from identifier: String) -> String {
+        var identifier = identifier
+        if identifier.hasPrefix("get"), identifier.count > 3 {
+            let suffixStart = identifier.index(identifier.startIndex, offsetBy: 3)
+            if identifier[suffixStart].isUppercase {
+                identifier = String(identifier[suffixStart...])
             }
         }
-        
-        // Handle array subscripts (e.g., "array[0]" -> "element")
-        if name.contains("[") {
-            name = "element"
+
+        let characters = Array(identifier)
+        guard characters.first?.isUppercase == true else {
+            return validatedBindingName(identifier)
         }
-        
-        // Clean up and validate as identifier
-        name = name.trimmingCharacters(in: .whitespaces)
-        guard let firstChar = name.first, firstChar.isLetter else {
-            name = "unwrappedValue"
-            return name
+        let uppercasePrefix = characters.prefix(while: \.isUppercase).count
+        let lowercaseCount: Int
+        if uppercasePrefix == characters.count ||
+            (uppercasePrefix < characters.count && !characters[uppercasePrefix].isLowercase) {
+            lowercaseCount = uppercasePrefix
+        } else {
+            lowercaseCount = max(1, uppercasePrefix - 1)
         }
-        
-        // Ensure it starts with lowercase
-        if let first = name.first, first.isUppercase {
-            name = first.lowercased() + name.dropFirst()
-        }
-        
-        return name
+        let candidate = characters.enumerated().map { index, character in
+            index < lowercaseCount ? String(character).lowercased() : String(character)
+        }.joined()
+        return validatedBindingName(candidate)
+    }
+
+    private func validatedBindingName(_ candidate: String) -> String {
+        candidate.isValidSwiftIdentifier(for: .variableName) ? candidate : "unwrappedValue"
     }
 }

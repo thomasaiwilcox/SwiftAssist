@@ -6,6 +6,7 @@ struct CLIAnalysisRuntimeOverrides {
     let baselinePath: String?
     let semanticMode: String?
     let semanticStrict: Bool
+    let semanticBuildPath: String?
     let requiredCapabilities: String?
     let compilerEvidence: String?
     let projectEvidence: String?
@@ -16,6 +17,7 @@ struct CLIAnalysisRuntimeOverrides {
         baselinePath: String? = nil,
         semanticMode: String? = nil,
         semanticStrict: Bool = false,
+        semanticBuildPath: String? = nil,
         requiredCapabilities: String? = nil,
         compilerEvidence: String? = nil,
         projectEvidence: String? = nil,
@@ -25,6 +27,7 @@ struct CLIAnalysisRuntimeOverrides {
         self.baselinePath = baselinePath
         self.semanticMode = semanticMode
         self.semanticStrict = semanticStrict
+        self.semanticBuildPath = semanticBuildPath
         self.requiredCapabilities = requiredCapabilities
         self.compilerEvidence = compilerEvidence
         self.projectEvidence = projectEvidence
@@ -78,6 +81,7 @@ enum CLIAnalysisConfigurationResolver {
             semanticStrict: overrides.semanticStrict || capabilitySemanticMode != nil
                 ? true
                 : base.semanticStrict,
+            semanticBuildPath: overrides.semanticBuildPath ?? base.semanticBuildPath,
             perRuleSemanticModes: base.perRuleSemanticModes,
             perRuleSemanticStrict: base.perRuleSemanticStrict,
             requiredCapabilities: requiredCapabilities,

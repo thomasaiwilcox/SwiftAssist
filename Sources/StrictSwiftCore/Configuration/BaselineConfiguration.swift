@@ -25,7 +25,15 @@ public struct BaselineConfiguration: Codable, Equatable, Sendable {
 
     /// Load baseline from file
     public static func load(from url: URL) throws -> BaselineConfiguration {
-        let data = try Data(contentsOf: url)
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.evidenceOrState
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw BaselineError.documentTooLarge(StructuredDocumentLimits.evidenceOrState)
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let baseline = try decoder.decode(BaselineConfiguration.self, from: data)
@@ -90,6 +98,7 @@ public struct BaselineConfiguration: Codable, Equatable, Sendable {
 public enum BaselineError: Error, LocalizedError, Equatable {
     case unsupportedSchemaVersion(Int)
     case unknownRuleIdentifier(String)
+    case documentTooLarge(Int)
 
     public var errorDescription: String? {
         switch self {
@@ -97,6 +106,8 @@ public enum BaselineError: Error, LocalizedError, Equatable {
             return "Unsupported baseline schema \(version). StrictSwift v2 requires schemaVersion 2."
         case .unknownRuleIdentifier(let identifier):
             return "Baseline contains unknown v2 rule ID '\(identifier)'. Regenerate or migrate the baseline."
+        case .documentTooLarge(let maximumBytes):
+            return "Baseline document exceeds the \(maximumBytes)-byte limit."
         }
     }
 }
@@ -232,6 +243,15 @@ struct ViolationBaselineIndex {
         let fingerprint = ViolationFingerprint(violation: violation, projectRoot: projectRoot)
         if let identity = fingerprint.structuralIdentity,
            structuralIdentities.contains(identity) {
+            return true
+        }
+        if let legacyStableId = violation.legacyStructuralStableId,
+           structuralIdentities.contains(StructuralBaselineIdentity(
+               ruleId: fingerprint.ruleId,
+               file: fingerprint.file,
+               stableId: legacyStableId,
+               sourceRole: fingerprint.sourceRole
+           )) {
             return true
         }
         return legacyIdentities.contains(fingerprint.legacyIdentity)

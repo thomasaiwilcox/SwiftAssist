@@ -1,120 +1,143 @@
+import Foundation
 import SwiftSyntax
 
-/// Rule that detects swallowed errors (empty catch blocks or catch blocks that only log)
-/// SAFETY: @unchecked Sendable is safe because the rule is stateless.
-public final class SwallowedErrorRule: Rule, @unchecked Sendable {
-    public var id: String { "swallowed-error" }
-    public var name: String { "Swallowed Error" }
-    public var description: String { "Detects empty catch blocks or catch blocks that only log errors without handling them" }
-    public var category: RuleCategory { .safety }
-    public var defaultSeverity: DiagnosticSeverity { .warning }
-    public var enabledByDefault: Bool { true }
+/// Reports catch clauses that discard an error without visible recovery or rationale.
+public final class SwallowedErrorRule: Rule {
+    public static let version = "1.1.0"
+
+    public let id = "swallowed-error"
+    public let name = "Swallowed Error"
+    public let description =
+        "Reports unexplained empty and logging-only catch blocks for control-flow review"
+    public let category = RuleCategory.safety
+    public let defaultSeverity = DiagnosticSeverity.warning
+    public let enabledByDefault = true
 
     public init() {}
 
     public func analyze(_ sourceFile: SourceFile, in context: AnalysisContext) async -> [Violation] {
-        let visitor = SwallowedErrorVisitor(sourceFile: sourceFile)
+        let configuration = context.configuration.configuration(for: id, sourceFile: sourceFile)
+        guard context.configuration.shouldAnalyze(ruleId: id, sourceFile: sourceFile),
+              configuration.enabled else { return [] }
+
+        let visitor = SwallowedErrorVisitor(
+            sourceFile: sourceFile,
+            severity: configuration.severity
+        )
         visitor.walk(sourceFile.tree)
         return visitor.violations
     }
 }
 
 private final class SwallowedErrorVisitor: SyntaxVisitor {
-    let sourceFile: SourceFile
-    var violations: [Violation] = []
+    private static let directLoggingFunctions: Set<String> = [
+        "NSLog", "debugPrint", "os_log", "print",
+    ]
+    private static let loggingMemberNames: Set<String> = [
+        "critical", "debug", "error", "fault", "info", "log", "notice", "trace", "warning",
+    ]
+    private static let rationaleMarkers = [
+        "best-effort", "expected", "ignore", "ignored", "intentional", "safe to discard",
+        "safe to ignore",
+    ]
 
-    init(sourceFile: SourceFile) {
+    private let sourceFile: SourceFile
+    private let severity: DiagnosticSeverity
+    private(set) var violations: [Violation] = []
+
+    init(sourceFile: SourceFile, severity: DiagnosticSeverity) {
         self.sourceFile = sourceFile
+        self.severity = severity
         super.init(viewMode: .sourceAccurate)
     }
 
     override func visit(_ node: CatchClauseSyntax) -> SyntaxVisitorContinueKind {
         let statements = node.body.statements
-        
-        // Check for empty catch block
         if statements.isEmpty {
-            // A typed/pattern catch explicitly acknowledges an expected error,
-            // and a comment can document a deliberate best-effort boundary.
-            // Neither is an unexplained silent swallow.
-            if !node.catchItems.isEmpty || hasExplanatoryComment(node) {
+            guard node.catchItems.isEmpty, explanatoryRationale(in: node) == nil else {
                 return .visitChildren
             }
-
-            var builder = ViolationBuilder(
-                ruleId: "swallowed-error",
-                category: .safety,
-                location: sourceFile.location(of: node)
-            )
-            .message("Empty catch block swallows errors silently")
-            .suggestFix("Handle the error, log it, or rethrow it")
-            .severity(.warning)
-            
-            // Auto-fix
-            builder = builder.addStructuredFix(
-                title: "Add TODO comment",
-                kind: .refactor
-            ) { fix in
-                // Insert inside the block
-                fix.addEdit(TextEdit.insert(
-                    at: sourceFile.location(endOf: node.body.leftBrace), 
-                    text: "\n    // TODO: Handle error"
-                ))
-            }
-            
-            violations.append(builder.build())
+            violations.append(makeViolation(
+                for: node,
+                catchKind: "empty",
+                statementCount: 0,
+                message: "Unexplained empty catch block discards the caught error",
+                suggestion: "Handle or rethrow the error, or document why discarding this specific failure is safe"
+            ))
             return .visitChildren
         }
-        
-        // Check for catch block that only prints/logs
-        // Heuristic: if all statements are print() or logger calls, and no return/throw/fatalError
-        if areAllStatementsLogging(statements) {
-             violations.append(
-                ViolationBuilder(
-                    ruleId: "swallowed-error",
-                    category: .safety,
-                    location: sourceFile.location(of: node)
-                )
-                .message("Catch block only logs error but continues execution")
-                .suggestFix("Consider returning, throwing, or handling the error state")
-                .severity(.warning)
-                .build()
-            )
-        }
 
+        guard explanatoryRationale(in: node) == nil,
+              statements.allSatisfy(isLoggingStatement) else {
+            return .visitChildren
+        }
+        violations.append(makeViolation(
+            for: node,
+            catchKind: "logging-only",
+            statementCount: statements.count,
+            message: "Catch block only logs the error; subsequent control flow is not visibly resolved",
+            suggestion: "Verify continuation is safe, then recover, return, rethrow, or document the intentional boundary"
+        ))
         return .visitChildren
     }
 
-    private func hasExplanatoryComment(_ node: CatchClauseSyntax) -> Bool {
-        let body = node.body.description
-        return body.contains("//") || body.contains("/*")
+    private func makeViolation(
+        for node: CatchClauseSyntax,
+        catchKind: String,
+        statementCount: Int,
+        message: String,
+        suggestion: String
+    ) -> Violation {
+        ViolationBuilder(
+            ruleId: "swallowed-error",
+            category: .safety,
+            location: sourceFile.location(of: node)
+        )
+        .message(message)
+        .suggestFix(suggestion)
+        .severity(severity)
+        .matchedConstruct(node.trimmedDescription)
+        .addSupportingContext(key: "catchKind", value: catchKind)
+        .addSupportingContext(key: "statementCount", value: String(statementCount))
+        .addSupportingContext(key: "errorDisposition", value: "unproven")
+        .addSupportingContext(key: "transformationAuthority", value: "control-flow-specific-review")
+        .build()
     }
-    
-    private func areAllStatementsLogging(_ statements: CodeBlockItemListSyntax) -> Bool {
-        for stmt in statements {
-            if isControlFlow(stmt.item) { return false }
-            
-            if let exprStmt = stmt.item.as(ExpressionStmtSyntax.self) {
-                if !isLoggingCall(exprStmt.expression) { return false }
-            } else {
-                // Any other statement type (declaration, loop, if, etc.) means it's doing logic
-                return false
+
+    private func isLoggingStatement(_ statement: CodeBlockItemSyntax) -> Bool {
+        let expression = statement.item.as(ExprSyntax.self)
+            ?? statement.item.as(ExpressionStmtSyntax.self)?.expression
+        guard let call = expression?.as(FunctionCallExprSyntax.self) else {
+            return false
+        }
+
+        if let reference = call.calledExpression.as(DeclReferenceExprSyntax.self) {
+            return Self.directLoggingFunctions.contains(reference.baseName.text)
+        }
+        if let member = call.calledExpression.as(MemberAccessExprSyntax.self) {
+            return Self.loggingMemberNames.contains(member.declName.baseName.text)
+        }
+        return false
+    }
+
+    private func explanatoryRationale(in node: CatchClauseSyntax) -> String? {
+        for token in node.body.tokens(viewMode: .sourceAccurate) {
+            for piece in token.leadingTrivia + token.trailingTrivia {
+                let comment: String
+                switch piece {
+                case .lineComment(let text),
+                     .docLineComment(let text),
+                     .blockComment(let text),
+                     .docBlockComment(let text):
+                    comment = text.lowercased()
+                default:
+                    continue
+                }
+                if Self.rationaleMarkers.contains(where: comment.contains) {
+                    return comment
+                }
             }
         }
-        return true
-    }
-    
-    private func isControlFlow(_ item: CodeBlockItemSyntax.Item) -> Bool {
-        return item.is(ReturnStmtSyntax.self) || 
-               item.is(ThrowStmtSyntax.self) ||
-               item.is(BreakStmtSyntax.self) ||
-               item.is(ContinueStmtSyntax.self)
-    }
-    
-    private func isLoggingCall(_ expr: ExprSyntax) -> Bool {
-        guard let call = expr.as(FunctionCallExprSyntax.self) else { return false }
-        let name = call.calledExpression.trimmedDescription
-        
-        let loggingNames = ["print", "debugPrint", "NSLog", "os_log", "Logger", "log", "info", "warning", "error", "debug"]
-        return loggingNames.contains { name.contains($0) }
+        return nil
     }
 }

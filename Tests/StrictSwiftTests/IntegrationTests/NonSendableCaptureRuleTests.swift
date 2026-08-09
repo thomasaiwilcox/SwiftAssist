@@ -1,6 +1,5 @@
 import XCTest
 @testable import SwiftAssistCore
-import Foundation
 
 final class NonSendableCaptureRuleTests: XCTestCase {
 
@@ -22,22 +21,8 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = NonSendableCaptureRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify violations
-        XCTAssertGreaterThan(violations.count, 0)
-
-        // Check violation
-        let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "non-sendable-capture")
-        XCTAssertEqual(firstViolation.category, .concurrency)
-        XCTAssertEqual(firstViolation.severity, .error)
-        XCTAssertTrue(firstViolation.message.contains("UIView"))
+        let violations = try await analyze(source)
+        try assertFirstViolation(violations, messageContains: "UIView")
     }
 
     func testNonSendableCaptureRuleIgnoresSendableTypes() async throws {
@@ -62,12 +47,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = NonSendableCaptureRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         // Verify no violations (Sendable types should be safe)
         XCTAssertEqual(violations.count, 0)
@@ -89,22 +69,8 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = NonSendableCaptureRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify violations
-        XCTAssertGreaterThan(violations.count, 0)
-
-        // Check violation
-        let firstViolation = violations[0]
-        XCTAssertEqual(firstViolation.ruleId, "non-sendable-capture")
-        XCTAssertEqual(firstViolation.category, .concurrency)
-        XCTAssertEqual(firstViolation.severity, .error)
-        XCTAssertTrue(firstViolation.message.contains("non-Sendable"))
+        let violations = try await analyze(source)
+        try assertFirstViolation(violations, messageContains: "non-Sendable")
     }
 
     func testNonSendableCaptureRuleDifferentContexts() async throws {
@@ -139,12 +105,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = NonSendableCaptureRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         // Should detect multiple non-Sendable captures
         XCTAssertGreaterThan(violations.count, 0)
@@ -174,12 +135,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = NonSendableCaptureRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         // Verify location
         XCTAssertGreaterThan(violations.count, 0)
@@ -208,12 +164,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = NonSendableCaptureRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         // Should detect multiple non-Sendable types
         XCTAssertGreaterThan(violations.count, 0)
@@ -242,12 +193,7 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
         """
 
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = NonSendableCaptureRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
+        let violations = try await analyze(source)
 
         XCTAssertGreaterThan(violations.count, 0)
         for violation in violations {
@@ -255,26 +201,24 @@ final class NonSendableCaptureRuleTests: XCTestCase {
         }
     }
 
-    // MARK: - Helper Methods
-
-    private func createSourceFile(content: String, filename: String) throws -> SourceFile {
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
-        try content.write(to: fileURL, atomically: true, encoding: .utf8)
-
-        // Register cleanup
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-
-        return try SourceFile(url: fileURL)
+    private func analyze(_ source: String) async throws -> [Violation] {
+        try await analyzeTemporarySource(
+            with: NonSendableCaptureRule(),
+            source: source,
+            configuration: .default
+        )
     }
 
-    private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
-        let configuration = Configuration.default
-        let projectRoot = FileManager.default.temporaryDirectory
-        let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
-        context.addSourceFile(sourceFile)
-        return context
+    private func assertFirstViolation(
+        _ violations: [Violation],
+        messageContains expectedMessage: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let violation = try XCTUnwrap(violations.first, file: file, line: line)
+        XCTAssertEqual(violation.ruleId, "non-sendable-capture", file: file, line: line)
+        XCTAssertEqual(violation.category, .concurrency, file: file, line: line)
+        XCTAssertEqual(violation.severity, .error, file: file, line: line)
+        XCTAssertTrue(violation.message.contains(expectedMessage), file: file, line: line)
     }
 }

@@ -27,10 +27,15 @@ struct DuplicationPacketBuilder {
         let regions = candidates.map(makeRegion)
         let differences = describeDifferences(candidates)
         let sharedContractWitness = isSharedContractWitness(candidates: candidates, match: match)
+        let renamedTestScaffolding = isRenamedTestScaffolding(
+            candidates: candidates,
+            match: match
+        )
         let cautions = cautionSignals(
             candidates: candidates,
             match: match,
-            sharedContractWitness: sharedContractWitness
+            sharedContractWitness: sharedContractWitness,
+            renamedTestScaffolding: renamedTestScaffolding
         )
         let limitations = limitationSignals(
             candidateCount: candidates.count,
@@ -65,7 +70,8 @@ struct DuplicationPacketBuilder {
                 confidence: confidence.value,
                 differences: differences,
                 cautions: cautions,
-                sharedContractWitness: sharedContractWitness
+                sharedContractWitness: sharedContractWitness,
+                renamedTestScaffolding: renamedTestScaffolding
             ),
             validationGuidance: [
                 "Run tests covering every enclosing symbol before and after extraction.",
@@ -140,12 +146,18 @@ struct DuplicationPacketBuilder {
     private func cautionSignals(
         candidates: [Candidate],
         match: Match,
-        sharedContractWitness: Bool
+        sharedContractWitness: Bool,
+        renamedTestScaffolding: Bool
     ) -> [String] {
         var cautions: [String] = []
         if sharedContractWitness {
             cautions.append(
                 "Occurrences implement the same inherited contract witness; structural similarity may be required interface scaffolding."
+            )
+        }
+        if renamedTestScaffolding {
+            cautions.append(
+                "Identifier-renamed regions belong to separate test entry points; repeated arrange/act/assert scaffolding is expected."
             )
         }
         if Set(candidates.map(\.effects)).count > 1 {
@@ -187,9 +199,10 @@ struct DuplicationPacketBuilder {
         confidence: Double,
         differences: [DuplicationDifference],
         cautions: [String],
-        sharedContractWitness: Bool
+        sharedContractWitness: Bool,
+        renamedTestScaffolding: Bool
     ) -> DuplicationRecommendation {
-        if sharedContractWitness {
+        if sharedContractWitness || renamedTestScaffolding {
             return .likelyIntentional
         }
         if !cautions.isEmpty && confidence < 0.86 {
@@ -199,6 +212,15 @@ struct DuplicationPacketBuilder {
             return .reviewParameterization
         }
         return .reviewExtraction
+    }
+
+    private func isRenamedTestScaffolding(
+        candidates: [Candidate],
+        match: Match
+    ) -> Bool {
+        match.classification == .renamed && candidates.allSatisfy {
+            $0.role == .test && $0.isTestEntryPoint
+        }
     }
 
     private func isSharedContractWitness(candidates: [Candidate], match: Match) -> Bool {

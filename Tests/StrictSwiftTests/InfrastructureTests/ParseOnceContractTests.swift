@@ -10,7 +10,7 @@ final class ParseOnceContractTests: XCTestCase {
             // Recomposition parses Package.swift, not an analyzed source file.
             "Cohesion/RecompositionTopology.swift",
             // Verification parses newly rendered shadow-workspace output.
-            "Cohesion/RecompositionVerification.swift",
+            "Cohesion/RecompositionVerificationWorkspace.swift",
             // Transformation verification parses newly rendered candidate output.
             "Transformation/TransformationEngine.swift",
             // Syntax recipe support validates newly synthesized declarations.

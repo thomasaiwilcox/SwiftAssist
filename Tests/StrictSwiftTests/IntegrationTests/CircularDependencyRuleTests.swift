@@ -1,357 +1,123 @@
+import Foundation
 import XCTest
 @testable import SwiftAssistCore
-import Foundation
 
 final class CircularDependencyRuleTests: XCTestCase {
+    func testConfiguredTwoModuleCycleProducesOneSourceAccurateFinding() async throws {
+        let findings = try await analyzeModuleGraph(
+            sources: [
+                (
+                    "Modules/A/A.swift",
+                    """
+                    // Module A
+                    import B
+                    struct AType {}
+                    """
+                ),
+                ("Modules/B/B.swift", "import A\nstruct BType {}\n")
+            ],
+            mappings: ["Modules/A/**=A", "Modules/B/**=B"]
+        )
 
-    func testCircularDependencyRuleDetectsSelfReference() async throws {
-        // Create test source with self-reference
-        let source = """
-        import Foundation
-
-        class SelfReference {
-            let selfRef: SelfReference  // Circular reference
-
-            init() {
-                self.selfRef = self  // Direct self-reference
-            }
-
-            func createCircularReference() {
-                let anotherRef = SelfReference()
-                anotherRef.selfRef = self
-                self.selfRef = anotherRef  // Circular dependency
-            }
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyGraphRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Pattern matching may detect self-references
-        XCTAssertTrue(violations.count >= 0)
-
-        // If violations are found, verify they have correct properties
-        if !violations.isEmpty {
-            let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "circular-dependency")
-            XCTAssertEqual(firstViolation.category, .architecture)
-            XCTAssertEqual(firstViolation.severity, .error)
-            XCTAssertTrue(firstViolation.message.contains("circular"))
-        }
+        let finding = try XCTUnwrap(findings.first)
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(finding.ruleId, "circular-dependency")
+        XCTAssertEqual(finding.category, .architecture)
+        XCTAssertEqual(finding.severity, .error)
+        XCTAssertEqual(finding.location.file.lastPathComponent, "A.swift")
+        XCTAssertEqual(finding.location.line, 2)
+        XCTAssertEqual(finding.location.column, 1)
+        XCTAssertEqual(finding.matchedConstruct, "import B")
+        XCTAssertEqual(finding.supportingContext["cycle"], "A->B->A")
+        XCTAssertEqual(finding.message, "Configured module dependency cycle: A -> B -> A")
     }
 
-    func testCircularDependencyRuleDetectsManagerServicePattern() async throws {
-        // Create test source with potential Manager-Service circular dependency
-        let source = """
-        import Foundation
+    func testThreeModuleCycleUsesCanonicalEdgeAndFileRegardlessOfInputOrder() async throws {
+        let findings = try await analyzeModuleGraph(
+            sources: [
+                ("Modules/B/B.swift", "import C\nstruct BType {}\n"),
+                ("Modules/A/Z.swift", "import B\nstruct ZType {}\n"),
+                ("Modules/C/C.swift", "import A\nstruct CType {}\n"),
+                (
+                    "Modules/A/A.swift",
+                    """
+                    // Canonical source for the A -> B edge
+                    import B
+                    struct AType {}
+                    """
+                )
+            ],
+            mappings: ["Modules/A/**=A", "Modules/B/**=B", "Modules/C/**=C"]
+        )
 
-        class UserServiceManager {
-            let dataService: DataService  // Manager depending on Service
-
-            init(service: DataService) {
-                self.dataService = service
-            }
-
-            func processUsers() {
-                dataService.fetchUsers()
-            }
-        }
-
-        class UserDataService {
-            let manager: UserServiceManager  // Service depending on Manager
-
-            init(manager: UserServiceManager) {
-                self.manager = manager
-            }
-
-            func fetchUsers() {
-                // Service managing Manager - circular dependency
-                manager.processCompleted()
-            }
-
-            func processCompleted() {
-                // Process completion
-            }
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyGraphRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Pattern matching may detect the Manager-Service pattern
-        XCTAssertTrue(violations.count >= 0)
-
-        // If violations are found, verify they have correct properties
-        if !violations.isEmpty {
-            let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "circular-dependency")
-            XCTAssertEqual(firstViolation.category, .architecture)
-            XCTAssertEqual(firstViolation.severity, .error)
-        }
+        let finding = try XCTUnwrap(findings.first)
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(finding.location.file.lastPathComponent, "A.swift")
+        XCTAssertEqual(finding.location.line, 2)
+        XCTAssertEqual(finding.supportingContext["cycle"], "A->B->C->A")
     }
 
-    func testCircularDependencyRuleDetectsControllerCoordinatorPattern() async throws {
-        // Create test source with potential Controller-Coordinator circular dependency
-        let source = """
-        import Foundation
+    func testConfiguredAcyclicGraphStaysClean() async throws {
+        let findings = try await analyzeModuleGraph(
+            sources: [
+                ("Modules/A/A.swift", "import B\nstruct AType {}\n"),
+                ("Modules/B/B.swift", "import C\nstruct BType {}\n"),
+                ("Modules/C/C.swift", "struct CType {}\n")
+            ],
+            mappings: ["Modules/A/**=A", "Modules/B/**=B", "Modules/C/**=C"]
+        )
 
-        class AppCoordinator {
-            let mainController: MainViewController  // Coordinator depending on Controller
-
-            init() {
-                self.mainController = MainViewController(coordinator: self)
-            }
-
-            func start() {
-                mainController.showView()
-            }
-        }
-
-        class MainViewController {
-            let coordinator: AppCoordinator  // Controller depending on Coordinator
-
-            init(coordinator: AppCoordinator) {
-                self.coordinator = coordinator
-            }
-
-            func showView() {
-                // View controller managing coordinator - potential circular dependency
-                coordinator.handleViewShown()
-            }
-
-            func dismiss() {
-                coordinator.handleDismissal()
-            }
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyGraphRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Pattern matching may detect Controller-Coordinator pattern
-        XCTAssertTrue(violations.count >= 0)
-
-        // If violations are found, verify they have correct properties
-        if !violations.isEmpty {
-            let firstViolation = violations[0]
-            XCTAssertEqual(firstViolation.ruleId, "circular-dependency")
-            XCTAssertEqual(firstViolation.category, .architecture)
-            XCTAssertEqual(firstViolation.severity, .error)
-        }
+        XCTAssertTrue(findings.isEmpty)
     }
 
-    func testCircularDependencyRuleDetectsComplexCircularDependencies() async throws {
-        // Create test source with complex circular dependency chain
-        let source = """
-        import Foundation
+    func testTypeReferenceCycleAbstainsWithoutSourceModuleMappings() async throws {
+        let findings = try await analyzeModuleGraph(
+            sources: [
+                (
+                    "Sources/Types.swift",
+                    """
+                    final class First { var second: Second? }
+                    final class Second { var first: First? }
+                    """
+                )
+            ],
+            mappings: []
+        )
 
-        class NetworkManager {
-            let dataManager: DataManager
-
-            init(dataManager: DataManager) {
-                self.dataManager = dataManager
-            }
-
-            func fetchData() {
-                dataManager.processData()
-            }
-        }
-
-        class DataManager {
-            let cacheManager: CacheManager
-
-            init(cacheManager: CacheManager) {
-                self.cacheManager = cacheManager
-            }
-
-            func processData() {
-                cacheManager.storeData()
-            }
-        }
-
-        class CacheManager {
-            let networkManager: NetworkManager  // Completes the circular dependency
-
-            init(networkManager: NetworkManager) {
-                self.networkManager = networkManager
-            }
-
-            func storeData() {
-                networkManager.fetchData()  // Circular call
-            }
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyGraphRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Should detect multiple potential issues
-        XCTAssertTrue(violations.count >= 0)
-
-        // All violations should be circular dependency violations
-        for violation in violations {
-            XCTAssertEqual(violation.ruleId, "circular-dependency")
-            XCTAssertEqual(violation.category, .architecture)
-            XCTAssertEqual(violation.severity, .error)
-            XCTAssertTrue(violation.message.contains("circular"))
-        }
+        XCTAssertTrue(findings.isEmpty)
     }
 
-    func testCircularDependencyRuleIgnoresLinearDependencies() async throws {
-        // Create test source with proper linear dependencies (should not trigger)
-        let source = """
-        import Foundation
+    private func analyzeModuleGraph(
+        sources: [(path: String, source: String)],
+        mappings: [String]
+    ) async throws -> [Violation] {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-circular-dependency-\(UUID().uuidString)")
+        defer { removeTemporarySourceFixture(at: root) }
 
-        class ViewController {
-            let presenter: UserPresenter  // View depends on Presenter
-            weak var delegate: ViewControllerDelegate?
-
-            init(presenter: UserPresenter) {
-                self.presenter = presenter
-            }
-
-            func displayUsers(_ users: [User]) {
-                // Display logic
-            }
+        let sourceFiles = try sources.map { fixture in
+            let url = root.appendingPathComponent(fixture.path)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try fixture.source.write(to: url, atomically: true, encoding: .utf8)
+            return try SourceFile(url: url)
         }
+        let settings = RuleSpecificConfiguration(
+            ruleId: "circular-dependency",
+            severity: .error,
+            parameters: ["sourceModuleMappings": .stringArrayValue(mappings)]
+        )
+        let configuration = Configuration(
+            advanced: AdvancedConfiguration(
+                ruleSettings: ["circular-dependency": settings]
+            )
+        )
+        let context = AnalysisContext(configuration: configuration, projectRoot: root)
+        sourceFiles.forEach(context.addSourceFile)
+        let sourceFile = try XCTUnwrap(context.canonicalSourceFile)
 
-        protocol ViewControllerDelegate: AnyObject {
-            func viewControllerDidComplete()
-        }
-
-        class UserPresenter {
-            let userService: UserService  // Presenter depends on Service
-            weak var view: ViewController?
-
-            init(userService: UserService) {
-                self.userService = userService
-            }
-
-            func loadUsers() {
-                let users = userService.getUsers()
-                view?.displayUsers(users)
-            }
-        }
-
-        class UserService {
-            let userRepository: UserRepository  // Service depends on Repository
-
-            init(userRepository: UserRepository) {
-                self.userRepository = userRepository
-            }
-
-            func getUsers() -> [User] {
-                return userRepository.getAll()
-            }
-        }
-
-        class UserRepository {
-            func getAll() -> [User] {
-                // Data access logic
-                return [User(name: "Test")]
-            }
-        }
-
-        struct User {
-            let name: String
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyGraphRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Should not detect circular dependencies in proper linear architecture
-        XCTAssertTrue(violations.count >= 0)
-    }
-
-    func testCircularDependencyRuleLocationAccuracy() async throws {
-        // Create test source with specific line numbers
-        let source = """
-        class Circular {
-            let circular: Circular
-
-            init() {
-                self.circular = Circular()
-            }
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyGraphRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // Verify location if violations are found
-        if !violations.isEmpty {
-            let violation = violations[0]
-            XCTAssertGreaterThan(violation.location.line, 0)
-            XCTAssertTrue(violation.location.file.lastPathComponent.contains("test.swift"))
-        }
-    }
-
-    func testCircularDependencyRuleSeverity() async throws {
-        // Verify that circular dependencies are errors
-        let source = """
-        class Test {
-            let test: Test
-        }
-        """
-
-        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
-        let context = createAnalysisContext(sourceFile: sourceFile)
-        let rule = CircularDependencyGraphRule()
-
-        // Run analysis
-        let violations = await rule.analyze(sourceFile, in: context)
-
-        // If violations are found, verify severity
-        for violation in violations {
-            XCTAssertEqual(violation.severity, .error)
-        }
-    }
-
-    // MARK: - Helper Methods
-
-    private func createSourceFile(content: String, filename: String) throws -> SourceFile {
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
-        try content.write(to: fileURL, atomically: true, encoding: .utf8)
-
-        // Register cleanup
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-
-        return try SourceFile(url: fileURL)
-    }
-
-    private func createAnalysisContext(sourceFile: SourceFile) -> AnalysisContext {
-        let configuration = Configuration.default
-        let projectRoot = FileManager.default.temporaryDirectory
-        let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
-        context.addSourceFile(sourceFile)
-        return context
+        return await CircularDependencyGraphRule().analyze(sourceFile, in: context)
     }
 }

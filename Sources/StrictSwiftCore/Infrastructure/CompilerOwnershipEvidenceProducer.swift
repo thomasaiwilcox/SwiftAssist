@@ -131,6 +131,27 @@ public struct CompilerOwnershipNormalizedArtifact: Codable, Sendable {
 }
 
 public enum CompilerOwnershipEvidenceProducer {
+    private static let generationSpecJSONKeys: Set<String> = [
+        "schema", "format", "producer", "invocations",
+    ]
+    private static let generationInvocationJSONKeys: Set<String> = [
+        "id", "moduleName", "compilerVersion", "toolchainIdentity", "targetTriple",
+        "optimisationMode", "wholeModule", "argumentsArtifact", "ownershipArtifact",
+        "producerVersion", "normalisationVersion", "completed", "factsComplete",
+        "sources", "importedModuleIdentities",
+    ]
+    private static let normalizedArtifactJSONKeys: Set<String> = [
+        "schema", "format", "invocationId", "functions", "facts",
+    ]
+    private static let normalizedFunctionJSONKeys: Set<String> = [
+        "identity", "declarationUSR", "factKinds",
+    ]
+    private static let normalizedFactJSONKeys: Set<String> = [
+        "invocationId", "functionIdentity", "declarationUSR", "factKind",
+        "siteIdentity", "file", "line", "column", "inliningContext",
+        "specialisationContext", "supportingContext",
+    ]
+
     public static func loadSpec(
         from url: URL
     ) throws -> CompilerOwnershipEvidenceGenerationSpec {
@@ -138,13 +159,13 @@ public enum CompilerOwnershipEvidenceProducer {
         let object = try object(data, label: "generation spec")
         try rejectUnknown(
             object,
-            allowed: ["schema", "format", "producer", "invocations"],
+            allowed: generationSpecJSONKeys,
             path: "spec"
         )
         for (index, invocation) in (object["invocations"] as? [[String: Any]] ?? []).enumerated() {
             try rejectUnknown(
                 invocation,
-                allowed: ["id", "moduleName", "compilerVersion", "toolchainIdentity", "targetTriple", "optimisationMode", "wholeModule", "argumentsArtifact", "ownershipArtifact", "producerVersion", "normalisationVersion", "completed", "factsComplete", "sources", "importedModuleIdentities"],
+                allowed: generationInvocationJSONKeys,
                 path: "spec.invocations[\(index)]"
             )
         }
@@ -241,20 +262,20 @@ public enum CompilerOwnershipEvidenceProducer {
         let object = try object(data, label: "normalized ownership artifact")
         try rejectUnknown(
             object,
-            allowed: ["schema", "format", "invocationId", "functions", "facts"],
+            allowed: normalizedArtifactJSONKeys,
             path: "artifact"
         )
         for (index, function) in (object["functions"] as? [[String: Any]] ?? []).enumerated() {
             try rejectUnknown(
                 function,
-                allowed: ["identity", "declarationUSR", "factKinds"],
+                allowed: normalizedFunctionJSONKeys,
                 path: "artifact.functions[\(index)]"
             )
         }
         for (index, fact) in (object["facts"] as? [[String: Any]] ?? []).enumerated() {
             try rejectUnknown(
                 fact,
-                allowed: ["invocationId", "functionIdentity", "declarationUSR", "factKind", "siteIdentity", "file", "line", "column", "inliningContext", "specialisationContext", "supportingContext"],
+                allowed: normalizedFactJSONKeys,
                 path: "artifact.facts[\(index)]"
             )
         }
@@ -284,7 +305,10 @@ public enum CompilerOwnershipEvidenceProducer {
     }
 
     private static func read(_ url: URL) throws -> Data {
-        guard let data = try? Data(contentsOf: url), data.count <= 64 * 1_024 * 1_024 else {
+        guard let data = try? BoundedFileReader.read(
+            from: url,
+            maximumBytes: 64 * 1_024 * 1_024
+        ) else {
             throw EvidenceProductionError.invalidSpec("input is unreadable or exceeds 64 MiB: '\(url.path)'")
         }
         return data

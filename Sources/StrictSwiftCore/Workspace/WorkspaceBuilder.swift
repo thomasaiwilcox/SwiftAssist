@@ -159,16 +159,16 @@ public struct WorkspaceLoader: Sendable {
             "\($0.path)|\($0.target ?? "")|\($0.module)|\($0.sourceRole.rawValue)|\($0.classificationSource.rawValue)"
         }
         let packageManifest = root.appendingPathComponent("Package.swift")
-        if let packageData = try? Data(contentsOf: packageManifest) {
-            topologyLines.append("Package.swift|\(SHA256Digest.hexDigest(packageData))")
+        if let packageDigest = try? SHA256Digest.hexDigest(contentsOf: packageManifest) {
+            topologyLines.append("Package.swift|\(packageDigest)")
         }
         for path in [
             ".swiftassist/representations.yml", ".swiftassist/representations.yaml",
             ".strictswift/representations.yml", ".strictswift/representations.yaml",
         ] {
             let registryURL = root.appendingPathComponent(path)
-            if let registryData = try? Data(contentsOf: registryURL) {
-                topologyLines.append("\(path)|\(SHA256Digest.hexDigest(registryData))")
+            if let registryDigest = try? SHA256Digest.hexDigest(contentsOf: registryURL) {
+                topologyLines.append("\(path)|\(registryDigest)")
                 break
             }
         }

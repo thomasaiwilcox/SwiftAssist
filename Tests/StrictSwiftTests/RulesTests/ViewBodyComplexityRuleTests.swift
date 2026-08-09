@@ -3,7 +3,7 @@ import Foundation
 @testable import SwiftAssistCore
 
 final class ViewBodyComplexityRuleTests: XCTestCase {
-    
+
     /// Test that the rule detects complex view bodies
     func testDetectsComplexBody() async throws {
         // Using a simpler example with at least 11 decision points to exceed default threshold of 10
@@ -24,25 +24,13 @@ final class ViewBodyComplexityRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = ViewBodyComplexityRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(with: ViewBodyComplexityRule(), source: source)
+
         XCTAssertGreaterThan(violations.count, 0, "Should detect complex body with 11 decision points exceeding threshold of 10")
         XCTAssertTrue(violations.contains { $0.message.contains("complexity") })
     }
-    
+
     /// Test that the rule allows simple view bodies
     func testAllowsSimpleBody() async throws {
         let source = """
@@ -55,21 +43,9 @@ final class ViewBodyComplexityRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = ViewBodyComplexityRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(with: ViewBodyComplexityRule(), source: source)
+
         XCTAssertEqual(violations.count, 0, "Should allow simple bodies")
     }
 
@@ -103,12 +79,12 @@ final class ViewBodyComplexityRuleTests: XCTestCase {
         XCTAssertEqual(violations.count, 1)
         XCTAssertTrue(violations[0].message.contains("complexity of 2"))
     }
-    
+
     /// Test that the rule only applies to View structs
     func testOnlyAppliesToViews() async throws {
         let source = """
         import Foundation
-        
+
         struct NotAView {
             var body: String {
                 if true {
@@ -122,21 +98,9 @@ final class ViewBodyComplexityRuleTests: XCTestCase {
             }
         }
         """
-        
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        
-        let fileURL = tempDir.appendingPathComponent("test.swift")
-        try source.write(to: fileURL, atomically: true, encoding: .utf8)
-        
-        let sourceFile = try SourceFile(url: fileURL)
-        let config = Configuration.loadCritical()
-        let context = AnalysisContext(configuration: config, projectRoot: tempDir)
-        
-        let rule = ViewBodyComplexityRule()
-        let violations = await rule.analyze(sourceFile, in: context)
-        
+
+        let violations = try await analyzeTemporarySource(with: ViewBodyComplexityRule(), source: source)
+
         XCTAssertEqual(violations.count, 0, "Should only apply to View structs")
     }
 }

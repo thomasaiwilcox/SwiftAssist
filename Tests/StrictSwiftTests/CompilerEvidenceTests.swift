@@ -3,6 +3,40 @@ import XCTest
 @testable import SwiftAssistCore
 
 final class CompilerEvidenceTests: XCTestCase {
+    func testEvidenceStoresRejectOversizedManifestsBeforeDecoding() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-oversized-evidence-\(UUID().uuidString)")
+        let url = directory.appendingPathComponent("evidence.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try writeSparseFile(
+            at: url,
+            byteCount: StructuredDocumentLimits.evidenceOrState + 1
+        )
+
+        XCTAssertThrowsError(try CompilerEvidenceStore.load(
+            from: url,
+            projectRoot: directory,
+            sourceFiles: [],
+            compilerRuleIds: []
+        )) { error in
+            XCTAssertEqual(
+                error as? CompilerEvidenceError,
+                .invalidManifest("manifest exceeds 64 MiB")
+            )
+        }
+        XCTAssertThrowsError(try ProjectEvidenceStore.load(
+            from: url,
+            projectRoot: directory,
+            sourceFiles: [],
+            projectEvidenceRuleIds: []
+        )) { error in
+            XCTAssertEqual(
+                error as? ProjectEvidenceError,
+                .invalidManifest("manifest exceeds 64 MiB")
+            )
+        }
+    }
+
     func testSHA256UsesStandardDigest() {
         XCTAssertEqual(
             SHA256Digest.hexDigest("abc"),
@@ -12,6 +46,28 @@ final class CompilerEvidenceTests: XCTestCase {
             SHA256Digest.hexDigest(""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         )
+        XCTAssertEqual(
+            SHA256Digest.hexDigest(Data(repeating: 0x61, count: 1_000_000)),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        )
+    }
+
+    func testSHA256StreamsFilesAcrossChunkAndBlockBoundaries() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-streaming-sha-\(UUID().uuidString)")
+        let url = directory.appendingPathComponent("fixture.bin")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        for byteCount in [0, 1, 55, 56, 63, 64, 65, 65_535, 65_536, 65_537] {
+            let data = Data((0..<byteCount).map { UInt8(truncatingIfNeeded: $0) })
+            try data.write(to: url, options: .atomic)
+            XCTAssertEqual(
+                try SHA256Digest.hexDigest(contentsOf: url),
+                SHA256Digest.hexDigest(data),
+                "byteCount=\(byteCount)"
+            )
+        }
     }
 
     func testValidatedCompilerFindingBecomesDeterministicAndGateable() async throws {
@@ -265,6 +321,15 @@ final class CompilerEvidenceTests: XCTestCase {
                 source: "func value() {}\n",
                 coverageRuleIds: ["deprecated-api"],
                 findings: [],
+                exitStatus: 1
+            )
+        )
+
+        XCTAssertThrowsError(
+            try makeFixture(
+                source: "func value() {}\n",
+                coverageRuleIds: ["deprecated-api"],
+                findings: [],
                 diagnosticsComplete: false
             )
         )
@@ -299,7 +364,9 @@ final class CompilerEvidenceTests: XCTestCase {
         defer { fixture.cleanup() }
 
         var object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: fixture.manifestURL)) as? [String: Any]
+            JSONSerialization.jsonObject(
+                with: readTestArtifact(from: fixture.manifestURL)
+            ) as? [String: Any]
         )
         object["schema"] = 1
         try JSONSerialization.data(withJSONObject: object).write(to: fixture.manifestURL)
@@ -338,144 +405,4 @@ final class CompilerEvidenceTests: XCTestCase {
         )
     }
 
-    func testConfigurationRoundTripsCompilerEvidencePath() throws {
-        let configuration = Configuration(compilerEvidence: ".strictswift/compiler-evidence.json")
-        let data = try JSONEncoder().encode(configuration)
-        let decoded = try JSONDecoder().decode(Configuration.self, from: data)
-        XCTAssertEqual(decoded.compilerEvidence, ".strictswift/compiler-evidence.json")
-    }
-
-    private func makeFixture(
-        source: String,
-        coverageRuleIds: [String],
-        findings: [CompilerDiagnosticEvidence],
-        sourceSHA256: String? = nil,
-        diagnosticsComplete: Bool = true,
-        loadStore: Bool = true
-    ) throws -> Fixture {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("strictswift-compiler-evidence-\(UUID().uuidString)")
-        let sourceURL = root.appendingPathComponent("Sources/App.swift")
-        try FileManager.default.createDirectory(
-            at: sourceURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try source.write(to: sourceURL, atomically: true, encoding: .utf8)
-        let sourceFile = try SourceFile(url: sourceURL, moduleName: "App")
-
-        let invocation = CompilerInvocationEvidence(
-            id: "compile-app",
-            moduleName: "App",
-            compilerVersion: "Swift 6.3",
-            argumentsSHA256: SHA256Digest.hexDigest("swiftc -typecheck Sources/App.swift"),
-            diagnosticsSHA256: SHA256Digest.hexDigest("complete diagnostics"),
-            exitStatus: 0,
-            diagnosticsComplete: diagnosticsComplete,
-            sources: [
-                CompilerEvidenceSource(
-                    path: "Sources/App.swift",
-                    sha256: sourceSHA256 ?? sourceFile.contentSHA256
-                )
-            ]
-        )
-        let manifest = CompilerEvidenceManifest(
-            producer: "strictswift-test-compiler-adapter",
-            invocations: [invocation],
-            coverage: coverageRuleIds.map {
-                CompilerRuleCoverage(ruleId: $0, invocationIds: [invocation.id])
-            },
-            findings: findings
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let manifestURL = root.appendingPathComponent("compiler-evidence.json")
-        try encoder.encode(manifest).write(to: manifestURL)
-
-        let store: CompilerEvidenceStore?
-        if loadStore {
-            store = try CompilerEvidenceStore.load(
-                from: manifestURL,
-                projectRoot: root,
-                sourceFiles: [sourceFile],
-                compilerRuleIds: compilerRuleIds
-            )
-        } else {
-            store = nil
-        }
-        return Fixture(
-            root: root,
-            sourceFile: sourceFile,
-            manifestURL: manifestURL,
-            store: store
-        )
-    }
-
-    private func load(_ fixture: Fixture) throws -> CompilerEvidenceStore {
-        try CompilerEvidenceStore.load(
-            from: fixture.manifestURL,
-            projectRoot: fixture.root,
-            sourceFiles: [fixture.sourceFile],
-            compilerRuleIds: ["deprecated-api"]
-        )
-    }
-
-    private var compilerRuleIds: Set<String> {
-        [
-            "actor-isolation", "api-availability", "app-extension-api",
-            "critical-section-await", "data-race", "deprecated-api",
-            "exclusive-access", "global-state", "main-actor-blocking", "main-thread-ui",
-            "mutable-static", "non-sendable-capture",
-        ]
-    }
-
-    private func makeCompilerRule(_ ruleId: String) throws -> Rule {
-        switch ruleId {
-        case "actor-isolation": return ActorIsolationRule()
-        case "api-availability": return APIAvailabilityRule()
-        case "app-extension-api": return AppExtensionAPIRule()
-        case "critical-section-await": return CriticalSectionAwaitRule()
-        case "data-race": return DataRaceRule()
-        case "deprecated-api": return DeprecatedAPIRule()
-        case "exclusive-access": return ExclusiveAccessRule()
-        case "global-state": return GlobalStateRule()
-        case "main-actor-blocking": return MainActorBlockingRule()
-        case "main-thread-ui": return MainThreadUIRule()
-        case "mutable-static": return MutableStaticRule()
-        case "non-sendable-capture": return NonSendableCaptureRule()
-        default:
-            throw CompilerEvidenceError.invalidManifest("unknown test compiler rule \(ruleId)")
-        }
-    }
-
-    private struct Fixture {
-        let root: URL
-        let sourceFile: SourceFile
-        let manifestURL: URL
-        private let optionalStore: CompilerEvidenceStore?
-
-        init(
-            root: URL,
-            sourceFile: SourceFile,
-            manifestURL: URL,
-            store: CompilerEvidenceStore?
-        ) {
-            self.root = root
-            self.sourceFile = sourceFile
-            self.manifestURL = manifestURL
-            self.optionalStore = store
-        }
-
-        var store: CompilerEvidenceStore {
-            get throws {
-                guard let optionalStore else {
-                    throw CompilerEvidenceError.invalidManifest("fixture store was not loaded")
-                }
-                return optionalStore
-            }
-        }
-
-        func cleanup() {
-            try? FileManager.default.removeItem(at: root)
-        }
-    }
 }

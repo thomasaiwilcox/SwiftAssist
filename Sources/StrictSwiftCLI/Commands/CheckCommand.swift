@@ -38,54 +38,60 @@ struct CheckCommand: AsyncParsableCommand {
 
     @Option(name: .long, help: "Fail on errors")
     var failOnError: Bool = true
-    
+
     @Flag(name: .long, help: "Disable incremental analysis caching (caching is enabled by default)")
     var noCache: Bool = false
-    
+
     @Flag(name: .long, help: "Clear the analysis cache before running")
     var clearCache: Bool = false
-    
+
     @Flag(name: .long, help: "Show cache statistics after analysis")
     var cacheStats: Bool = false
-    
+
     // Agent mode options
     @Option(name: .long, help: "Number of source context lines to include (agent format only)")
     var contextLines: Int = 0
-    
+
     @Option(name: .long, help: "Minimum severity to report (error|warning|info|hint)")
     var minSeverity: String?
-    
+
     // Semantic analysis options
     @Option(name: .long, help: "Semantic analysis mode (off|hybrid|full|auto). Default: auto")
     var semantic: String?
-    
+
     @Flag(name: .long, help: "Fail if requested semantic mode is unavailable")
     var semanticStrict: Bool = false
+
+    @Option(name: .long, help: "SwiftPM scratch/build directory containing semantic build metadata")
+    var semanticBuildPath: String?
 
     @Option(name: .long, help: "Comma-separated capabilities required for this run (syntax,semantic,compiler,index,project-graph,project-evidence)")
     var requireCapabilities: String?
 
-    @Option(name: .long, help: "Path to a schema-v2 compiler evidence manifest")
+    @Option(
+        name: .long,
+        help: "Path to a compiler evidence manifest, bundle, or schema-2/schema-3 resolved-call export"
+    )
     var compilerEvidence: String?
 
     @Option(name: .long, help: "Path to a schema-v2 Apple project evidence manifest")
     var projectEvidence: String?
-    
+
     // Learning options
     @Flag(name: .long, help: "Enable learning system to improve accuracy based on feedback")
     var learning: Bool = false
-    
+
     @Flag(name: .long, help: "Disable violation cache (.swiftassist-last-run.json). Use for privacy or to avoid storing file paths/messages.")
     var noViolationCache: Bool = false
-    
+
     // Debug options
     @Flag(name: .long, help: "Enable verbose logging including SourceKit debug info")
     var verbose: Bool = false
-    
+
     // Git-aware incremental analysis
     @Flag(name: .long, help: "Only analyze files changed in git (relative to --base)")
     var onlyChanged: Bool = false
-    
+
     @Option(name: .long, help: "Base git ref for --only-changed (default: origin/main)")
     var base: String = "origin/main"
 
@@ -164,6 +170,7 @@ struct CheckCommand: AsyncParsableCommand {
                 baselinePath: baseline,
                 semanticMode: semantic,
                 semanticStrict: semanticStrict,
+                semanticBuildPath: semanticBuildPath,
                 requiredCapabilities: requireCapabilities,
                 compilerEvidence: compilerEvidence,
                 projectEvidence: projectEvidence,
@@ -202,9 +209,7 @@ struct CheckCommand: AsyncParsableCommand {
             return PathSelection(paths: changedFiles, warnings: [])
         case .failure(let error):
             let warning = "--only-changed ignored: \(error). Analyzing all paths."
-            if let data = "warning: \(warning)\n".data(using: .utf8) {
-                FileHandle.standardError.write(data)
-            }
+            FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
             return PathSelection(paths: paths, warnings: [warning])
         }
     }
@@ -411,9 +416,11 @@ struct CheckCommand: AsyncParsableCommand {
         if failOnError && !errors.isEmpty {
             if format.lowercased() == "human" {
                 print("\n❌ Analysis failed with \(errors.count) error(s)")
-            } else if let message = "SwiftAssist found \(errors.count) gateable error(s).\n".data(using: .utf8) {
+            } else {
                 // Keep JSON, SARIF, agent, and Xcode stdout machine-readable.
-                FileHandle.standardError.write(message)
+                FileHandle.standardError.write(
+                    Data("SwiftAssist found \(errors.count) gateable error(s).\n".utf8)
+                )
             }
             throw ExitCode.failure
         }
@@ -471,7 +478,7 @@ struct CheckCommand: AsyncParsableCommand {
         )
         var semanticStatuses: [SourceRole: SemanticExecutionStatus] = [:]
     }
-    
+
     /// Severity ranking for filtering
     private func severityRank(_ severity: DiagnosticSeverity) -> Int {
         switch severity {
@@ -487,7 +494,7 @@ struct CheckCommand: AsyncParsableCommand {
         case notAGitRepository
         case baseRefNotFound(String)
         case commandFailed(Int32, String)
-        
+
         var description: String {
             switch self {
             case .notAGitRepository:
@@ -499,31 +506,31 @@ struct CheckCommand: AsyncParsableCommand {
             }
         }
     }
-    
+
     /// Result type for git operations that can fail gracefully
     enum GitResult<T> {
         case success(T)
         case failure(GitError)
     }
-    
+
     /// Get Swift files that have changed since the base git ref
     private func getChangedSwiftFiles(base: String) throws -> GitResult<[String]> {
         let process = Process()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
-        
+
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["diff", "--name-only", "--diff-filter=ACMR", base]
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
-        
+
         try process.run()
         process.waitUntilExit()
-        
+
         if process.terminationStatus != 0 {
             let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
             let stderrOutput = String(data: stderrData, encoding: .utf8) ?? ""
-            
+
             // Provide specific error messages for common failure cases
             if stderrOutput.contains("not a git repository") {
                 return .failure(.notAGitRepository)
@@ -533,17 +540,17 @@ struct CheckCommand: AsyncParsableCommand {
                 return .failure(.commandFailed(process.terminationStatus, stderrOutput.trimmingCharacters(in: .whitespacesAndNewlines)))
             }
         }
-        
+
         let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         guard let output = String(data: data, encoding: .utf8) else {
             return .success([])
         }
-        
+
         let files = output
             .split(separator: "\n")
             .map { String($0) }
             .filter { $0.hasSuffix(".swift") }
-        
+
         return .success(files)
     }
 }

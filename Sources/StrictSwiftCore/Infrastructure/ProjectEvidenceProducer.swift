@@ -102,7 +102,7 @@ public enum EvidenceProductionError: Error, LocalizedError, Equatable {
         case .invalidSpec(let detail):
             return "Invalid evidence generation spec: \(detail)"
         case .unsupportedSchema(let schema):
-            return "Unsupported evidence generation schema \(schema); StrictSwift v2 requires schema 2."
+            return "Unsupported evidence generation schema \(schema) for this evidence format."
         case .invalidFormat(let format):
             return "Invalid evidence generation format '\(format)'."
         case .invalidArtifact(let path, let detail):
@@ -130,7 +130,15 @@ public enum ProjectEvidenceProducer {
     ]
 
     public static func loadSpec(from url: URL) throws -> ProjectEvidenceGenerationSpec {
-        guard let data = try? Data(contentsOf: url) else {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.evidenceGenerationSpec
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw EvidenceProductionError.invalidSpec("spec exceeds 16 MiB")
+        } catch {
             throw EvidenceProductionError.unreadable(url.path)
         }
         try validateSpecShape(data)
@@ -444,6 +452,7 @@ public enum ProjectEvidenceProducer {
     }
 
     private static func configurationValue(_ value: Any, path: String) throws -> ConfigurationValue {
+        // strictswift:ignore dynamic-cast -- Property-list decoding intentionally enters through Any and is closed here into ConfigurationValue.
         if let value = value as? String { return .stringValue(value) }
         if let number = value as? NSNumber {
             if CFGetTypeID(number) == CFBooleanGetTypeID() {
@@ -672,7 +681,15 @@ enum EvidenceInputPath {
             )
         }
         do {
-            return try Data(contentsOf: candidate)
+            return try BoundedFileReader.read(
+                from: candidate,
+                maximumBytes: StructuredDocumentLimits.evidenceOrState
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw EvidenceProductionError.invalidArtifact(
+                path: path,
+                detail: "input exceeds 64 MiB"
+            )
         } catch {
             throw EvidenceProductionError.unreadable(candidate.path)
         }

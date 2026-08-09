@@ -33,17 +33,17 @@ extension AdvancedConfiguration: Codable {
     private enum CodingKeys: String, CodingKey {
         case ruleSettings, conditionalSettings, thresholds, performanceSettings, scopeSettings
     }
-    
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        
+
         self.ruleSettings = try container.decodeIfPresent([String: RuleSpecificConfiguration].self, forKey: .ruleSettings) ?? [:]
         self.conditionalSettings = try container.decodeIfPresent([ConditionalConfiguration].self, forKey: .conditionalSettings) ?? []
         self.thresholds = try container.decodeIfPresent(ThresholdConfiguration.self, forKey: .thresholds) ?? ThresholdConfiguration()
         self.performanceSettings = try container.decodeIfPresent(PerformanceConfiguration.self, forKey: .performanceSettings) ?? PerformanceConfiguration()
         self.scopeSettings = try container.decodeIfPresent(ScopeConfiguration.self, forKey: .scopeSettings) ?? ScopeConfiguration()
     }
-    
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(ruleSettings, forKey: .ruleSettings)
@@ -62,7 +62,15 @@ extension AdvancedConfiguration {
 
     /// Get conditional configurations that apply to a file
     public func conditionalConfigurations(for file: String) -> [ConditionalConfiguration] {
-        return conditionalSettings.filter { $0.matches(file: file) }
+        conditionalSettings.enumerated()
+            .filter { $0.element.matches(file: file) }
+            .sorted { lhs, rhs in
+                if lhs.element.priority != rhs.element.priority {
+                    return lhs.element.priority < rhs.element.priority
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map { $0.element }
     }
 
     /// Check if a rule should analyze a specific file
@@ -83,7 +91,11 @@ extension AdvancedConfiguration {
 
     /// Get effective configuration for a rule analyzing a specific file
     public func effectiveConfiguration(for ruleId: String, file: String) -> RuleSpecificConfiguration {
-        let baseConfig = configuration(for: ruleId) ?? RuleSpecificConfiguration(ruleId: ruleId)
+        let baseConfig = configuration(for: ruleId) ?? RuleSpecificConfiguration(
+            ruleId: ruleId,
+            enabledExplicitlySet: false,
+            severityExplicitlySet: false
+        )
         let conditionals = conditionalConfigurations(for: file)
 
         var effectiveConfig = baseConfig
@@ -106,19 +118,46 @@ public struct RuleSpecificConfiguration: Equatable, Sendable {
     public let severity: DiagnosticSeverity
     public var parameters: [String: ConfigurationValue]
     public let filePatterns: FilePatternConfiguration
+    private let enabledExplicitlySet: Bool
+    private let severityExplicitlySet: Bool
 
     public init(
         ruleId: String,
         enabled: Bool = true,
         severity: DiagnosticSeverity = .warning,
         parameters: [String: ConfigurationValue] = [:],
-        filePatterns: FilePatternConfiguration = FilePatternConfiguration()
+        filePatterns: FilePatternConfiguration = FilePatternConfiguration(),
+        enabledExplicitlySet: Bool = true,
+        severityExplicitlySet: Bool = true
     ) {
         self.ruleId = ruleId
         self.enabled = enabled
         self.severity = severity
         self.parameters = parameters
         self.filePatterns = filePatterns
+        self.enabledExplicitlySet = enabledExplicitlySet
+        self.severityExplicitlySet = severityExplicitlySet
+    }
+
+    /// Whether the rule's enabled state was explicitly declared.
+    public var hasEnabledOverride: Bool {
+        enabledExplicitlySet
+    }
+
+    /// Whether a rule-level severity was declared instead of inherited from its category.
+    public var hasSeverityOverride: Bool {
+        severityExplicitlySet
+    }
+
+    public static func == (
+        lhs: RuleSpecificConfiguration,
+        rhs: RuleSpecificConfiguration
+    ) -> Bool {
+        lhs.ruleId == rhs.ruleId &&
+            lhs.enabled == rhs.enabled &&
+            lhs.severity == rhs.severity &&
+            lhs.parameters == rhs.parameters &&
+            lhs.filePatterns == rhs.filePatterns
     }
 }
 
@@ -128,10 +167,10 @@ extension RuleSpecificConfiguration: Codable {
     private enum CodingKeys: String, CodingKey {
         case ruleId, enabled, severity, parameters, filePatterns
     }
-    
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        
+
         // Try to get ruleId from the YAML, or infer from coding path (dictionary key)
         if let ruleId = try container.decodeIfPresent(String.self, forKey: .ruleId) {
             self.ruleId = ruleId
@@ -142,22 +181,33 @@ extension RuleSpecificConfiguration: Codable {
         } else {
             self.ruleId = ""
         }
-        
-        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        self.severity = try container.decodeIfPresent(DiagnosticSeverity.self, forKey: .severity) ?? .warning
+
+        let explicitEnabled = try container.decodeIfPresent(Bool.self, forKey: .enabled)
+        self.enabled = explicitEnabled ?? true
+        self.enabledExplicitlySet = explicitEnabled != nil
+        let explicitSeverity = try container.decodeIfPresent(
+            DiagnosticSeverity.self,
+            forKey: .severity
+        )
+        self.severity = explicitSeverity ?? .warning
+        self.severityExplicitlySet = explicitSeverity != nil
         self.parameters = try container.decodeIfPresent([String: ConfigurationValue].self, forKey: .parameters) ?? [:]
         self.filePatterns = try container.decodeIfPresent(FilePatternConfiguration.self, forKey: .filePatterns) ?? FilePatternConfiguration()
     }
-    
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(ruleId, forKey: .ruleId)
-        try container.encode(enabled, forKey: .enabled)
-        try container.encode(severity, forKey: .severity)
+        if enabledExplicitlySet {
+            try container.encode(enabled, forKey: .enabled)
+        }
+        if severityExplicitlySet {
+            try container.encode(severity, forKey: .severity)
+        }
         try container.encode(parameters, forKey: .parameters)
         try container.encode(filePatterns, forKey: .filePatterns)
     }
-    
+
     /// Get typed parameter value
     public func parameter<T: ConfigurationValueRepresentable>(_ key: String, defaultValue: T) -> T {
         guard let value = parameters[key] else { return defaultValue }
@@ -168,10 +218,12 @@ extension RuleSpecificConfiguration: Codable {
     public func merged(with other: RuleSpecificConfiguration) -> RuleSpecificConfiguration {
         return RuleSpecificConfiguration(
             ruleId: ruleId,
-            enabled: other.enabled != enabled ? other.enabled : enabled,
-            severity: other.severity != severity ? other.severity : severity,
+            enabled: other.hasEnabledOverride ? other.enabled : enabled,
+            severity: other.hasSeverityOverride ? other.severity : severity,
             parameters: parameters.merging(other.parameters) { _, new in new },
-            filePatterns: filePatterns.merged(with: other.filePatterns)
+            filePatterns: filePatterns.merged(with: other.filePatterns),
+            enabledExplicitlySet: hasEnabledOverride || other.hasEnabledOverride,
+            severityExplicitlySet: hasSeverityOverride || other.hasSeverityOverride
         )
     }
 }
@@ -277,7 +329,7 @@ extension FilePatternConfiguration: Codable {
 }
 
 /// Conditional configuration based on file patterns
-public struct ConditionalConfiguration: Codable, Equatable, Sendable {
+public struct ConditionalConfiguration: Equatable, Sendable {
     public let name: String
     public let condition: ConfigurationCondition
     public let ruleOverrides: [String: RuleSpecificConfiguration]
@@ -297,6 +349,33 @@ public struct ConditionalConfiguration: Codable, Equatable, Sendable {
 
     public func matches(file: String) -> Bool {
         return condition.matches(file: file)
+    }
+}
+
+extension ConditionalConfiguration: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case name, condition, ruleOverrides, priority
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            name: try container.decode(String.self, forKey: .name),
+            condition: try container.decode(ConfigurationCondition.self, forKey: .condition),
+            ruleOverrides: try container.decodeIfPresent(
+                [String: RuleSpecificConfiguration].self,
+                forKey: .ruleOverrides
+            ) ?? [:],
+            priority: try container.decodeIfPresent(Int.self, forKey: .priority) ?? 0
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(name, forKey: .name)
+        try container.encode(condition, forKey: .condition)
+        try container.encode(ruleOverrides, forKey: .ruleOverrides)
+        try container.encode(priority, forKey: .priority)
     }
 }
 
@@ -337,10 +416,12 @@ public indirect enum ConfigurationCondition: Codable, Equatable, Sendable {
     }
 }
 
-/// Threshold configuration for numeric rules
-public struct ThresholdConfiguration: Codable, Equatable, Sendable {
+/// Shared defaults routed only to their exact owning rule options.
+public struct ThresholdConfiguration: Equatable, Sendable {
     public let maxCyclomaticComplexity: Int
     public let maxMethodLength: Int
+    /// Compatibility-only schema-v2 field. The former aggregate had no stable
+    /// definition; configure the typed `god-class` metrics instead.
     public let maxTypeComplexity: Int
     public let maxNestingDepth: Int
     public let maxParameterCount: Int
@@ -363,6 +444,77 @@ public struct ThresholdConfiguration: Codable, Equatable, Sendable {
         self.maxParameterCount = maxParameterCount
         self.maxPropertyCount = maxPropertyCount
         self.maxFileLength = maxFileLength
+    }
+
+    func ruleParameters(for ruleID: String) -> [String: ConfigurationValue] {
+        switch ruleID {
+        case "cyclomatic-complexity":
+            return ["maxComplexity": .integerValue(maxCyclomaticComplexity)]
+        case "file-length":
+            return ["maxFileLength": .integerValue(maxFileLength)]
+        case "function-length":
+            return ["maxFunctionLength": .integerValue(maxMethodLength)]
+        case "god-class":
+            return ["maxProperties": .integerValue(maxPropertyCount)]
+        case "nesting-depth":
+            return ["maxNestingDepth": .integerValue(maxNestingDepth)]
+        case "parameter-count":
+            return ["maxParameterCount": .integerValue(maxParameterCount)]
+        default:
+            return [:]
+        }
+    }
+}
+
+extension ThresholdConfiguration: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case maxCyclomaticComplexity, maxMethodLength, maxTypeComplexity
+        case maxNestingDepth, maxParameterCount, maxPropertyCount, maxFileLength
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            maxCyclomaticComplexity: try container.decodeIfPresent(
+                Int.self,
+                forKey: .maxCyclomaticComplexity
+            ) ?? 10,
+            maxMethodLength: try container.decodeIfPresent(
+                Int.self,
+                forKey: .maxMethodLength
+            ) ?? 50,
+            maxTypeComplexity: try container.decodeIfPresent(
+                Int.self,
+                forKey: .maxTypeComplexity
+            ) ?? 100,
+            maxNestingDepth: try container.decodeIfPresent(
+                Int.self,
+                forKey: .maxNestingDepth
+            ) ?? 5,
+            maxParameterCount: try container.decodeIfPresent(
+                Int.self,
+                forKey: .maxParameterCount
+            ) ?? 5,
+            maxPropertyCount: try container.decodeIfPresent(
+                Int.self,
+                forKey: .maxPropertyCount
+            ) ?? 20,
+            maxFileLength: try container.decodeIfPresent(
+                Int.self,
+                forKey: .maxFileLength
+            ) ?? 400
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(maxCyclomaticComplexity, forKey: .maxCyclomaticComplexity)
+        try container.encode(maxMethodLength, forKey: .maxMethodLength)
+        try container.encode(maxTypeComplexity, forKey: .maxTypeComplexity)
+        try container.encode(maxNestingDepth, forKey: .maxNestingDepth)
+        try container.encode(maxParameterCount, forKey: .maxParameterCount)
+        try container.encode(maxPropertyCount, forKey: .maxPropertyCount)
+        try container.encode(maxFileLength, forKey: .maxFileLength)
     }
 }
 
@@ -481,218 +633,6 @@ extension ScopeConfiguration: Codable {
         try container.encode(maxFileSizeLines, forKey: .maxFileSizeLines)
         try container.encode(excludeEmptyFiles, forKey: .excludeEmptyFiles)
         try container.encode(excludeVendorCode, forKey: .excludeVendorCode)
-    }
-}
-
-/// Configuration value that can represent different types
-public enum ConfigurationValue: Equatable, Hashable, Sendable {
-    case stringValue(String)
-    case integerValue(Int)
-    case doubleValue(Double)
-    case booleanValue(Bool)
-    case arrayValue([ConfigurationValue])
-    case stringArrayValue([String])
-}
-
-// Custom Codable implementation for ConfigurationValue
-// This handles decoding primitive YAML values directly (15, "text", true)
-// instead of the synthesized format ({"integerValue": {"_0": 15}})
-extension ConfigurationValue: Codable {
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        
-        // Try to decode as primitive types first
-        if let intValue = try? container.decode(Int.self) {
-            self = .integerValue(intValue)
-            return
-        }
-        if let doubleValue = try? container.decode(Double.self) {
-            self = .doubleValue(doubleValue)
-            return
-        }
-        if let boolValue = try? container.decode(Bool.self) {
-            self = .booleanValue(boolValue)
-            return
-        }
-        if let stringValue = try? container.decode(String.self) {
-            self = .stringValue(stringValue)
-            return
-        }
-        // Decode homogeneous string arrays first so descriptor defaults and
-        // YAML string-list options preserve their declared v2 value type.
-        if let stringArrayValue = try? container.decode([String].self) {
-            self = .stringArrayValue(stringArrayValue)
-            return
-        }
-        if let arrayValue = try? container.decode([ConfigurationValue].self) {
-            self = .arrayValue(arrayValue)
-            return
-        }
-        
-        throw DecodingError.typeMismatch(
-            ConfigurationValue.self,
-            DecodingError.Context(
-                codingPath: decoder.codingPath,
-                debugDescription: "Unable to decode ConfigurationValue"
-            )
-        )
-    }
-    
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .stringValue(let value):
-            try container.encode(value)
-        case .integerValue(let value):
-            try container.encode(value)
-        case .doubleValue(let value):
-            try container.encode(value)
-        case .booleanValue(let value):
-            try container.encode(value)
-        case .arrayValue(let values):
-            try container.encode(values)
-        case .stringArrayValue(let values):
-            try container.encode(values)
-        }
-    }
-}
-
-extension ConfigurationValue {
-    public var asString: String {
-        switch self {
-        case .stringValue(let value): return value
-        case .integerValue(let value): return String(value)
-        case .doubleValue(let value): return String(value)
-        case .booleanValue(let value): return String(value)
-        case .arrayValue(let values): return "[\(values.map(\.asString).joined(separator: ", "))]"
-        case .stringArrayValue(let values): return "[\(values.joined(separator: ", "))]"
-        }
-    }
-
-    public var asInt: Int? {
-        switch self {
-        case .integerValue(let value): return value
-        case .stringValue(let value): return Int(value)
-        default: return nil
-        }
-    }
-
-    public var asBool: Bool? {
-        switch self {
-        case .booleanValue(let value): return value
-        case .stringValue(let value): return Bool(value.lowercased())
-        default: return nil
-        }
-    }
-
-    public var asArray: [ConfigurationValue]? {
-        switch self {
-        case .arrayValue(let values): return values
-        case .stringArrayValue(let values): return values.map { .stringValue($0) }
-        default: return nil
-        }
-    }
-    
-    // Keep original names for backwards compatibility but deprecate them
-    @available(*, deprecated, renamed: "asString")
-    public var stringValue: String { asString }
-    
-    @available(*, deprecated, renamed: "asInt")
-    public var integerValue: Int? { asInt }
-    
-    @available(*, deprecated, renamed: "asBool")
-    public var boolValue: Bool? { asBool }
-    
-    @available(*, deprecated, renamed: "asArray")
-    public var arrayValue: [ConfigurationValue]? { asArray }
-
-    /// Create a ConfigurationValue from any value
-    public static func create(_ value: Any) -> ConfigurationValue {
-        if let stringValue = value as? String {
-            return .stringValue(stringValue)
-        } else if let integerValue = value as? Int {
-            return .integerValue(integerValue)
-        } else if let doubleValue = value as? Double {
-            return .doubleValue(doubleValue)
-        } else if let booleanValue = value as? Bool {
-            return .booleanValue(booleanValue)
-        } else if let stringArrayValue = value as? [String] {
-            return .stringArrayValue(stringArrayValue)
-        } else if let arrayValue = value as? [Any] {
-            return .arrayValue(arrayValue.map { create($0) })
-        } else {
-            // Fallback to string representation
-            return .stringValue(String(describing: value))
-        }
-    }
-}
-
-/// Protocol for types that can be created from ConfigurationValue
-public protocol ConfigurationValueRepresentable {
-    init?(from value: ConfigurationValue)
-}
-
-// Default implementations for common types
-extension Int: ConfigurationValueRepresentable {
-    public init?(from value: ConfigurationValue) {
-        switch value {
-        case .integerValue(let intValue): self = intValue
-        case .stringValue(let stringValue):
-            if let intValue = Int(stringValue) {
-                self = intValue
-            } else {
-                return nil
-            }
-        default: return nil
-        }
-    }
-}
-
-extension Double: ConfigurationValueRepresentable {
-    public init?(from value: ConfigurationValue) {
-        switch value {
-        case .doubleValue(let doubleValue): self = doubleValue
-        case .integerValue(let intValue): self = Double(intValue)
-        case .stringValue(let stringValue):
-            if let doubleValue = Double(stringValue) {
-                self = doubleValue
-            } else {
-                return nil
-            }
-        default: return nil
-        }
-    }
-}
-
-
-extension Bool: ConfigurationValueRepresentable {
-    public init?(from value: ConfigurationValue) {
-        switch value {
-        case .booleanValue(let boolValue): self = boolValue
-        case .stringValue(let stringValue):
-            switch stringValue.lowercased() {
-            case "true", "yes", "1", "on": self = true
-            case "false", "no", "0", "off": self = false
-            default: return nil
-            }
-        default: return nil
-        }
-    }
-}
-
-extension String: ConfigurationValueRepresentable {
-    public init?(from value: ConfigurationValue) {
-        switch value {
-        case .stringValue(let stringValue): self = stringValue
-        default: self = value.asString
-        }
-    }
-}
-
-extension Array: ConfigurationValueRepresentable where Element: ConfigurationValueRepresentable {
-    public init?(from value: ConfigurationValue) {
-        guard let configValues = value.asArray else { return nil }
-        self = configValues.compactMap { Element(from: $0) }
     }
 }
 

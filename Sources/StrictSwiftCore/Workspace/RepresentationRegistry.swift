@@ -64,9 +64,18 @@ public struct RepresentationRegistry: Codable, Sendable {
     }
 
     public static func load(from url: URL) throws -> RepresentationRegistry {
+        let data: Data
+        do {
+            data = try BoundedFileReader.read(
+                from: url,
+                maximumBytes: StructuredDocumentLimits.control
+            )
+        } catch BoundedFileReadError.exceedsMaximumBytes {
+            throw TransformationError.invalidIntent("representation registry exceeds 2 MiB")
+        }
         let registry = try YAMLDecoder().decode(
             RepresentationRegistry.self,
-            from: Data(contentsOf: url)
+            from: data
         )
         try registry.validate()
         return registry

@@ -114,8 +114,10 @@ public actor RuleEngine: Sendable {
 
             // Exact metrics and literal test limits.
             CyclomaticComplexityRule(),
+            FileLengthRule(),
             NestingDepthRule(),
             FunctionLengthRule(),
+            ParameterCountRule(),
             OptionalChainingDepthRule(),
             AsyncTestTimeoutRule(),
 
@@ -181,6 +183,7 @@ public actor RuleEngine: Sendable {
             ContainerInLoopRule(),
             CopyOnWriteRule(),
             CollectionCapacityOpportunityRule(),
+            EagerFileMaterializationRule(),
             LargeValueTypeRule(),
             ProtocolExistentialRule(),
 
@@ -191,6 +194,8 @@ public actor RuleEngine: Sendable {
             SQLInjectionPatternRule(),
             SwallowedErrorRule(),
             ResourceLeakRule(),
+            PostReadSizeLimitRule(),
+            UnboundedDocumentReadRule(),
             DynamicCastRule(),
             TryOptionalUsageRule(),
             DeprecatedAPIRule(),

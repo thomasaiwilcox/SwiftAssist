@@ -1,260 +1,192 @@
 import XCTest
 @testable import SwiftAssistCore
-import SwiftSyntax
-import SwiftParser
 
-/// Tests for ProtocolExistentialRule
 final class ProtocolExistentialRuleTests: XCTestCase {
-    
-    // MARK: - Detection Tests
-    
-    func testDetectsAnyProtocolInVariable() async throws {
-        let sourceCode = """
-        func example() {
-            var x: any Codable = 42
+    func testColdExistentialBoundariesAbstainByDefault() async throws {
+        let findings = try await analyze("""
+        var stored: any Codable
+        func process(_ value: any Codable) -> any Codable { value }
+        typealias Erased = any Codable
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testReportsExistentialsAcrossAnnotatedHotPathSites() async throws {
+        let findings = try await analyze("""
+        @HotPath
+        func process(_ value: any Codable) -> any Hashable {
+            let local: any Equatable = 42
+            return value as! any Hashable
         }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 1, "Should detect any Codable in variable")
-        XCTAssertEqual(violations.first?.ruleId, "protocol-existential")
-        XCTAssertEqual(violations.first?.category, .performance)
-        XCTAssertEqual(violations.first?.severity, .info)
-        XCTAssertTrue(violations.first?.message.contains("any Codable") ?? false)
-    }
-    
-    func testDetectsAnyProtocolInParameter() async throws {
-        let sourceCode = """
-        func foo(x: any Codable) {
-            print(x)
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 1, "Should detect any Codable in parameter")
-        XCTAssertTrue(violations.first?.message.contains("any Codable") ?? false)
-    }
-    
-    func testDetectsAnyProtocolInReturnType() async throws {
-        let sourceCode = """
-        func foo() -> any Codable {
-            return 42
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 1, "Should detect any Codable in return type")
-        XCTAssertTrue(violations.first?.message.contains("any Codable") ?? false)
-    }
-    
-    func testDetectsAnyProtocolInProperty() async throws {
-        let sourceCode = """
-        class MyClass {
-            var data: any Codable
-            
-            init(data: any Codable) {
-                self.data = data
-            }
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        // Should detect property and parameter (2 violations)
-        XCTAssertGreaterThanOrEqual(violations.count, 2, "Should detect any Codable in property and parameter")
-        XCTAssertTrue(violations.allSatisfy { $0.ruleId == "protocol-existential" })
-    }
-    
-    func testDetectsAnyProtocolInTypealias() async throws {
-        let sourceCode = """
-        typealias MyType = any Codable
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 1, "Should detect any Codable in typealias")
-        XCTAssertTrue(violations.first?.message.contains("any Codable") ?? false)
-    }
-    
-    // MARK: - False Positive Prevention Tests
-    
-    func testDoesNotFlagSomeProtocol() async throws {
-        let sourceCode = """
-        struct ContentView {
-            var body: some View {
-                Text("Hello")
-            }
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag 'some View' (opaque types are good)")
-    }
-    
-    func testDoesNotFlagArrayOfExistentials() async throws {
-        let sourceCode = """
-        func example() {
-            let items: [any Codable] = [1, "string", true]
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag array of existentials (heterogeneous collections need them)")
-    }
-    
-    func testDoesNotFlagOptionalExistentials() async throws {
-        let sourceCode = """
-        func example() {
-            var value: (any Codable)? = nil
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag optional existentials")
-    }
-    
-    func testDoesNotFlagProtocolComposition() async throws {
-        let sourceCode = """
-        func example() {
-            var value: any Codable & Sendable = 42
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag protocol composition (generics can't easily express this)")
-    }
-    
-    func testDoesNotFlagConcreteTypes() async throws {
-        let sourceCode = """
-        func example() {
-            let x: String = "test"
-            let y: Int = 42
-            let z: MyClass = MyClass()
-        }
-        
-        class MyClass {}
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag concrete types")
-    }
-    
-    // MARK: - Multiple Violations Test
-    
-    func testMultipleViolations() async throws {
-        let sourceCode = """
-        class DataHandler {
-            var storage: any Codable
-            
-            func process(input: any Codable) -> any Codable {
-                return input
-            }
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 3, "Should detect 3 existential usages: property, parameter, return type")
-        XCTAssertTrue(violations.allSatisfy { $0.ruleId == "protocol-existential" })
-        XCTAssertTrue(violations.allSatisfy { $0.severity == .info })
-    }
-    
-    // MARK: - Edge Cases
-    
-    func testDetectsMultipleProtocols() async throws {
-        let sourceCode = """
-        func example() {
-            var a: any Equatable = 1
-            var b: any Hashable = "test"
-            var c: any Comparable = 3.14
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 3, "Should detect 3 different existential protocols")
-    }
-    
-    func testDoesNotFlagDictionaryWithExistentials() async throws {
-        let sourceCode = """
-        func example() {
-            let dict: [String: any Codable] = ["key": 42]
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 0, "Should not flag dictionary value type with existential")
-    }
-    
-    func testMixedScenario() async throws {
-        let sourceCode = """
-        class DataProcessor {
-            // Should flag - stored property
-            var current: any Codable
-            
-            // Should not flag - array of existentials (heterogeneous collection)
-            var items: [any Codable] = []
-            
-            // Should flag - parameter
-            func process(_ input: any Codable) {
-                print(input)
-            }
-            
-            // Should not flag - optional existential
-            func optionalProcess(_ input: (any Codable)?) {
-                print(input ?? "nil")
-            }
-            
-            // Should not flag - some is opaque type
-            func makeView() -> some View {
-                Text("Hello")
-            }
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        // Should flag: property 'current' and parameter 'input' in process() = 2 violations
-        XCTAssertEqual(violations.count, 2, "Should detect only inappropriate existential usages")
-        XCTAssertTrue(violations.allSatisfy { $0.severity == .info })
-    }
-    
-    func testExistentialAdviceRequiresMeasurementBeforeGenericRedesign() async throws {
-        let sourceCode = """
-        func process(value: any Codable) {
-            print(value)
-        }
-        """
-        
-        let violations = await analyze(sourceCode)
-        
-        XCTAssertEqual(violations.count, 1)
-        let message = violations.first?.message ?? ""
-        XCTAssertTrue(message.contains("dynamic dispatch"))
-        XCTAssertTrue(message.contains("measure"))
-        XCTAssertTrue(message.contains("generic redesign"))
-    }
-    
-    // MARK: - Helper Methods
-    
-    private func analyze(_ sourceCode: String) async -> [Violation] {
-        let sourceFile = SourceFile(url: URL(fileURLWithPath: "/tmp/test.swift"), source: sourceCode)
-        let rule = ProtocolExistentialRule()
-        let context = AnalysisContext(
-            sourceFiles: [sourceFile],
-            workspace: URL(fileURLWithPath: "/tmp"),
-            configuration: Configuration()
+        """)
+
+        XCTAssertEqual(findings.count, 3)
+        XCTAssertEqual(
+            Set(findings.compactMap { $0.supportingContext["siteKind"] }),
+            ["binding", "parameter", "return"]
         )
-        
-        return await rule.analyze(sourceFile, in: context)
+        XCTAssertTrue(findings.allSatisfy {
+            $0.supportingContext["hotPathEvidence"] == "annotation" &&
+                $0.supportingContext["runtimeCostEvidence"] == "unmeasured" &&
+                $0.structuredFixes.isEmpty
+        })
+    }
+
+    func testHotPathInspectionIncludesNestedCollectionOptionalAndCompositionTypes() async throws {
+        let findings = try await analyze("""
+        @PerformanceCritical
+        func process(
+            _ values: [any Codable],
+            fallback: (any Hashable)?,
+            combined: any Codable & Sendable
+        ) {}
+        """)
+
+        XCTAssertEqual(findings.count, 3)
+        XCTAssertEqual(
+            Set(findings.compactMap { $0.supportingContext["existentialConstraint"] }),
+            ["Codable", "Hashable", "Codable & Sendable"]
+        )
+    }
+
+    func testOpaqueAndConcreteTypesRemainOutOfScope() async throws {
+        let findings = try await analyze("""
+        @hotPath
+        func makeView() -> some View {
+            let title: String = "Hello"
+            return Text(title)
+        }
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testIntentionalDispatchRationaleSuppressesAnnotatedBoundary() async throws {
+        let findings = try await analyze("""
+        // existential-dispatch: heterogeneous plugins are selected by runtime identifier.
+        @HotPath
+        func plugin(for id: String) -> any Plugin {
+            registry[id]!
+        }
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testRationaleRequiresExactMarkerAndNonemptyReason() async throws {
+        let findings = try await analyze("""
+        // Existential storage is intentional.
+        @HotPath
+        func first() -> any Plugin { plugin }
+
+        // existential-dispatch:
+        @HotPath
+        func second() -> any Plugin { plugin }
+        """)
+
+        XCTAssertEqual(findings.count, 2)
+    }
+
+    func testDeferredAndNestedCallableBodiesDoNotInheritOuterHotPath() async throws {
+        let findings = try await analyze("""
+        @HotPath
+        func outer() {
+            let closure = {
+                let value: any Codable = 42
+                consume(value)
+            }
+            func nested(_ value: any Hashable) {
+                consume(value)
+            }
+            consume(closure, nested)
+        }
+        """)
+
+        XCTAssertTrue(findings.isEmpty)
+    }
+
+    func testBroadAuditModeReportsUnannotatedExistentials() async throws {
+        let configuration = Configuration(
+            advanced: AdvancedConfiguration(
+                ruleSettings: [
+                    "protocol-existential": RuleSpecificConfiguration(
+                        ruleId: "protocol-existential",
+                        parameters: ["requireHotPathAnnotation": .booleanValue(false)]
+                    ),
+                ]
+            )
+        )
+
+        let findings = try await analyze(
+            "func process(_ value: any Codable) {}",
+            configuration: configuration
+        )
+
+        XCTAssertEqual(findings.count, 1)
+        XCTAssertEqual(
+            findings.first?.supportingContext["hotPathEvidence"],
+            "configuration-disabled-requirement"
+        )
+    }
+
+    func testUsesConfiguredSeverityAndHonorsDisabledConfiguration() async throws {
+        let source = """
+        @HotPath
+        func process(_ value: any Codable) {}
+        """
+        let errorConfiguration = Configuration(
+            advanced: AdvancedConfiguration(
+                ruleSettings: [
+                    "protocol-existential": RuleSpecificConfiguration(
+                        ruleId: "protocol-existential",
+                        severity: .error
+                    ),
+                ]
+            )
+        )
+        let disabledConfiguration = Configuration(
+            advanced: AdvancedConfiguration(
+                ruleSettings: [
+                    "protocol-existential": RuleSpecificConfiguration(
+                        ruleId: "protocol-existential",
+                        enabled: false
+                    ),
+                ]
+            )
+        )
+
+        let configured = try await analyze(source, configuration: errorConfiguration)
+        let disabled = try await analyze(source, configuration: disabledConfiguration)
+
+        XCTAssertEqual(configured.map(\.severity), [.error])
+        XCTAssertTrue(disabled.isEmpty)
+    }
+
+    func testDescriptorPublishesConservativeDefaultAndNoFixAuthority() throws {
+        let descriptor = try XCTUnwrap(
+            RuleEngine.defaultRegistry.descriptor(for: "protocol-existential")
+        )
+        let options = Dictionary(uniqueKeysWithValues: descriptor.options.map { ($0.name, $0) })
+
+        XCTAssertEqual(descriptor.evidence, .advisory)
+        XCTAssertEqual(descriptor.provenance, .syntax)
+        XCTAssertEqual(descriptor.fixPolicy, .none)
+        XCTAssertEqual(
+            options["requireHotPathAnnotation"]?.defaultValue,
+            .booleanValue(true)
+        )
+        XCTAssertFalse(descriptor.gateable)
+    }
+
+    private func analyze(
+        _ source: String,
+        configuration: Configuration = Configuration()
+    ) async throws -> [Violation] {
+        try await analyzeTemporarySource(
+            with: ProtocolExistentialRule(),
+            source: source,
+            configuration: configuration
+        )
     }
 }
