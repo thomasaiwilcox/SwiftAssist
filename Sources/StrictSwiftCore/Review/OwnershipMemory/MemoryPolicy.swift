@@ -2,7 +2,8 @@ import Foundation
 import Yams
 
 public struct MemoryPolicy: Codable, Sendable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
+    public static let supportedSchemaVersions: Set<Int> = [1, 2]
     public static let formatIdentifier = "swiftassist-memory-policy"
 
     public let schemaVersion: Int
@@ -13,11 +14,13 @@ public struct MemoryPolicy: Codable, Sendable {
     public let uniqueResources: [MemoryUniqueResourcePolicy]
     public let caches: [MemoryCachePolicy]
     public let runtimeBudgets: [RuntimeMemoryBudget]
+    public let ownershipZones: [OwnershipZone]
+    public let ownershipContracts: [OwnershipContractDeclaration]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema"
         case format, strictMemorySafety, hotPaths, lifecycles
-        case uniqueResources, caches, runtimeBudgets
+        case uniqueResources, caches, runtimeBudgets, ownershipZones, ownershipContracts
     }
 
     public init(
@@ -28,7 +31,9 @@ public struct MemoryPolicy: Codable, Sendable {
         lifecycles: [MemoryLifecyclePolicy] = [],
         uniqueResources: [MemoryUniqueResourcePolicy] = [],
         caches: [MemoryCachePolicy] = [],
-        runtimeBudgets: [RuntimeMemoryBudget] = []
+        runtimeBudgets: [RuntimeMemoryBudget] = [],
+        ownershipZones: [OwnershipZone] = [],
+        ownershipContracts: [OwnershipContractDeclaration] = []
     ) {
         self.schemaVersion = schemaVersion
         self.format = format
@@ -38,6 +43,8 @@ public struct MemoryPolicy: Codable, Sendable {
         self.uniqueResources = uniqueResources
         self.caches = caches
         self.runtimeBudgets = runtimeBudgets
+        self.ownershipZones = ownershipZones
+        self.ownershipContracts = ownershipContracts
     }
 
     public init(from decoder: Decoder) throws {
@@ -58,6 +65,14 @@ public struct MemoryPolicy: Codable, Sendable {
         runtimeBudgets = try container.decodeIfPresent(
             [RuntimeMemoryBudget].self,
             forKey: .runtimeBudgets
+        ) ?? []
+        ownershipZones = try container.decodeIfPresent(
+            [OwnershipZone].self,
+            forKey: .ownershipZones
+        ) ?? []
+        ownershipContracts = try container.decodeIfPresent(
+            [OwnershipContractDeclaration].self,
+            forKey: .ownershipContracts
         ) ?? []
     }
 
@@ -388,11 +403,24 @@ public struct LoadedMemoryPolicy: Sendable {
     public let policy: MemoryPolicy
     public let sourceURL: URL
     public let sourceSHA256: String
+    public let normalizedPolicy: NormalizedMemoryPolicy
+    public let normalizedSHA256: String
+    public let sourceSchemaVersion: Int
 
-    public init(policy: MemoryPolicy, sourceURL: URL, sourceSHA256: String) {
+    public init(
+        policy: MemoryPolicy,
+        sourceURL: URL,
+        sourceSHA256: String,
+        normalizedPolicy: NormalizedMemoryPolicy,
+        normalizedSHA256: String,
+        sourceSchemaVersion: Int
+    ) {
         self.policy = policy
         self.sourceURL = sourceURL
         self.sourceSHA256 = sourceSHA256
+        self.normalizedPolicy = normalizedPolicy
+        self.normalizedSHA256 = normalizedSHA256
+        self.sourceSchemaVersion = sourceSchemaVersion
     }
 }
 
@@ -449,7 +477,8 @@ public enum MemoryPolicyLoader {
         guard let source = String(data: data, encoding: .utf8) else {
             throw MemoryPolicyError.unreadable(resolved.path)
         }
-        try rejectUnknownKeys(source)
+        let metadata = try documentMetadata(source)
+        try rejectUnknownKeys(source, schemaVersion: metadata.schemaVersion)
         let policy: MemoryPolicy
         do {
             policy = try YAMLDecoder().decode(MemoryPolicy.self, from: source)
@@ -457,22 +486,43 @@ public enum MemoryPolicyLoader {
             throw MemoryPolicyError.invalidDocument(error.localizedDescription)
         }
         try validate(policy)
+        let normalizedPolicy = try MemoryPolicyNormalizer.normalize(policy)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let normalizedData: Data
+        do {
+            normalizedData = try encoder.encode(normalizedPolicy)
+        } catch {
+            throw MemoryPolicyError.invalidDocument(
+                "normalized policy could not be encoded: \(error.localizedDescription)"
+            )
+        }
         return LoadedMemoryPolicy(
             policy: policy,
             sourceURL: resolved,
-            sourceSHA256: SHA256Digest.hexDigest(data)
+            sourceSHA256: SHA256Digest.hexDigest(data),
+            normalizedPolicy: normalizedPolicy,
+            normalizedSHA256: SHA256Digest.hexDigest(normalizedData),
+            sourceSchemaVersion: metadata.schemaVersion
         )
     }
 
     public static func validate(_ policy: MemoryPolicy) throws {
-        guard policy.schemaVersion == MemoryPolicy.currentSchemaVersion,
+        guard MemoryPolicy.supportedSchemaVersions.contains(policy.schemaVersion),
               policy.format == MemoryPolicy.formatIdentifier else {
             throw MemoryPolicyError.unsupportedSchema(
-                "expected \(MemoryPolicy.formatIdentifier) schema \(MemoryPolicy.currentSchemaVersion)"
+                "expected \(MemoryPolicy.formatIdentifier) schema 1 or 2"
+            )
+        }
+        if policy.schemaVersion == 1,
+           !policy.ownershipZones.isEmpty || !policy.ownershipContracts.isEmpty {
+            throw MemoryPolicyError.invalidDocument(
+                "schema 1 does not support ownershipZones or ownershipContracts"
             )
         }
         let identifiers = policy.hotPaths.map(\.id) + policy.lifecycles.map(\.id) +
-            (policy.strictMemorySafety?.permittedUnsafeBoundaries.map(\.id) ?? [])
+            (policy.strictMemorySafety?.permittedUnsafeBoundaries.map(\.id) ?? []) +
+            policy.ownershipZones.map(\.id) + policy.ownershipContracts.map(\.id)
         guard identifiers.allSatisfy(isIdentifier), Set(identifiers).count == identifiers.count else {
             throw MemoryPolicyError.invalidDocument("policy IDs must be unique lowercase identifiers")
         }
@@ -530,14 +580,161 @@ public enum MemoryPolicyLoader {
         }) != false else {
             throw MemoryPolicyError.invalidDocument("unsafe boundaries require symbol, rationale, approval, and YYYY-MM-DD review date")
         }
+        try validateOwnershipSchema(policy)
+        _ = try MemoryPolicyNormalizer.normalize(policy)
     }
 
-    private static func rejectUnknownKeys(_ source: String) throws {
+    private static func validateOwnershipSchema(_ policy: MemoryPolicy) throws {
+        let maximumItems = 4_096
+        guard policy.ownershipZones.count <= maximumItems,
+              policy.ownershipContracts.count <= maximumItems else {
+            throw MemoryPolicyError.invalidDocument(
+                "ownership zones and contracts may contain at most \(maximumItems) items"
+            )
+        }
+        guard policy.ownershipZones.allSatisfy({ zone in
+            !zone.paths.isEmpty && zone.paths.count <= maximumItems &&
+                zone.paths.allSatisfy(validZonePath) &&
+                Set(zone.paths).count == zone.paths.count &&
+                zone.requirements.runtimeScenarioOnChange.map(nonempty) != false
+        }) else {
+            throw MemoryPolicyError.invalidDocument(
+                "ownership zones require unique confined repository-relative paths and valid requirements"
+            )
+        }
+        guard policy.ownershipContracts.allSatisfy({ contract in
+            validSubject(contract.subject) &&
+                validTransfer(contract.transfer, model: contract.model, escape: contract.escape) &&
+                validLifetimeAndEscape(contract) &&
+                validStringSet(contract.permittedOwners) &&
+                validStringSet(contract.forbiddenOwners) &&
+                Set(contract.permittedOwners).isDisjoint(with: contract.forbiddenOwners)
+        }) else {
+            throw MemoryPolicyError.invalidDocument(
+                "ownership contracts contain an invalid subject, transfer, owner, or external-boundary declaration"
+            )
+        }
+        guard policy.lifecycles.allSatisfy({ lifecycle in
+            lifecycle.replacementPolicy == nil ||
+                lifecycle.replacementPolicy == "cancel-before-replace"
+        }) else {
+            throw MemoryPolicyError.invalidDocument(
+                "schema-2 lifecycle replacementPolicy must be cancel-before-replace"
+            )
+        }
+    }
+
+    private static func validSubject(_ subject: OwnershipContractSubject) -> Bool {
+        guard boundedNonempty(subject.module), boundedNonempty(subject.symbol),
+              subject.target.map(boundedNonempty) != false,
+              subject.signature.map(boundedNonempty) != false,
+              subject.declarationUSR.map(boundedNonempty) != false else {
+            return false
+        }
+        switch subject.kind {
+        case .parameter:
+            return subject.parameter.map(boundedNonempty) == true
+        default:
+            return subject.parameter == nil
+        }
+    }
+
+    private static func validTransfer(
+        _ transfer: OwnershipTransferPolicy?,
+        model: OwnershipModel,
+        escape: OwnershipEscapePolicy
+    ) -> Bool {
+        guard let transfer else { return true }
+        guard validStringSet(transfer.targets), validStringSet(transfer.operations) else {
+            return false
+        }
+        switch transfer.mode {
+        case .targetOnly:
+            return !transfer.targets.isEmpty && transfer.operations.isEmpty
+        case .operationOnly:
+            return transfer.targets.isEmpty && !transfer.operations.isEmpty
+        case .forbidden, .permitted, .required:
+            return transfer.targets.isEmpty && transfer.operations.isEmpty
+        case .external:
+            return transfer.targets.isEmpty && transfer.operations.isEmpty &&
+                (model == .external || OwnershipEscapeChannel.allCases.contains {
+                    escape[$0] == .external
+                })
+        }
+    }
+
+    private static func validLifetimeAndEscape(
+        _ contract: OwnershipContractDeclaration
+    ) -> Bool {
+        if contract.lifetime == .external, contract.model != .external { return false }
+        if contract.lifetime == .explicitTerminalOperation, contract.model != .unique {
+            return false
+        }
+        if contract.model == .borrowedView, contract.transfer?.mode == .required {
+            return false
+        }
+        if contract.model == .repositoryRoot,
+           let lifetime = contract.lifetime,
+           [.lexical, .call, .task, .explicitTerminalOperation].contains(lifetime) {
+            return false
+        }
+        let externalEscapes = OwnershipEscapeChannel.allCases.contains {
+            contract.escape[$0] == .external
+        }
+        if externalEscapes, contract.model != .external,
+           contract.transfer?.mode != .external {
+            return false
+        }
+        return true
+    }
+
+    private static func validStringSet(_ values: [String]) -> Bool {
+        values.count <= 4_096 && values.allSatisfy(boundedNonempty) &&
+            Set(values).count == values.count
+    }
+
+    private static func boundedNonempty(_ value: String) -> Bool {
+        value.utf8.count <= 2_048 && nonempty(value)
+    }
+
+    private static func validZonePath(_ value: String) -> Bool {
+        guard boundedNonempty(value), !value.hasPrefix("/"), !value.hasPrefix("~"),
+              !value.contains("\\"), !value.contains("\0") else {
+            return false
+        }
+        let components = value.split(separator: "/", omittingEmptySubsequences: false)
+        return !components.isEmpty && components.allSatisfy {
+            !$0.isEmpty && $0 != "." && $0 != ".."
+        }
+    }
+
+    private static func documentMetadata(
+        _ source: String
+    ) throws -> (schemaVersion: Int, format: String) {
+        guard let root = try Yams.load(yaml: source) as? [String: Any] else {
+            throw MemoryPolicyError.invalidDocument("document root must be a mapping")
+        }
+        guard let schemaVersion = root["schema"] as? Int,
+              let format = root["format"] as? String else {
+            throw MemoryPolicyError.invalidDocument("schema and format are required")
+        }
+        guard MemoryPolicy.supportedSchemaVersions.contains(schemaVersion),
+              format == MemoryPolicy.formatIdentifier else {
+            throw MemoryPolicyError.unsupportedSchema(
+                "expected \(MemoryPolicy.formatIdentifier) schema 1 or 2"
+            )
+        }
+        return (schemaVersion, format)
+    }
+
+    private static func rejectUnknownKeys(_ source: String, schemaVersion: Int) throws {
         guard let root = try Yams.load(yaml: source) as? [String: Any] else {
             throw MemoryPolicyError.invalidDocument("document root must be a mapping")
         }
         let allowed: [String: Set<String>] = [
-            "": ["schema", "format", "strictMemorySafety", "hotPaths", "lifecycles", "uniqueResources", "caches", "runtimeBudgets"],
+            "": schemaVersion == 1
+                ? ["schema", "format", "strictMemorySafety", "hotPaths", "lifecycles", "uniqueResources", "caches", "runtimeBudgets"]
+                : ["schema", "format", "strictMemorySafety", "hotPaths", "lifecycles", "uniqueResources", "caches", "runtimeBudgets", "ownershipZones", "ownershipContracts"],
             "strictMemorySafety": ["requiredTargets", "permittedUnsafeBoundaries"],
             "strictMemorySafety.permittedUnsafeBoundaries[]": ["id", "symbol", "rationale", "approvedBy", "reviewAfter"],
             "hotPaths[]": ["id", "symbols", "requireCompilerOwnershipEvidenceOnChange", "compilerBudgets", "runtimeScenarios"],
@@ -546,6 +743,12 @@ public enum MemoryPolicyLoader {
             "uniqueResources[]": ["type", "terminalOperations", "destructionFallback", "transferable"],
             "caches[]": ["symbol", "maximumCount", "maximumCostBytes", "eviction", "memoryPressureAction"],
             "runtimeBudgets[]": ["scenario", "metric", "minimumSamples", "statistic", "maximumVariance", "maximumAbsoluteValue", "maximumAbsoluteRegression", "maximumRelativeRegression"],
+            "ownershipZones[]": ["id", "paths", "mode", "requirements"],
+            "ownershipZones[].requirements": ["explicitPublicAPIConventions", "taskOwnershipDeclarations", "compilerOwnershipEvidenceOnChange", "runtimeScenarioOnChange"],
+            "ownershipContracts[]": ["id", "subject", "model", "transfer", "escape", "lifetime", "permittedOwners", "forbiddenOwners"],
+            "ownershipContracts[].subject": ["module", "symbol", "kind", "target", "parameter", "signature", "declarationUSR"],
+            "ownershipContracts[].transfer": ["mode", "targets", "operations"],
+            "ownershipContracts[].escape": ["storedProperty", "storedClosure", "escapingCallback", "unstructuredTask", "detachedTask", "actorState", "globalStorage", "cache", "objectiveC", "unsafeBoundary", "continuation"],
         ]
         try validateMapping(root, path: "", allowed: allowed)
     }

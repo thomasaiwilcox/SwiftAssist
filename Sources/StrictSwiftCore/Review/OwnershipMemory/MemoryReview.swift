@@ -9,6 +9,8 @@ public struct MemoryReviewRequest: Sendable {
     public let candidateCompilerOwnershipEvidenceURL: URL?
     public let baselineRuntimeMemoryEvidenceURL: URL?
     public let candidateRuntimeMemoryEvidenceURL: URL?
+    public let baselineWorkspaceEvidenceURL: URL?
+    public let candidateWorkspaceEvidenceURL: URL?
     public let candidateProjectEvidenceURL: URL?
     public let evaluationDate: String
 
@@ -21,6 +23,8 @@ public struct MemoryReviewRequest: Sendable {
         candidateCompilerOwnershipEvidenceURL: URL? = nil,
         baselineRuntimeMemoryEvidenceURL: URL? = nil,
         candidateRuntimeMemoryEvidenceURL: URL? = nil,
+        baselineWorkspaceEvidenceURL: URL? = nil,
+        candidateWorkspaceEvidenceURL: URL? = nil,
         candidateProjectEvidenceURL: URL? = nil,
         evaluationDate: String = ReviewEvaluationClock.todayUTC()
     ) {
@@ -32,6 +36,8 @@ public struct MemoryReviewRequest: Sendable {
         self.candidateCompilerOwnershipEvidenceURL = candidateCompilerOwnershipEvidenceURL
         self.baselineRuntimeMemoryEvidenceURL = baselineRuntimeMemoryEvidenceURL
         self.candidateRuntimeMemoryEvidenceURL = candidateRuntimeMemoryEvidenceURL
+        self.baselineWorkspaceEvidenceURL = baselineWorkspaceEvidenceURL
+        self.candidateWorkspaceEvidenceURL = candidateWorkspaceEvidenceURL
         self.candidateProjectEvidenceURL = candidateProjectEvidenceURL
         self.evaluationDate = evaluationDate
     }
@@ -51,6 +57,7 @@ public struct MemoryReviewFinding: Codable, Hashable, Sendable {
     public let gateable: Bool
     public let detail: String
     public let evidenceSHA256: [String]
+    public let location: Location?
 
     public init(
         id: String,
@@ -58,7 +65,8 @@ public struct MemoryReviewFinding: Codable, Hashable, Sendable {
         outcome: MemoryReviewOutcome,
         gateable: Bool,
         detail: String,
-        evidenceSHA256: [String] = []
+        evidenceSHA256: [String] = [],
+        location: Location? = nil
     ) {
         self.id = id
         self.policyID = policyID
@@ -66,6 +74,7 @@ public struct MemoryReviewFinding: Codable, Hashable, Sendable {
         self.gateable = gateable
         self.detail = detail
         self.evidenceSHA256 = evidenceSHA256.sorted()
+        self.location = location
     }
 }
 
@@ -83,6 +92,12 @@ public struct MemoryReviewDimensions: Codable, Sendable {
     public let compilerFactDeltas: [CompilerOwnershipFactDelta]
     public let runtimeMetricDeltas: [RuntimeMemoryMetricDelta]
     public let unsafeCompilerSiteDelta: Int?
+    public let ownershipContractsAdded: Int
+    public let ownershipContractsRemoved: Int
+    public let ownershipContractsModified: Int
+    public let ownershipZonesChanged: Int
+    public let ownershipSignatureChanges: Int
+    public let contractEvaluationChanges: Int
 }
 
 public struct MemoryReviewReport: Codable, Sendable {
@@ -93,11 +108,17 @@ public struct MemoryReviewReport: Codable, Sendable {
     public let baseSourceSnapshotSHA256: String
     public let candidateSourceSnapshotSHA256: String
     public let memoryPolicySHA256: String
+    public let baselinePolicy: MemoryPolicyIdentity
+    public let candidatePolicy: MemoryPolicyIdentity
     public let evaluationDate: String
     public let passed: Bool
     public let changedPaths: [String]
     public let changedSymbols: [String]
     public let ownershipDeltas: [MemoryOwnershipEdgeDelta]
+    public let ownershipContractDeltas: [OwnershipContractDelta]
+    public let ownershipZoneDeltas: [OwnershipZoneDelta]
+    public let contractEvaluationDeltas: [OwnershipContractEvaluationDelta]
+    public let ownershipSignatureDeltas: [OwnershipSignatureDiff]
     public let compilerComparison: CompilerOwnershipComparison?
     public let runtimeComparison: RuntimeMemoryComparison?
     public let dimensions: MemoryReviewDimensions
@@ -109,30 +130,42 @@ public struct MemoryReviewReport: Codable, Sendable {
         baseSourceSnapshotSHA256: String,
         candidateSourceSnapshotSHA256: String,
         memoryPolicySHA256: String,
+        baselinePolicy: MemoryPolicyIdentity,
+        candidatePolicy: MemoryPolicyIdentity,
         evaluationDate: String,
         changedPaths: [String],
         changedSymbols: [String],
         ownershipDeltas: [MemoryOwnershipEdgeDelta],
+        ownershipContractDeltas: [OwnershipContractDelta],
+        ownershipZoneDeltas: [OwnershipZoneDelta],
+        contractEvaluationDeltas: [OwnershipContractEvaluationDelta],
+        ownershipSignatureDeltas: [OwnershipSignatureDiff],
         compilerComparison: CompilerOwnershipComparison?,
         runtimeComparison: RuntimeMemoryComparison?,
         dimensions: MemoryReviewDimensions,
         findings: [MemoryReviewFinding],
         limitations: [String]
     ) {
-        schemaVersion = 1
+        schemaVersion = 2
         format = "swiftassist-memory-review"
         proposalReference = ReviewProposalReference(
-            document: "swiftassist-ownership-memory-engineering-proposal-v0.1.md",
-            relevantSections: ["§18 Change-quality review integration", "§14 Repository memory policy"]
+            document: "swiftassist-ownership-contracts-change-review-proposal-v0.1.md",
+            relevantSections: ["§11 Ownership-aware memory review", "§7 Derived ownership signatures"]
         )
         self.base = base
         self.baseSourceSnapshotSHA256 = baseSourceSnapshotSHA256
         self.candidateSourceSnapshotSHA256 = candidateSourceSnapshotSHA256
         self.memoryPolicySHA256 = memoryPolicySHA256
+        self.baselinePolicy = baselinePolicy
+        self.candidatePolicy = candidatePolicy
         self.evaluationDate = evaluationDate
         self.changedPaths = changedPaths
         self.changedSymbols = changedSymbols
         self.ownershipDeltas = ownershipDeltas
+        self.ownershipContractDeltas = ownershipContractDeltas
+        self.ownershipZoneDeltas = ownershipZoneDeltas
+        self.contractEvaluationDeltas = contractEvaluationDeltas
+        self.ownershipSignatureDeltas = ownershipSignatureDeltas
         self.compilerComparison = compilerComparison
         self.runtimeComparison = runtimeComparison
         self.dimensions = dimensions
@@ -147,12 +180,16 @@ private struct MemoryReviewEvidence {
     let candidateCompiler: CompilerOwnershipEvidenceStore?
     let baselineRuntime: RuntimeMemoryEvidenceStore?
     let candidateRuntime: RuntimeMemoryEvidenceStore?
+    let baselineWorkspaceOverlay: WorkspaceEvidenceOverlay
+    let candidateWorkspaceOverlay: WorkspaceEvidenceOverlay
     let candidateProject: ProjectEvidenceStore?
 }
 
 private struct PreparedMemoryReview {
     let baseLabel: String
     let policy: LoadedMemoryPolicy
+    let baselinePolicy: LoadedMemoryPolicy?
+    let policyRelativePath: String
     let baselineWorkspace: WorkspaceSnapshot
     let candidateWorkspace: WorkspaceSnapshot
     let changedPaths: [String]
@@ -161,6 +198,10 @@ private struct PreparedMemoryReview {
     let baselineOwnership: OwnershipMemorySnapshot
     let candidateOwnership: OwnershipMemorySnapshot
     let ownershipDeltas: [MemoryOwnershipEdgeDelta]
+    let ownershipContractDeltas: [OwnershipContractDelta]
+    let ownershipZoneDeltas: [OwnershipZoneDelta]
+    let contractEvaluationDeltas: [OwnershipContractEvaluationDelta]
+    let ownershipSignatureDeltas: [OwnershipSignatureDiff]
     let compilerComparison: CompilerOwnershipComparison?
     let runtimeComparison: RuntimeMemoryComparison?
 }
@@ -169,6 +210,7 @@ public struct MemoryReviewEngine: Sendable {
     public init() {}
 
     public func review(_ request: MemoryReviewRequest) async throws -> MemoryReviewReport {
+        try MemoryReviewFindingCatalog.validate()
         let prepared = try await prepareReview(request)
         let baselineCycleCount = staticCycleCount(prepared.baselineOwnership)
         let candidateCycleCount = staticCycleCount(prepared.candidateOwnership)
@@ -192,22 +234,55 @@ public struct MemoryReviewEngine: Sendable {
             staticCycleCandidateDelta: candidateCycleCount - baselineCycleCount,
             compilerFactDeltas: compilerDeltas,
             runtimeMetricDeltas: runtimeDeltas,
-            unsafeCompilerSiteDelta: unsafeDelta
+            unsafeCompilerSiteDelta: unsafeDelta,
+            ownershipContractsAdded: prepared.ownershipContractDeltas.filter { $0.kind == .added }.count,
+            ownershipContractsRemoved: prepared.ownershipContractDeltas.filter { $0.kind == .removed }.count,
+            ownershipContractsModified: prepared.ownershipContractDeltas.filter { $0.kind == .modified }.count,
+            ownershipZonesChanged: prepared.ownershipZoneDeltas.count,
+            ownershipSignatureChanges: prepared.ownershipSignatureDeltas.reduce(0) { $0 + $1.changes.count },
+            contractEvaluationChanges: prepared.contractEvaluationDeltas.count
+        )
+        let baselinePolicyIdentity = policyIdentity(
+            prepared.baselinePolicy,
+            path: prepared.policyRelativePath
+        )
+        let candidatePolicyIdentity = policyIdentity(
+            prepared.policy,
+            path: prepared.policyRelativePath
         )
         return MemoryReviewReport(
             base: prepared.baseLabel,
             baseSourceSnapshotSHA256: prepared.baselineWorkspace.sourceSnapshotSHA256,
             candidateSourceSnapshotSHA256: prepared.candidateWorkspace.sourceSnapshotSHA256,
             memoryPolicySHA256: prepared.policy.sourceSHA256,
+            baselinePolicy: baselinePolicyIdentity,
+            candidatePolicy: candidatePolicyIdentity,
             evaluationDate: request.evaluationDate,
             changedPaths: prepared.changedPaths,
             changedSymbols: prepared.changedSymbols,
             ownershipDeltas: prepared.ownershipDeltas,
+            ownershipContractDeltas: prepared.ownershipContractDeltas,
+            ownershipZoneDeltas: prepared.ownershipZoneDeltas,
+            contractEvaluationDeltas: prepared.contractEvaluationDeltas,
+            ownershipSignatureDeltas: prepared.ownershipSignatureDeltas,
             compilerComparison: prepared.compilerComparison,
             runtimeComparison: prepared.runtimeComparison,
             dimensions: dimensions,
             findings: findings,
-            limitations: reviewLimitations(prepared.evidence)
+            limitations: reviewLimitations(prepared)
+        )
+    }
+
+    private func policyIdentity(
+        _ policy: LoadedMemoryPolicy?,
+        path: String
+    ) -> MemoryPolicyIdentity {
+        MemoryPolicyIdentity(
+            present: policy != nil,
+            path: path,
+            schemaVersion: policy?.sourceSchemaVersion,
+            sourceSHA256: policy?.sourceSHA256,
+            normalizedSHA256: policy?.normalizedSHA256
         )
     }
 
@@ -222,6 +297,20 @@ public struct MemoryReviewEngine: Sendable {
         let baseline = try resolveBaseline(for: request, candidateRoot: candidateRoot)
         defer { baseline.shadow?.cleanup() }
         let loadedPolicy = try loadPolicy(from: request.policyURL, projectRoot: candidateRoot)
+        let policyRelativePath = WorkspaceLoader.relativePath(
+            loadedPolicy.sourceURL,
+            from: candidateRoot
+        )
+        let baselinePolicyURL = baseline.root.appendingPathComponent(policyRelativePath)
+        let baselinePolicy: LoadedMemoryPolicy?
+        if FileManager.default.fileExists(atPath: baselinePolicyURL.path) {
+            baselinePolicy = try MemoryPolicyLoader.load(
+                from: baselinePolicyURL,
+                projectRoot: baseline.root
+            )
+        } else {
+            baselinePolicy = nil
+        }
         let candidateWorkspace = try await WorkspaceLoader().load(
             projectRoot: candidateRoot,
             configuration: try Configuration.discoverAndLoad(in: candidateRoot)
@@ -230,7 +319,11 @@ public struct MemoryReviewEngine: Sendable {
             projectRoot: baseline.root,
             configuration: try Configuration.discoverAndLoad(in: baseline.root)
         )
-        let changes = changedScope(base: baseWorkspace, candidate: candidateWorkspace)
+        var changes = changedScope(base: baseWorkspace, candidate: candidateWorkspace)
+        if (loadedPolicy.sourceSchemaVersion == 2 || baselinePolicy?.sourceSchemaVersion == 2),
+           baselinePolicy?.sourceSHA256 != loadedPolicy.sourceSHA256 {
+            changes.paths = Array(Set(changes.paths + [policyRelativePath])).sorted()
+        }
         let evidence = try loadEvidence(
             request,
             baselineRoot: baseline.root,
@@ -238,19 +331,23 @@ public struct MemoryReviewEngine: Sendable {
             baselineWorkspace: baseWorkspace,
             candidateWorkspace: candidateWorkspace
         )
-        let baseOverlay = (evidence.baselineCompiler?.workspaceOverlay ?? .empty)
+        let baseOverlay = evidence.baselineWorkspaceOverlay
+            .merging(evidence.baselineCompiler?.workspaceOverlay ?? .empty)
             .merging(evidence.baselineRuntime?.workspaceOverlay ?? .empty)
-        let candidateOverlay = (evidence.candidateCompiler?.workspaceOverlay ?? .empty)
+        let candidateOverlay = evidence.candidateWorkspaceOverlay
+            .merging(evidence.candidateCompiler?.workspaceOverlay ?? .empty)
             .merging(evidence.candidateRuntime?.workspaceOverlay ?? .empty)
         let baseOwnership = OwnershipMemorySnapshotBuilder().build(
             from: baseWorkspace,
             overlay: baseOverlay,
-            lifecycleRoots: loadedPolicy.policy.lifecycleRoots
+            lifecycleRoots: baselinePolicy?.policy.lifecycleRoots ?? [],
+            contracts: baselinePolicy?.normalizedPolicy.contractRegistry ?? .empty
         )
         let candidateOwnership = OwnershipMemorySnapshotBuilder().build(
             from: candidateWorkspace,
             overlay: candidateOverlay,
-            lifecycleRoots: loadedPolicy.policy.lifecycleRoots
+            lifecycleRoots: loadedPolicy.policy.lifecycleRoots,
+            contracts: loadedPolicy.normalizedPolicy.contractRegistry
         )
         let ownershipDeltas = ownershipDeltas(
             base: baseOwnership,
@@ -268,9 +365,27 @@ public struct MemoryReviewEngine: Sendable {
                 candidate: $1.manifest
             )
         }
+        let contractDeltas = OwnershipReviewDiff.contracts(
+            baseline: baseOwnership.contractRegistry,
+            candidate: candidateOwnership.contractRegistry
+        )
+        let zoneDeltas = OwnershipReviewDiff.zones(
+            baseline: baseOwnership.contractRegistry,
+            candidate: candidateOwnership.contractRegistry
+        )
+        let evaluationDeltas = OwnershipReviewDiff.evaluations(
+            baseline: baseOwnership.contractEvaluations,
+            candidate: candidateOwnership.contractEvaluations
+        )
+        let signatureDeltas = OwnershipReviewDiff.signatures(
+            baseline: baseOwnership.signatures,
+            candidate: candidateOwnership.signatures
+        )
         return PreparedMemoryReview(
             baseLabel: baseline.label,
             policy: loadedPolicy,
+            baselinePolicy: baselinePolicy,
+            policyRelativePath: policyRelativePath,
             baselineWorkspace: baseWorkspace,
             candidateWorkspace: candidateWorkspace,
             changedPaths: changes.paths,
@@ -279,6 +394,10 @@ public struct MemoryReviewEngine: Sendable {
             baselineOwnership: baseOwnership,
             candidateOwnership: candidateOwnership,
             ownershipDeltas: ownershipDeltas,
+            ownershipContractDeltas: contractDeltas,
+            ownershipZoneDeltas: zoneDeltas,
+            contractEvaluationDeltas: evaluationDeltas,
+            ownershipSignatureDeltas: signatureDeltas,
             compilerComparison: compilerComparison,
             runtimeComparison: runtimeComparison
         )
@@ -343,6 +462,18 @@ public struct MemoryReviewEngine: Sendable {
                 expectedSourceSnapshotSHA256: candidateWorkspace.sourceSnapshotSHA256
             )
         }
+        let baselineWorkspaceOverlay = try request.baselineWorkspaceEvidenceURL.map {
+            try WorkspaceEvidenceOverlayStore.load(
+                from: $0,
+                expectedSourceSnapshotSHA256: baselineWorkspace.sourceSnapshotSHA256
+            ).overlay
+        } ?? .empty
+        let candidateWorkspaceOverlay = try request.candidateWorkspaceEvidenceURL.map {
+            try WorkspaceEvidenceOverlayStore.load(
+                from: $0,
+                expectedSourceSnapshotSHA256: candidateWorkspace.sourceSnapshotSHA256
+            ).overlay
+        } ?? .empty
         let candidateProject = try request.candidateProjectEvidenceURL.map {
             try ProjectEvidenceStore.load(
                 from: $0,
@@ -356,6 +487,8 @@ public struct MemoryReviewEngine: Sendable {
             candidateCompiler: candidateCompiler,
             baselineRuntime: baselineRuntime,
             candidateRuntime: candidateRuntime,
+            baselineWorkspaceOverlay: baselineWorkspaceOverlay,
+            candidateWorkspaceOverlay: candidateWorkspaceOverlay,
             candidateProject: candidateProject
         )
     }
@@ -378,10 +511,16 @@ public struct MemoryReviewEngine: Sendable {
             projectEvidence: evidence.candidateProject,
             compilerEvidence: evidence.candidateCompiler
         )
-        findings += repositoryContractFindings(
-            policy: policy,
-            snapshot: prepared.candidateOwnership
-        )
+        if policy.schemaVersion == 1 {
+            findings += repositoryContractFindings(
+                policy: policy,
+                snapshot: prepared.candidateOwnership
+            )
+        } else {
+            findings += ownershipContractFindings(prepared)
+            findings += ownershipSignatureFindings(prepared)
+            findings += ownershipZoneFindings(prepared)
+        }
         findings += hotPathFindings(
             policy: policy,
             changedPaths: Set(prepared.changedPaths),
@@ -426,7 +565,215 @@ public struct MemoryReviewEngine: Sendable {
         return findings
     }
 
-    private func reviewLimitations(_ evidence: MemoryReviewEvidence) -> [String] {
+    private func ownershipContractFindings(
+        _ prepared: PreparedMemoryReview
+    ) -> [MemoryReviewFinding] {
+        let snapshot = prepared.candidateOwnership
+        func evaluationKey(_ value: OwnershipContractEvaluation) -> String {
+            [value.contractID, value.requirement.rawValue, value.requirementDetail]
+                .joined(separator: "|")
+        }
+        let baseline = Dictionary(uniqueKeysWithValues:
+            prepared.baselineOwnership.contractEvaluations.map { (evaluationKey($0), $0) }
+        )
+        return snapshot.contractEvaluations.compactMap { evaluation -> MemoryReviewFinding? in
+            switch evaluation.status {
+            case .satisfied, .notAsserted:
+                return nil
+            case .advisory:
+                guard evaluation.requirement == .ownerPolicy ||
+                        evaluation.requirement == .escapePolicy else { return nil }
+                return MemoryReviewFinding(
+                    id: evaluation.requirement == .ownerPolicy
+                        ? "ownership-owner-policy-unassessable"
+                        : "ownership-escape-forbidden",
+                    policyID: evaluation.contractID,
+                    outcome: .advisory,
+                    gateable: false,
+                    detail: evaluation.detail,
+                    evidenceSHA256: evaluation.supportingArtifactSHA256,
+                    location: evaluation.resolution.resolvedNodeIDs.first.flatMap {
+                        snapshot.node(id: $0)?.location
+                    }
+                )
+            case .unassessable:
+                return MemoryReviewFinding(
+                    id: evaluation.requirement == .subjectResolution
+                        ? "ownership-contract-unresolved"
+                        : "ownership-owner-policy-unassessable",
+                    policyID: evaluation.contractID,
+                    outcome: .unassessable,
+                    gateable: false,
+                    detail: evaluation.detail,
+                    evidenceSHA256: evaluation.supportingArtifactSHA256
+                )
+            case .violated:
+                let introduced = baseline[evaluationKey(evaluation)]?.status != .violated
+                return MemoryReviewFinding(
+                    id: findingID(for: evaluation.requirement),
+                    policyID: evaluation.contractID,
+                    outcome: introduced ? .failed : .advisory,
+                    gateable: introduced && evaluation.resolution.identityCompleteness == .exact,
+                    detail: introduced
+                        ? evaluation.detail
+                        : "Pre-existing contract violation: " + evaluation.detail,
+                    evidenceSHA256: evaluation.supportingArtifactSHA256,
+                    location: evaluation.resolution.resolvedNodeIDs.first.flatMap {
+                        snapshot.node(id: $0)?.location
+                    }
+                )
+            }
+        }
+    }
+
+    private func findingID(
+        for requirement: OwnershipContractRequirementKind
+    ) -> String {
+        switch requirement {
+        case .subjectResolution: "ownership-contract-unresolved"
+        case .ownershipModel: "ownership-model-violated"
+        case .transferPolicy: "ownership-transfer-policy-violated"
+        case .escapePolicy: "ownership-escape-forbidden"
+        case .ownerPolicy: "ownership-owner-policy-violated"
+        case .lifecycle: "ownership-lifecycle-drift"
+        case .terminalOperations: "ownership-terminal-operation-drift"
+        case .cacheBounds: "ownership-cache-contract-drift"
+        }
+    }
+
+    private func ownershipSignatureFindings(
+        _ prepared: PreparedMemoryReview
+    ) -> [MemoryReviewFinding] {
+        prepared.ownershipSignatureDeltas.flatMap { diff in
+            let location = prepared.candidateOwnership.signatures.first {
+                $0.callableQualifiedName == diff.callable
+            }?.location
+            return diff.changes.map { change in
+                let id: String
+                switch change.kind {
+                case .parameterConvention:
+                    id = "ownership-signature-parameter-changed"
+                case .closureEscape:
+                    id = "ownership-signature-closure-escape-changed"
+                case .resultConvention:
+                    id = "ownership-signature-result-changed"
+                case .effectAdded, .effectRemoved:
+                    id = "ownership-effect-introduced"
+                }
+                return MemoryReviewFinding(
+                    id: id,
+                    policyID: diff.callable,
+                    outcome: .advisory,
+                    gateable: false,
+                    detail: "Ownership signature component '\(change.component)' changed from '\(change.before ?? "absent")' to '\(change.after ?? "absent")'.",
+                    location: location
+                )
+            }
+        }
+    }
+
+    private func ownershipZoneFindings(
+        _ prepared: PreparedMemoryReview
+    ) -> [MemoryReviewFinding] {
+        let changed = Set(prepared.changedPaths)
+        var findings: [MemoryReviewFinding] = []
+        for zone in prepared.candidateOwnership.contractRegistry.zones {
+            let changedZonePaths = changed.filter {
+                $0 != prepared.policyRelativePath && zone.contains(repositoryRelativePath: $0)
+            }
+            guard !changedZonePaths.isEmpty else { continue }
+            if zone.requirements.compilerOwnershipEvidenceOnChange == .required,
+               (prepared.evidence.baselineCompiler == nil || prepared.evidence.candidateCompiler == nil) {
+                findings.append(MemoryReviewFinding(
+                    id: "ownership-zone-evidence-missing",
+                    policyID: zone.id,
+                    outcome: .failed,
+                    gateable: true,
+                    detail: "Ownership zone '\(zone.id)' changed without a baseline/candidate compiler-ownership evidence pair."
+                ))
+            }
+            if let scenario = zone.requirements.runtimeScenarioOnChange {
+                let baselineScenario = prepared.evidence.baselineRuntime?.manifest.scenario.id
+                let candidateScenario = prepared.evidence.candidateRuntime?.manifest.scenario.id
+                if baselineScenario != scenario || candidateScenario != scenario {
+                    findings.append(MemoryReviewFinding(
+                        id: "ownership-zone-evidence-missing",
+                        policyID: zone.id,
+                        outcome: .failed,
+                        gateable: true,
+                        detail: "Ownership zone '\(zone.id)' requires comparable runtime scenario '\(scenario)' on change."
+                    ))
+                }
+            }
+            if zone.mode == .lifetimeStrict ||
+                zone.requirements.taskOwnershipDeclarations == .required {
+                for task in prepared.candidateOwnership.nodes where
+                    task.kind == .task &&
+                    task.identity.path.map(zone.contains(repositoryRelativePath:)) == true &&
+                    changedZonePaths.contains(task.identity.path ?? "") {
+                    let declared = prepared.candidateOwnership.contractEvaluations.contains {
+                        $0.resolution.resolvedNodeIDs.contains(task.id)
+                    }
+                    if !declared {
+                        findings.append(MemoryReviewFinding(
+                            id: "ownership-lifecycle-drift",
+                            policyID: zone.id,
+                            outcome: .failed,
+                            gateable: true,
+                            detail: "Stored task '\(task.qualifiedName)' in lifetime-strict zone '\(zone.id)' has no ownership contract.",
+                            location: task.location
+                        ))
+                    }
+                }
+            }
+            if zone.mode == .resourceStrict {
+                for resource in prepared.candidateOwnership.nodes where
+                    resource.kind == .uniqueResource &&
+                    resource.identity.path.map(zone.contains(repositoryRelativePath:)) == true &&
+                    changedZonePaths.contains(resource.identity.path ?? "") {
+                    let declared = prepared.candidateOwnership.contractEvaluations.contains {
+                        $0.resolution.resolvedNodeIDs.contains(resource.id)
+                    }
+                    if !declared {
+                        findings.append(MemoryReviewFinding(
+                            id: "ownership-model-violated",
+                            policyID: zone.id,
+                            outcome: .failed,
+                            gateable: true,
+                            detail: "Unique resource '\(resource.qualifiedName)' in resource-strict zone '\(zone.id)' has no contract.",
+                            location: resource.location
+                        ))
+                    }
+                }
+            }
+            if zone.requirements.explicitPublicAPIConventions == .required {
+                let publicCallables = prepared.candidateWorkspace.index.declarations.filter {
+                    changedZonePaths.contains($0.path) &&
+                        [.public, .open].contains($0.accessibility) &&
+                        [.function, .initializer].contains($0.kind)
+                }
+                for callable in publicCallables {
+                    let signatures = prepared.candidateOwnership.signatures(matching: callable.qualifiedName)
+                    for signature in signatures where signature.parameters.contains(where: {
+                        $0.convention == .implicitDefault
+                    }) {
+                        findings.append(MemoryReviewFinding(
+                            id: "ownership-signature-parameter-changed",
+                            policyID: zone.id,
+                            outcome: .failed,
+                            gateable: true,
+                            detail: "Public callable '\(callable.qualifiedName)' in zone '\(zone.id)' lacks explicit ownership conventions for one or more parameters.",
+                            location: signature.location
+                        ))
+                    }
+                }
+            }
+        }
+        return findings
+    }
+
+    private func reviewLimitations(_ prepared: PreparedMemoryReview) -> [String] {
+        let evidence = prepared.evidence
         var limitations = [
             "Memory and latency are independent dimensions; this report does not synthesize an aggregate score.",
             "Static retaining paths do not prove runtime leaks.",
@@ -436,6 +783,19 @@ public struct MemoryReviewEngine: Sendable {
         }
         if evidence.baselineRuntime == nil || evidence.candidateRuntime == nil {
             limitations.append("A matched runtime-memory evidence pair was not supplied.")
+        }
+        if prepared.baselinePolicy == nil {
+            limitations.append(
+                "The baseline has no memory policy at '\(prepared.policyRelativePath)'; its policy state is explicitly absent."
+            )
+        }
+        let semanticAvailable = prepared.candidateOwnership.capabilities.contains {
+            $0.capability == .semantic && $0.availability == .available
+        }
+        if prepared.policy.sourceSchemaVersion == 2, !semanticAvailable {
+            limitations.append(
+                "Resolved ownership call-site impact is unavailable without typed semantic relation coverage; source-index name matches remain conservative."
+            )
         }
         return limitations
     }
@@ -460,18 +820,33 @@ public struct MemoryReviewEngine: Sendable {
         candidate: OwnershipMemorySnapshot
     ) -> [MemoryOwnershipEdgeDelta] {
         func values(_ snapshot: OwnershipMemorySnapshot) -> [String: MemoryOwnershipEdgeDelta] {
-            Dictionary(uniqueKeysWithValues: snapshot.edges.compactMap { edge in
+            var values: [String: MemoryOwnershipEdgeDelta] = [:]
+            for edge in snapshot.edges {
                 guard let source = snapshot.node(id: edge.source),
-                      let destination = snapshot.node(id: edge.destination) else { return nil }
-                let key = [source.qualifiedName, destination.qualifiedName, edge.kind.rawValue]
+                      let destination = snapshot.node(id: edge.destination) else { continue }
+                // Qualified names alone do not distinguish overloads. Keep the
+                // comparison source-hash independent, but include the stable
+                // declaration shape so equivalent snapshots compare cleanly.
+                // Assignment deliberately coalesces duplicate observations of
+                // the same logical relationship instead of trapping.
+                let key = [
+                    source.qualifiedName,
+                    source.kind.rawValue,
+                    source.typeName ?? "",
+                    destination.qualifiedName,
+                    destination.kind.rawValue,
+                    destination.typeName ?? "",
+                    edge.kind.rawValue,
+                ]
                     .joined(separator: "|")
-                return (key, MemoryOwnershipEdgeDelta(
+                values[key] = MemoryOwnershipEdgeDelta(
                     kind: .added,
                     source: source.qualifiedName,
                     destination: destination.qualifiedName,
                     edgeKind: edge.kind
-                ))
-            })
+                )
+            }
+            return values
         }
         let old = values(base), new = values(candidate)
         let removed = Set(old.keys).subtracting(new.keys).compactMap { key -> MemoryOwnershipEdgeDelta? in

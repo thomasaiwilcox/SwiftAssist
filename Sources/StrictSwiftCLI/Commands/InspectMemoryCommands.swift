@@ -8,8 +8,13 @@ private protocol CompilerFactInspectionCommand: WorkspaceInspectionCommand {
 
 private extension WorkspaceInspectionCommand {
     func ownershipMemorySnapshot(
-        policyPath: String?
-    ) async throws -> (OwnershipMemorySnapshot, OwnershipMemoryPolicyReference?) {
+        policyPath: String?,
+        workspaceEvidencePath: String?
+    ) async throws -> (
+        WorkspaceSnapshot,
+        OwnershipMemorySnapshot,
+        OwnershipMemoryPolicyReference?
+    ) {
         let workspace = try await snapshot()
         let loadedPolicy: LoadedMemoryPolicy?
         if let policyPath {
@@ -26,13 +31,25 @@ private extension WorkspaceInspectionCommand {
         let reference = loadedPolicy.map {
             OwnershipMemoryPolicyReference(
                 path: WorkspaceLoader.relativePath($0.sourceURL, from: workspace.projectRoot),
-                sha256: $0.sourceSHA256
+                sha256: $0.sourceSHA256,
+                normalizedSHA256: $0.normalizedSHA256,
+                schemaVersion: $0.sourceSchemaVersion
             )
         }
+        let overlay = try workspaceEvidencePath.map {
+            try WorkspaceEvidenceOverlayStore.load(
+                from: URL(fileURLWithPath: $0, relativeTo: workspace.projectRoot)
+                    .standardizedFileURL,
+                expectedSourceSnapshotSHA256: workspace.sourceSnapshotSHA256
+            ).overlay
+        } ?? .empty
         return (
+            workspace,
             OwnershipMemorySnapshotBuilder().build(
                 from: workspace,
-                lifecycleRoots: loadedPolicy?.policy.lifecycleRoots ?? []
+                overlay: overlay,
+                lifecycleRoots: loadedPolicy?.policy.lifecycleRoots ?? [],
+                contracts: loadedPolicy?.normalizedPolicy.contractRegistry ?? .empty
             ),
             reference
         )
@@ -47,18 +64,34 @@ struct InspectOwnershipCommand: AsyncParsableCommand, WorkspaceInspectionCommand
     @Argument var subject: String
     @Argument var paths: [String] = []
     @Option(name: .long) var policy: String?
+    @Option(name: .long, help: "Validated shared semantic workspace evidence overlay")
+    var workspaceEvidence: String?
     @Option(name: .long) var format = "agent"
     @Option(name: .long) var budgetBytes = 12_000
     @Option(name: .long) var maxItems = 20
+    @Flag(name: .long, help: "Include the callable ownership signature when available")
+    var signature = false
+    @Flag(name: .long, help: "Include conservative source-index impact separately from resolved impact")
+    var impact = false
 
     func run() async throws {
-        let (snapshot, policyReference) = try await ownershipMemorySnapshot(policyPath: policy)
+        let (workspace, snapshot, policyReference) = try await ownershipMemorySnapshot(
+            policyPath: policy,
+            workspaceEvidencePath: workspaceEvidence
+        )
         let packet = try OwnershipMemoryInspector().inspect(
             subject: subject,
             kind: .ownership,
             in: snapshot,
             maximumItems: maxItems,
-            policy: policyReference
+            policy: policyReference,
+            includeSignature: signature,
+            impact: impact ? OwnershipImpactAnalyzer().inspect(
+                subject: subject,
+                workspace: workspace,
+                ownership: snapshot,
+                maximumItems: maxItems
+            ) : nil
         )
         try render(packet) { humanOwnershipMemory(packet) }
     }
@@ -72,6 +105,8 @@ struct InspectRetentionCommand: AsyncParsableCommand, WorkspaceInspectionCommand
     @Argument var subject: String
     @Argument var paths: [String] = []
     @Option(name: .long) var policy: String?
+    @Option(name: .long, help: "Validated shared semantic workspace evidence overlay")
+    var workspaceEvidence: String?
     @Option(name: .long) var format = "agent"
     @Option(name: .long) var budgetBytes = 12_000
     @Option(name: .long) var maxItems = 20
@@ -81,7 +116,10 @@ struct InspectRetentionCommand: AsyncParsableCommand, WorkspaceInspectionCommand
         guard maxDepth > 0 else {
             throw ValidationError("--max-depth must be greater than zero.")
         }
-        let (snapshot, policyReference) = try await ownershipMemorySnapshot(policyPath: policy)
+        let (_, snapshot, policyReference) = try await ownershipMemorySnapshot(
+            policyPath: policy,
+            workspaceEvidencePath: workspaceEvidence
+        )
         let packet = try OwnershipMemoryInspector().inspect(
             subject: subject,
             kind: .retention,
@@ -104,6 +142,8 @@ struct InspectMemoryCommand: AsyncParsableCommand, WorkspaceInspectionCommand {
     @Option(name: .long) var policy: String?
     @Option(name: .long) var compilerOwnershipEvidence: String?
     @Option(name: .long) var runtimeMemoryEvidence: String?
+    @Option(name: .long, help: "Validated shared semantic workspace evidence overlay")
+    var workspaceEvidence: String?
     @Option(name: .long) var format = "agent"
     @Option(name: .long) var budgetBytes = 12_000
     @Option(name: .long) var maxItems = 20
@@ -125,6 +165,12 @@ struct InspectMemoryCommand: AsyncParsableCommand, WorkspaceInspectionCommand {
         }
 
         var overlay = WorkspaceEvidenceOverlay.empty
+        if let workspaceEvidence {
+            overlay = overlay.merging(try WorkspaceEvidenceOverlayStore.load(
+                from: resolve(workspaceEvidence, relativeTo: workspace.projectRoot),
+                expectedSourceSnapshotSHA256: workspace.sourceSnapshotSHA256
+            ).overlay)
+        }
         let compilerStore: CompilerOwnershipEvidenceStore?
         if let compilerOwnershipEvidence {
             let loaded = try CompilerOwnershipEvidenceStore.load(
@@ -151,7 +197,8 @@ struct InspectMemoryCommand: AsyncParsableCommand, WorkspaceInspectionCommand {
         let ownership = OwnershipMemorySnapshotBuilder().build(
             from: workspace,
             overlay: overlay,
-            lifecycleRoots: loadedPolicy?.policy.lifecycleRoots ?? []
+            lifecycleRoots: loadedPolicy?.policy.lifecycleRoots ?? [],
+            contracts: loadedPolicy?.normalizedPolicy.contractRegistry ?? .empty
         )
         let packet = try MemoryInspector().inspect(
             subject: subject,
@@ -372,6 +419,38 @@ private func humanOwnershipMemory(_ packet: OwnershipMemoryInspectionPacket) -> 
             let source = packet.relatedNodes.first { $0.id == edge.source }
             let counterpart = destination ?? source
             return "\(edge.kind.rawValue): \(counterpart?.qualifiedName ?? edge.destination)"
+        })
+    }
+    if !packet.applicableContracts.isEmpty {
+        lines.append("Contracts: " + packet.applicableContracts.map {
+            "\($0.id)=\($0.model.rawValue)"
+        }.joined(separator: ", "))
+    }
+    if !packet.applicableZones.isEmpty {
+        lines.append("Ownership zones: " + packet.applicableZones.map {
+            "\($0.id)=\($0.mode.rawValue)"
+        }.joined(separator: ", "))
+    }
+    for evaluation in packet.contractEvaluations {
+        lines.append(
+            "Contract \(evaluation.contractID) \(evaluation.requirement.rawValue): " +
+                evaluation.status.rawValue + " — " + evaluation.detail
+        )
+    }
+    if let signature = packet.signature {
+        lines.append("Ownership signature: \(signature.callableQualifiedName)")
+        lines.append(contentsOf: signature.parameters.map {
+            "  \($0.name): \($0.convention.rawValue), \($0.closureConvention.rawValue)"
+        })
+        lines.append("  result: \(signature.result.convention.rawValue)")
+    }
+    if let impact = packet.impact {
+        lines.append("Possible source-index impact groups: \(impact.possibleNameMatches.groups.count)")
+        lines.append("Resolved semantic call sites: \(impact.resolvedCallSites.count)")
+        lines.append("Resolved requirements: \(impact.resolvedRequirements.count)")
+        lines.append("Conforming implementations: \(impact.conformingImplementations.count)")
+        lines.append(contentsOf: impact.unavailableDimensions.map {
+            "Unavailable \($0.dimension): \($0.reason)"
         })
     }
     lines.append("Limitation: \(packet.authority.statement)")

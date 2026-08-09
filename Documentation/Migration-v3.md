@@ -22,11 +22,17 @@ contracts. New transformation plans use schema 3 and continue to decode
 schema-1 plans created before verification contracts were embedded and
 schema-2 plans created before typed gaps were added.
 
-Ownership and memory policy is a separate schema-1 contract discovered at
+Ownership and memory policy is a separate contract. Schema 1 remains readable;
+schema 2 adds ownership contracts and zones. It is discovered at
 `.swiftassist/memory.yml` or `.swiftassist/memory.yaml`, then at the equivalent
 `.strictswift/` compatibility paths. It is not embedded in schema-v2 analysis
 configuration because lifecycle, unsafe-boundary, hot-path, and runtime-budget
 authority is independent from ordinary rule configuration.
+
+The `agent-context` packet is schema 3 when emitted by this release. Schema 3
+adds an optional ownership section; consumers that ignore absent or unknown
+additive sections retain the existing declaration, impact, excerpt, and recipe
+candidate fields.
 
 Existing suppression comments remain `strictswift:`. Existing compiler evidence,
 project evidence, baseline, recomposition plan/proof and machine-report format

@@ -1,0 +1,32 @@
+{
+  "baselineSourceSnapshotSHA256" : "f10dc0a158704706aaa514ca4cd0b8d3e7079b829f984867c4a6c13eddb25900",
+  "candidatePolicySHA256" : "636488d28dc49485c7e7727c3ffdaf54aaa032e64fdef356ec6f83da7c1fdf0a",
+  "candidateSourceSnapshotSHA256" : "260e025c1f98e3aa625e1cf791ef65cd4ebacf9852995197cfe512332ad6efa5",
+  "compilerOwnershipEvidenceSHA256" : [
+
+  ],
+  "contractIDs" : [
+    "pending-sourcekit-timeout",
+    "transformation-plan-value",
+    "workspace-snapshot-value"
+  ],
+  "decisionReferences" : [
+    "swiftassist-ownership-contracts-change-review-proposal-v0.1.md"
+  ],
+  "format" : "swiftassist-ownership-change-proof",
+  "intentID" : "ownership-contracts-v0.1",
+  "limitations" : [
+    "A matched compiler-ownership evidence pair was not supplied.",
+    "A matched runtime-memory evidence pair was not supplied.",
+    "Memory and latency are independent dimensions; this report does not synthesize an aggregate score.",
+    "Resolved ownership call-site impact is unavailable without typed semantic relation coverage; source-index name matches remain conservative.",
+    "Static retaining paths do not prove runtime leaks.",
+    "The baseline has no memory policy at '.swiftassist/memory.yml'; its policy state is explicitly absent."
+  ],
+  "memoryReviewSHA256" : "ac720bc572a9cba56a74c8219b3f5e60533c1fa794904f537b511de0cd83367c",
+  "outcome" : "review-passed",
+  "runtimeMemoryEvidenceSHA256" : [
+
+  ],
+  "schema" : 1
+}

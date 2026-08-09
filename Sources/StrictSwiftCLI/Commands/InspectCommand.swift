@@ -241,11 +241,50 @@ private struct InspectContextCommand: AsyncParsableCommand, WorkspaceInspectionC
     @Option(name: .long) var maxItems = 20
     @Option(name: .long, help: "Include an explicit swiftassist-feature-specification in the context packet")
     var specification: String?
+    @Option(name: .long, help: "Override the discovered SwiftAssist memory policy")
+    var memoryPolicy: String?
+    @Option(name: .long, help: "Validated shared semantic workspace evidence overlay")
+    var workspaceEvidence: String?
     func run() async throws {
         let snapshot = try await snapshot()
+        let loadedMemoryPolicy: LoadedMemoryPolicy?
+        if let memoryPolicy {
+            loadedMemoryPolicy = try MemoryPolicyLoader.load(
+                from: URL(
+                    fileURLWithPath: memoryPolicy,
+                    relativeTo: snapshot.projectRoot
+                ).standardizedFileURL,
+                projectRoot: snapshot.projectRoot
+            )
+        } else {
+            loadedMemoryPolicy = try MemoryPolicyLoader.discover(in: snapshot.projectRoot)
+        }
+        let ownershipPolicy = loadedMemoryPolicy.map {
+            OwnershipMemoryPolicyReference(
+                path: WorkspaceLoader.relativePath($0.sourceURL, from: snapshot.projectRoot),
+                sha256: $0.sourceSHA256,
+                normalizedSHA256: $0.normalizedSHA256,
+                schemaVersion: $0.sourceSchemaVersion
+            )
+        }
+        let evidenceOverlay = try workspaceEvidence.map {
+            try WorkspaceEvidenceOverlayStore.load(
+                from: URL(fileURLWithPath: $0, relativeTo: snapshot.projectRoot)
+                    .standardizedFileURL,
+                expectedSourceSnapshotSHA256: snapshot.sourceSnapshotSHA256
+            ).overlay
+        } ?? .empty
+        let ownershipSnapshot = OwnershipMemorySnapshotBuilder().build(
+            from: snapshot,
+            overlay: evidenceOverlay,
+            lifecycleRoots: loadedMemoryPolicy?.policy.lifecycleRoots ?? [],
+            contracts: loadedMemoryPolicy?.normalizedPolicy.contractRegistry ?? .empty
+        )
         let packet = ContextAnalyzer().inspect(
             subject: subject,
             in: snapshot,
+            ownershipSnapshot: ownershipSnapshot,
+            ownershipPolicy: ownershipPolicy,
             maximumItemsPerGroup: maxItems
         )
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
@@ -320,7 +359,7 @@ private struct InspectProvenanceCommand: AsyncParsableCommand, WorkspaceInspecti
 }
 
 private struct GovernedContextPacket: Encodable {
-    let schemaVersion = 1
+    let schemaVersion = 2
     let format = "agent-governed-context"
     let context: ContextPacket
     let specification: FeatureSpecification?
@@ -526,6 +565,16 @@ private func humanContext(
     })
     if !packet.recipeCandidates.isEmpty {
         lines.append("Candidate recipes: " + packet.recipeCandidates.map(\.versionedID).joined(separator: ", "))
+    }
+    if let ownership = packet.ownership {
+        lines.append("OWNERSHIP CONTEXT")
+        lines.append(contentsOf: ownership.contracts.map {
+            "Contract \($0.id): \($0.subject) [\($0.model.rawValue)]"
+        })
+        lines.append(contentsOf: ownership.forbiddenEscapes.map { "Forbidden escape: " + $0 })
+        lines.append(contentsOf: ownership.lifecycleRequirements.map { "Lifecycle: " + $0 })
+        lines.append(contentsOf: ownership.requiredEvidence.map { "Required evidence: " + $0 })
+        lines.append(contentsOf: ownership.limitations.map { "Ownership limitation: " + $0 })
     }
     lines.append(humanImpact(packet.impact))
     return lines.joined(separator: "\n")

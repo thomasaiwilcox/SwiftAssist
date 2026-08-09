@@ -293,7 +293,7 @@ extension TransformationEngineTests {
         let context = ContextAnalyzer().inspect(subject: "Item", in: snapshot)
         XCTAssertEqual(impact.format, "agent-impact")
         XCTAssertEqual(context.format, "agent-context")
-        XCTAssertEqual(context.schemaVersion, 2)
+        XCTAssertEqual(context.schemaVersion, 3)
         XCTAssertEqual(context.declaration?.name, "Item")
         XCTAssertFalse(context.excerpts.isEmpty)
         XCTAssertEqual(

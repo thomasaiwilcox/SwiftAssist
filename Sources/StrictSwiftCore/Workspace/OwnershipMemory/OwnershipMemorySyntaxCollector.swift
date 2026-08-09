@@ -11,12 +11,22 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
         var storedPropertyKinds: [String: OwnershipNodeKind]
     }
 
+    private struct FunctionContext {
+        let id: String
+        let name: String
+        let qualifiedName: String
+        var parameterIDs: [String: String]
+        var shadowedParameterNames: Set<String>
+        var localBindingNames: Set<String>
+        var storedPropertyAliases: [String: String]
+    }
+
     private let sourceFile: SourceFile
     private let projectRoot: URL
     private let relativePath: String
     private let semanticDeclarationUSRs: [String: String]
     private var typeStack: [TypeContext] = []
-    private var functionStack: [String] = []
+    private var functionStack: [FunctionContext] = []
     private(set) var nodes: [OwnershipNode] = []
     private(set) var edges: [OwnershipEdge] = []
 
@@ -97,10 +107,14 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        pushFunction(name: node.name.text, syntax: Syntax(node))
+        pushFunction(
+            name: node.name.text,
+            declarationSignature: node.signature.trimmedDescription,
+            syntax: Syntax(node)
+        )
         if let returnType = node.signature.returnClause?.type,
            isLifetimeViewType(returnType.trimmedDescription),
-           let functionID = functionStack.last {
+           let functionID = functionStack.last?.id {
             let view = makeNode(
                 name: "return",
                 qualifiedName: qualified("return@\(syntaxPath(Syntax(returnType)))"),
@@ -118,6 +132,15 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
                 lifecycleCompleteness: .conservative,
                 detail: "Function returns a lifetime-bounded view; backing-storage identity requires semantic/compiler evidence."
             )
+            appendEdge(
+                source: functionID,
+                destination: view.id,
+                kind: .returnsBorrowed,
+                location: view.location,
+                identityCompleteness: .exact,
+                lifecycleCompleteness: .conservative,
+                detail: "Syntax-visible lifetime-bounded return convention."
+            )
         }
         return .visitChildren
     }
@@ -127,7 +150,11 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        pushFunction(name: "init", syntax: Syntax(node))
+        pushFunction(
+            name: "init",
+            declarationSignature: node.signature.trimmedDescription,
+            syntax: Syntax(node)
+        )
         return .visitChildren
     }
 
@@ -136,7 +163,7 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        pushFunction(name: "deinit", syntax: Syntax(node))
+        pushFunction(name: "deinit", declarationSignature: nil, syntax: Syntax(node))
         return .visitChildren
     }
 
@@ -145,17 +172,28 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
-        guard let functionID = functionStack.last else { return .visitChildren }
+        guard let function = functionStack.last else { return .visitChildren }
         let nameToken = node.secondName ?? node.firstName
         guard nameToken.text != "_" else { return .visitChildren }
         let parameter = makeNode(
             name: nameToken.text,
-            qualifiedName: qualified("\(nameToken.text)@\(syntaxPath(Syntax(node)))"),
+            qualifiedName: function.qualifiedName + "." + nameToken.text +
+                "@" + syntaxPath(Syntax(node)),
             kind: isLifetimeViewType(node.type.trimmedDescription) ? .lifetimeView : .localBinding,
             typeName: node.type.trimmedDescription,
             syntax: Syntax(node)
         )
         nodes.append(parameter)
+        functionStack[functionStack.count - 1].parameterIDs[nameToken.text] = parameter.id
+        appendEdge(
+            source: parameter.id,
+            destination: function.id,
+            kind: .containedBy,
+            location: parameter.location,
+            identityCompleteness: .exact,
+            lifecycleCompleteness: .exact,
+            detail: "Parameter belongs to callable '\(function.qualifiedName)'."
+        )
 
         var ownershipSpecifiers = Set(node.modifiers.map { $0.name.text })
         if let attributed = node.type.as(AttributedTypeSyntax.self) {
@@ -174,7 +212,7 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
         }
         if let edgeKind {
             appendEdge(
-                source: functionID,
+                source: function.id,
                 destination: parameter.id,
                 kind: edgeKind,
                 location: parameter.location,
@@ -187,6 +225,31 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        if node.parent?.is(MemberBlockItemSyntax.self) != true,
+           !functionStack.isEmpty {
+            for binding in node.bindings {
+                if let identifier = binding.pattern.as(IdentifierPatternSyntax.self) {
+                    let name = identifier.identifier.text
+                    functionStack[functionStack.count - 1].localBindingNames.insert(name)
+                    if functionStack[functionStack.count - 1].parameterIDs[name] != nil {
+                        functionStack[functionStack.count - 1].shadowedParameterNames.insert(name)
+                    }
+                    if let initializer = binding.initializer?.value,
+                       let type = typeStack.last {
+                        let property = normalizedPropertyName(initializer.trimmedDescription)
+                        if type.storedPropertyIDs[property] != nil,
+                           isStoredPropertyReference(
+                               initializer.trimmedDescription,
+                               normalizedName: property,
+                               function: functionStack[functionStack.count - 1]
+                           ) {
+                            functionStack[functionStack.count - 1]
+                                .storedPropertyAliases[name] = property
+                        }
+                    }
+                }
+            }
+        }
         guard node.parent?.is(MemberBlockItemSyntax.self) == true,
               !node.modifiers.contains(where: {
                   $0.name.tokenKind == .keyword(.static) ||
@@ -234,6 +297,25 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
                 location: sourceFile.location(of: node),
                 detail: "Declared stored property '\(name)'."
             )
+            if kind == .task {
+                appendEdge(
+                    source: property.id,
+                    destination: typeStack[typeStack.count - 1].id,
+                    kind: .taskOwnedBy,
+                    location: property.location,
+                    lifecycleCompleteness: .partial,
+                    detail: "Stored task handle is owned by '\(typeStack[typeStack.count - 1].qualifiedName)'."
+                )
+            } else if kind == .pointer || kind == .rawBuffer || kind == .unsafeAllocation {
+                appendEdge(
+                    source: property.id,
+                    destination: typeStack[typeStack.count - 1].id,
+                    kind: .unsafeScopeContainedBy,
+                    location: property.location,
+                    lifecycleCompleteness: .conservative,
+                    detail: "Unsafe storage is structurally contained by '\(typeStack[typeStack.count - 1].qualifiedName)'."
+                )
+            }
         }
         return .visitChildren
     }
@@ -263,6 +345,16 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
                     ? "Stored closure context for '\(storage.name)'."
                     : "Stored task closure context for '\(storage.name)'."
             )
+            if taskCall != nil, let function = functionStack.last {
+                appendEdge(
+                    source: propertyID,
+                    destination: function.id,
+                    kind: .taskCreatedBy,
+                    location: sourceFile.location(of: node),
+                    identityCompleteness: storage.completeness,
+                    detail: "Stored task is created or replaced by '\(function.qualifiedName)'."
+                )
+            }
         }
 
         if let captureKind = selfCaptureKind(in: node) {
@@ -274,11 +366,43 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
                 detail: "Closure capture of '\(type.qualifiedName)'."
             )
         }
+        if let function = functionStack.last {
+            for parameterName in function.parameterIDs.keys.sorted()
+            where references(parameterName, in: node) &&
+                !function.shadowedParameterNames.contains(parameterName) &&
+                !closureDefines(parameterName, closure: node) {
+                guard let parameterID = function.parameterIDs[parameterName] else { continue }
+                let captureKind = parameterCaptureKind(parameterName, in: node)
+                appendEdge(
+                    source: closure.id,
+                    destination: parameterID,
+                    kind: captureKind,
+                    location: sourceFile.location(of: node),
+                    identityCompleteness: .exact,
+                    lifecycleCompleteness: .conservative,
+                    detail: "Closure captures the callable parameter '\(parameterName)'."
+                )
+                if let taskCall {
+                    let called = taskCall.calledExpression.trimmedDescription
+                    appendEdge(
+                        source: parameterID,
+                        destination: closure.id,
+                        kind: .transfersToTask,
+                        location: sourceFile.location(of: node),
+                        identityCompleteness: .exact,
+                        lifecycleCompleteness: .conservative,
+                        detail: called.contains("detached")
+                            ? "Parameter may transfer into a detached task."
+                            : "Parameter may transfer into an unstructured task."
+                    )
+                }
+            }
+        }
         return .visitChildren
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        guard let type = typeStack.last, let functionID = functionStack.last else {
+        guard let type = typeStack.last, let function = functionStack.last else {
             return .visitChildren
         }
         let called = node.calledExpression.trimmedDescription
@@ -289,17 +413,25 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
                 .replacingOccurrences(of: ".cancel", with: "")
                 .replacingOccurrences(of: ".removeAll", with: "")
                 .replacingOccurrences(of: "self.", with: "")
-            if let propertyID = type.storedPropertyIDs[receiver] {
-                let propertyKind = type.storedPropertyKinds[receiver]
+            let property = function.storedPropertyAliases[receiver] ?? receiver
+            guard function.storedPropertyAliases[receiver] != nil || isStoredPropertyReference(
+                called,
+                normalizedName: receiver,
+                function: function
+            ) else { return .visitChildren }
+            if let propertyID = type.storedPropertyIDs[property] {
+                let propertyKind = type.storedPropertyKinds[property]
                 appendEdge(
                     source: propertyID,
-                    destination: functionID,
+                    destination: function.id,
                     kind: propertyKind == .subscription
                         ? .subscriptionCancelledBy
                         : .taskCancelledBy,
                     location: sourceFile.location(of: node),
                     lifecycleCompleteness: .partial,
-                    detail: "Cancellation call for '\(receiver)'."
+                    detail: property == receiver
+                        ? "Cancellation call for '\(property)'."
+                        : "Cancellation call through exact local alias '\(receiver)' of '\(property)'."
                 )
             }
         }
@@ -308,21 +440,40 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
 
     override func visit(_ node: InfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
         guard node.operator.as(AssignmentExprSyntax.self) != nil,
-              node.rightOperand.is(NilLiteralExprSyntax.self),
               let type = typeStack.last,
-              let functionID = functionStack.last else {
+              let function = functionStack.last else {
             return .visitChildren
         }
         let property = normalizedPropertyName(node.leftOperand.trimmedDescription)
-        if let propertyID = type.storedPropertyIDs[property] {
+        guard isStoredPropertyReference(
+            node.leftOperand.trimmedDescription,
+            normalizedName: property,
+            function: function
+        ), let propertyID = type.storedPropertyIDs[property] else {
+            return .visitChildren
+        }
+        if node.rightOperand.is(NilLiteralExprSyntax.self) {
             appendEdge(
                 source: propertyID,
-                destination: functionID,
+                destination: function.id,
                 kind: .taskClearedBy,
                 location: sourceFile.location(of: node),
                 lifecycleCompleteness: .partial,
                 detail: "Clears stored handle '\(property)'."
             )
+        } else {
+            let value = normalizedPropertyName(node.rightOperand.trimmedDescription)
+            if let parameterID = function.parameterIDs[value] {
+                appendEdge(
+                    source: propertyID,
+                    destination: parameterID,
+                    kind: .stores,
+                    location: sourceFile.location(of: node),
+                    identityCompleteness: .exact,
+                    lifecycleCompleteness: .partial,
+                    detail: "Stores parameter '\(value)' in property '\(property)'."
+                )
+            }
         }
         return .visitChildren
     }
@@ -334,21 +485,40 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
         }),
         assignmentIndex > elements.startIndex,
         elements.indices.contains(assignmentIndex + 1),
-        elements[assignmentIndex + 1].is(NilLiteralExprSyntax.self),
         let type = typeStack.last,
-        let functionID = functionStack.last else {
+        let function = functionStack.last else {
             return .visitChildren
         }
         let property = normalizedPropertyName(elements[assignmentIndex - 1].trimmedDescription)
-        if let propertyID = type.storedPropertyIDs[property] {
+        guard isStoredPropertyReference(
+            elements[assignmentIndex - 1].trimmedDescription,
+            normalizedName: property,
+            function: function
+        ), let propertyID = type.storedPropertyIDs[property] else {
+            return .visitChildren
+        }
+        if elements[assignmentIndex + 1].is(NilLiteralExprSyntax.self) {
             appendEdge(
                 source: propertyID,
-                destination: functionID,
+                destination: function.id,
                 kind: .taskClearedBy,
                 location: sourceFile.location(of: node),
                 lifecycleCompleteness: .partial,
                 detail: "Clears stored handle '\(property)'."
             )
+        } else {
+            let value = normalizedPropertyName(elements[assignmentIndex + 1].trimmedDescription)
+            if let parameterID = function.parameterIDs[value] {
+                appendEdge(
+                    source: propertyID,
+                    destination: parameterID,
+                    kind: .stores,
+                    location: sourceFile.location(of: node),
+                    identityCompleteness: .exact,
+                    lifecycleCompleteness: .partial,
+                    detail: "Stores parameter '\(value)' in property '\(property)'."
+                )
+            }
         }
         return .visitChildren
     }
@@ -404,12 +574,17 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
         ))
     }
 
-    private func pushFunction(name: String, syntax: Syntax) {
+    private func pushFunction(
+        name: String,
+        declarationSignature: String?,
+        syntax: Syntax
+    ) {
+        let qualifiedName = qualified(name)
         let function = makeNode(
             name: name,
-            qualifiedName: qualified(name),
+            qualifiedName: qualifiedName,
             kind: .declaration,
-            typeName: "function",
+            typeName: declarationSignature,
             syntax: syntax
         )
         nodes.append(function)
@@ -422,7 +597,25 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
                 detail: "Member declaration."
             )
         }
-        functionStack.append(function.id)
+        functionStack.append(FunctionContext(
+            id: function.id,
+            name: name,
+            qualifiedName: qualifiedName,
+            parameterIDs: [:],
+            shadowedParameterNames: [],
+            localBindingNames: [],
+            storedPropertyAliases: [:]
+        ))
+    }
+
+    private func isStoredPropertyReference(
+        _ expression: String,
+        normalizedName: String,
+        function: FunctionContext
+    ) -> Bool {
+        if expression.contains("self." + normalizedName) { return true }
+        return function.parameterIDs[normalizedName] == nil &&
+            !function.localBindingNames.contains(normalizedName)
     }
 
     private func isLifetimeViewType(_ type: String) -> Bool {
@@ -603,6 +796,42 @@ final class OwnershipMemorySyntaxCollector: SyntaxAnyVisitor {
         return ClosureReferenceInspector.containsExplicitSelf(in: closure)
             ? .capturesStrongly
             : nil
+    }
+
+    private func parameterCaptureKind(
+        _ parameter: String,
+        in closure: ClosureExprSyntax
+    ) -> OwnershipEdgeKind {
+        if let capture = closure.signature?.capture {
+            for item in capture.items {
+                let capturedName = item.name?.text ?? item.expression.trimmedDescription
+                guard capturedName == parameter || item.expression.trimmedDescription == parameter else {
+                    continue
+                }
+                let specifier = item.specifier?.trimmedDescription ?? ""
+                if specifier.hasPrefix("weak") { return .capturesWeakly }
+                if specifier.hasPrefix("unowned") { return .capturesUnowned }
+                return .capturesStrongly
+            }
+        }
+        return .capturesStrongly
+    }
+
+    private func references(_ name: String, in closure: ClosureExprSyntax) -> Bool {
+        let escaped = NSRegularExpression.escapedPattern(for: name)
+        return closure.statements.trimmedDescription.range(
+            of: #"(?:^|[^A-Za-z0-9_])"# + escaped + #"(?:$|[^A-Za-z0-9_])"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    private func closureDefines(_ name: String, closure: ClosureExprSyntax) -> Bool {
+        guard let signature = closure.signature else { return false }
+        let escaped = NSRegularExpression.escapedPattern(for: name)
+        return signature.trimmedDescription.range(
+            of: #"(?:^|[,(\s])"# + escaped + #"(?:\s*:|\s*(?:,|\)))"#,
+            options: .regularExpression
+        ) != nil
     }
 
     private func nearestTaskCall(containing closure: ClosureExprSyntax) -> FunctionCallExprSyntax? {

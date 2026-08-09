@@ -1,0 +1,40 @@
+schema: 2
+format: swiftassist-memory-policy
+
+ownershipZones:
+  - id: ownership-memory-engine
+    paths:
+      - Sources/StrictSwiftCore/Workspace/OwnershipMemory/**
+      - Sources/StrictSwiftCore/Review/OwnershipMemory/**
+    mode: ownership-aware
+  - id: transformation-core
+    paths:
+      - Sources/StrictSwiftCore/Transformation/**
+    mode: ownership-aware
+
+ownershipContracts:
+  - id: workspace-snapshot-value
+    subject:
+      module: SwiftAssistCore
+      symbol: WorkspaceSnapshot
+      kind: type
+    model: shared
+    lifetime: owner
+  - id: transformation-plan-value
+    subject:
+      module: SwiftAssistCore
+      symbol: TransformationPlan
+      kind: type
+    model: shared
+    lifetime: owner
+
+lifecycles:
+  - id: pending-sourcekit-timeout
+    owner: PendingSourceKitRequest
+    member: timeoutTask
+    kind: stored-task
+    cancellation:
+      - receive
+    clearing:
+      - receive
+      - timeout

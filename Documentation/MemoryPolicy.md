@@ -1,8 +1,9 @@
 # Ownership and Memory Policy
 
 `.swiftassist/memory.yml` is an optional strict repository declaration. It
-defines lifecycle, unique-resource, cache, unsafe-boundary, protected-hot-path,
-and runtime-budget contracts. It does not infer product intent and grants no
+defines general ownership contracts and zones alongside lifecycle,
+unique-resource, cache, unsafe-boundary, protected-hot-path, and runtime-budget
+contracts. It does not infer product intent and grants no
 transformation authority.
 
 Memory review requires either a discovered policy or an explicit `--policy`.
@@ -24,8 +25,46 @@ rejected.
 ## Complete example
 
 ```yaml
-schema: 1
+schema: 2
 format: swiftassist-memory-policy
+
+ownershipZones:
+  - id: persistence-resources
+    paths:
+      - Sources/Persistence/**
+    mode: resource-strict
+    requirements:
+      compilerOwnershipEvidenceOnChange: required
+  - id: domain-ownership
+    paths:
+      - Sources/Domain/**
+    mode: ownership-aware
+
+ownershipContracts:
+  - id: write-transaction
+    subject:
+      module: Persistence
+      symbol: WriteTransaction
+      kind: resource
+    model: unique
+    transfer:
+      mode: permitted
+    lifetime: explicit-terminal-operation
+    escape:
+      storedClosure: forbidden
+      detachedTask: forbidden
+      objectiveC: forbidden
+  - id: task-repository-root
+    subject:
+      module: Domain
+      symbol: TaskRepository
+      kind: service
+    model: repository-root
+    lifetime: application
+    permittedOwners:
+      - DependencyContainer
+    forbiddenOwners:
+      - TaskRowViewModel
 
 strictMemorySafety:
   requiredTargets:
@@ -98,6 +137,8 @@ runtimeBudgets:
 
 | Section | Declares | Review behavior |
 | --- | --- | --- |
+| `ownershipZones` | Gradually adopted path scopes with explicit expanded requirements | Changed governed paths require only the evidence and declarations specified by the mode and requirements |
+| `ownershipContracts` | Stable subjects, ownership model, transfer, escape, lifetime, and permitted or forbidden owners | Resolved introduced violations may gate; ambiguous or incomplete semantic identity cannot |
 | `strictMemorySafety.requiredTargets` | Targets that must have strict memory safety enabled | Requires matching candidate project evidence when relevant target source changes |
 | `permittedUnsafeBoundaries` | Scoped, justified, approved unsafe symbols with review dates | Expired exceptions and compiler-observed unsafe sites outside policy are gateable |
 | `hotPaths` | Symbol scopes protected by evidence and compiler-site budgets | Requirements activate only when changed source overlaps a declared symbol's source path |
@@ -110,6 +151,16 @@ IDs for hot paths, lifecycles, and unsafe exceptions are lowercase identifiers
 using letters, digits, and hyphens. A lifecycle ID may be omitted; SwiftAssist
 derives one from its owner and member. IDs remain review and report identities,
 not source symbols.
+
+Schema 1 remains readable with unchanged behavior and rejects schema-2-only
+keys. Schema 2 normalizes general and specialized declarations into one
+canonical contract registry. Compatible declarations merge; contradictory
+ones fail loading rather than producing duplicate findings.
+
+Zone modes are `arc-normal`, `ownership-aware`, `resource-strict`,
+`lifetime-strict`, and `unsafe-isolated`. They expand to concrete requirements
+during loading; they are not vague severity presets. `unspecified` contracts
+and an `arc-normal` zone assert no failure condition.
 
 Compiler-site deltas are non-negative maximums. A value of `0` means the
 candidate may introduce no additional normalized sites of that kind. It does
@@ -134,10 +185,17 @@ The loader rejects:
 - cache declarations without a count or cost bound;
 - resource declarations without terminal operations;
 - malformed or impossible `YYYY-MM-DD` review dates;
-- runtime budgets without an explicit absolute or regression limit.
+- runtime budgets without an explicit absolute or regression limit;
+- duplicate contract or zone IDs, conflicting normalized declarations, unsafe
+  path globs, and ambiguous parameter subjects;
+- target or operation transfer modes without their required finite allowlist;
+- contradictory external, borrowed-view, repository-root, or terminal lifetime
+  combinations.
 
-The loaded policy bytes are SHA-256-bound into inspection and review output.
-Changing the policy changes the report identity and requires a fresh review.
+The exact loaded bytes and a canonical normalized representation have separate
+SHA-256 identities in inspection and review output. Equivalent schema-2 YAML
+ordering has the same normalized identity while retaining its distinct exact
+byte identity.
 
 ## Review behavior
 
@@ -149,6 +207,8 @@ swiftassist review memory \
   --compiler-ownership-evidence candidate-ownership.json \
   --baseline-runtime-memory-evidence baseline-runtime.json \
   --runtime-memory-evidence candidate-runtime.json \
+  --baseline-workspace-evidence baseline-semantic.json \
+  --workspace-evidence candidate-semantic.json \
   --project-evidence .swiftassist/project-evidence.json \
   --evaluation-date 2026-08-04 \
   --output .swiftassist/reviews/memory \
@@ -157,6 +217,9 @@ swiftassist review memory \
 
 `--evaluation-date` makes expiry checks reproducible. Baseline and candidate
 compiler evidence are a pair, as are baseline and candidate runtime evidence.
+Shared workspace semantic overlays are also paired and snapshot-bound when
+supplied. They are required for resolved owner, alias, actor-transfer, and call
+impact claims; without them those dimensions are explicitly unassessable.
 The project-evidence manifest describes the candidate's effective target
 settings and is needed for strict-memory-safety target enforcement.
 

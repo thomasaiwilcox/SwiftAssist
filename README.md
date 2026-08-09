@@ -275,6 +275,8 @@ evidence only when the engineering question requires it:
 
 ```bash
 swiftassist inspect retention TaskImportViewModel --format agent
+swiftassist inspect ownership TaskRepository.save \
+  --policy .swiftassist/memory.yml --signature --impact --format agent
 swiftassist inspect memory TaskAvailabilityEvaluator \
   --compiler-ownership-evidence .swiftassist/compiler-ownership.json \
   --runtime-memory-evidence .swiftassist/runtime-memory.json \
@@ -289,6 +291,9 @@ swiftassist review memory \
 
 `review memory` evaluates only declared repository contracts. It does not
 invent lifecycle policy, performance budgets, or a memory-quality score.
+Schema-2 policies add opt-in ownership zones, stable ownership contracts,
+derived signature review, and separated resolved/conservative impact while
+preserving schema-1 behavior and the existing transformation boundary.
 
 ## Repository intelligence for humans and agents
 

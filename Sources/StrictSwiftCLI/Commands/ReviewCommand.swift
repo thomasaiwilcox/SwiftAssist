@@ -30,11 +30,23 @@ private struct ReviewMemoryCommand: AsyncParsableCommand {
     @Option(name: .long) var compilerOwnershipEvidence: String?
     @Option(name: .long) var baselineRuntimeMemoryEvidence: String?
     @Option(name: .long) var runtimeMemoryEvidence: String?
+    @Option(name: .long, help: "Validated baseline shared semantic workspace evidence")
+    var baselineWorkspaceEvidence: String?
+    @Option(name: .long, help: "Validated candidate shared semantic workspace evidence")
+    var workspaceEvidence: String?
     @Option(name: .long, help: "Validated project evidence for strict-memory-safety target settings")
     var projectEvidence: String?
     @Option(name: .long) var evaluationDate = ReviewEvaluationClock.todayUTC()
     @Option(name: .long, help: "Write memory-review.json beneath this directory")
     var output: String?
+    @Option(name: .long, help: "Emit an ownership-change proof for this intent beneath --output")
+    var ownershipProofIntent: String?
+    @Option(name: .long, parsing: .upToNextOption, help: "Contract IDs bound into the ownership-change proof")
+    var proofContract: [String] = []
+    @Option(name: .long, help: "Optional passing transformation proof for an applied ownership-change record")
+    var transformationProof: String?
+    @Option(name: .long, parsing: .upToNextOption, help: "Reviewed decision references bound into the proof")
+    var decisionReference: [String] = []
     @Option(name: .long) var format = "agent"
     @Option(name: .long) var budgetBytes = 16_000
 
@@ -45,8 +57,8 @@ private struct ReviewMemoryCommand: AsyncParsableCommand {
         guard budgetBytes >= 256 else {
             throw ValidationError("--budget-bytes must be at least 256.")
         }
-        guard ["human", "json", "agent"].contains(format.lowercased()) else {
-            throw ValidationError("--format must be human, json, or agent.")
+        guard ["human", "json", "agent", "sarif", "xcode"].contains(format.lowercased()) else {
+            throw ValidationError("--format must be human, json, agent, sarif, or xcode.")
         }
         guard (baselineCompilerOwnershipEvidence == nil) ==
                 (compilerOwnershipEvidence == nil) else {
@@ -57,6 +69,23 @@ private struct ReviewMemoryCommand: AsyncParsableCommand {
         guard (baselineRuntimeMemoryEvidence == nil) == (runtimeMemoryEvidence == nil) else {
             throw ValidationError(
                 "--baseline-runtime-memory-evidence and --runtime-memory-evidence must be supplied together."
+            )
+        }
+        guard (baselineWorkspaceEvidence == nil) == (workspaceEvidence == nil) else {
+            throw ValidationError(
+                "--baseline-workspace-evidence and --workspace-evidence must be supplied together."
+            )
+        }
+        if ownershipProofIntent != nil {
+            guard output != nil else {
+                throw ValidationError("--ownership-proof-intent requires --output.")
+            }
+            guard !proofContract.isEmpty else {
+                throw ValidationError("--ownership-proof-intent requires at least one --proof-contract.")
+            }
+        } else if transformationProof != nil || !proofContract.isEmpty || !decisionReference.isEmpty {
+            throw ValidationError(
+                "Proof options require --ownership-proof-intent and --output."
             )
         }
     }
@@ -80,16 +109,53 @@ private struct ReviewMemoryCommand: AsyncParsableCommand {
             candidateRuntimeMemoryEvidenceURL: runtimeMemoryEvidence.map {
                 resolve($0, root: root)
             },
+            baselineWorkspaceEvidenceURL: baselineWorkspaceEvidence.map {
+                resolve($0, root: root)
+            },
+            candidateWorkspaceEvidenceURL: workspaceEvidence.map {
+                resolve($0, root: root)
+            },
             candidateProjectEvidenceURL: projectEvidence.map { resolve($0, root: root) },
             evaluationDate: evaluationDate
         ))
+        let reportData = try encode(report)
         if let output {
             let directory = resolve(output, root: root)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try encode(report).write(
+            try reportData.write(
                 to: directory.appendingPathComponent("memory-review.json"),
                 options: .atomic
             )
+            if let ownershipProofIntent {
+                let compilerHashes = try evidenceHashes(
+                    [baselineCompilerOwnershipEvidence, compilerOwnershipEvidence],
+                    root: root
+                )
+                let runtimeHashes = try evidenceHashes(
+                    [baselineRuntimeMemoryEvidence, runtimeMemoryEvidence],
+                    root: root
+                )
+                let transformationProofData = try transformationProof.map {
+                    try BoundedFileReader.read(
+                        from: resolve($0, root: root),
+                        maximumBytes: StructuredDocumentLimits.evidenceOrState
+                    )
+                }
+                let proof = try OwnershipChangeProofRecord.make(
+                    intentID: ownershipProofIntent,
+                    contractIDs: proofContract,
+                    report: report,
+                    reportBytes: reportData,
+                    compilerOwnershipEvidenceSHA256: compilerHashes,
+                    runtimeMemoryEvidenceSHA256: runtimeHashes,
+                    transformationProofBytes: transformationProofData,
+                    decisionReferences: decisionReference
+                )
+                try encode(proof).write(
+                    to: directory.appendingPathComponent("ownership-change-proof.json"),
+                    options: .atomic
+                )
+            }
         }
         switch format.lowercased() {
         case "json":
@@ -109,6 +175,9 @@ private struct ReviewMemoryCommand: AsyncParsableCommand {
             let lines = [
                 "Memory review: \(report.passed ? "passed" : "failed")",
                 "Changed paths: \(report.changedPaths.count)",
+                "Ownership contracts: +\(report.dimensions.ownershipContractsAdded) -\(report.dimensions.ownershipContractsRemoved) ~\(report.dimensions.ownershipContractsModified)",
+                "Ownership zones changed: \(report.dimensions.ownershipZonesChanged)",
+                "Ownership signature changes: \(report.dimensions.ownershipSignatureChanges)",
                 "Ownership edges: +\(report.dimensions.ownershipEdgesAdded) -\(report.dimensions.ownershipEdgesRemoved)",
                 "Static cycle candidate delta: \(report.dimensions.staticCycleCandidateDelta)",
             ] + report.findings.map {
@@ -120,11 +189,56 @@ private struct ReviewMemoryCommand: AsyncParsableCommand {
                 budgetBytes: budgetBytes,
                 projectRoot: root
             ), terminator: "")
+        case "sarif":
+            let located = memoryReviewViolations(report)
+            let omitted = report.findings.count - located.count
+            let warnings = report.limitations + (omitted == 0 ? [] : [
+                "\(omitted) repository-level memory-review finding(s) have no exact source location and were intentionally omitted from SARIF source results.",
+            ])
+            print(try SARIFReporter().generateReport(
+                located,
+                metadata: nil,
+                analysisWarnings: warnings
+            ), terminator: "")
+        case "xcode":
+            print(try XcodeReporter().generateReport(memoryReviewViolations(report)), terminator: "")
         default:
-            throw ValidationError("Unknown format '\(format)'. Expected human, json, or agent.")
+            throw ValidationError("Unknown format '\(format)'.")
         }
         if !report.passed { throw ExitCode.failure }
     }
+}
+
+private func memoryReviewViolations(_ report: MemoryReviewReport) -> [Violation] {
+    report.findings.compactMap { finding in
+        guard let location = finding.location else { return nil }
+        let evidence: EvidenceTier = finding.gateable ? .deterministic : .advisory
+        return Violation(
+            ruleId: finding.id,
+            category: .memory,
+            severity: finding.outcome == .failed ? .error : .warning,
+            message: finding.detail,
+            location: location,
+            context: finding.policyID.map { ["policyID": $0] } ?? [:],
+            evidence: evidence,
+            provenance: .syntax,
+            gateable: finding.gateable,
+            supportingContext: [
+                "memoryReviewOutcome": finding.outcome.rawValue,
+                "repositoryLevelLimitationsOmitted": "true",
+            ]
+        )
+    }
+}
+
+private func evidenceHashes(_ paths: [String?], root: URL) throws -> [String] {
+    try paths.compactMap { $0 }.map {
+        let data = try BoundedFileReader.read(
+            from: resolve($0, root: root),
+            maximumBytes: StructuredDocumentLimits.evidenceOrState
+        )
+        return SHA256Digest.hexDigest(data)
+    }.sorted()
 }
 
 private struct ReviewChallengeCommand: ParsableCommand {
@@ -445,11 +559,13 @@ private struct AgentRequirementSummary: Encodable {
 }
 
 private struct MemoryReviewAgentPacket: Encodable {
-    let schemaVersion = 1
+    let schemaVersion = 2
     let format = "agent-memory-review"
     let proposalReference: ReviewProposalReference
     let baseSourceSnapshotSHA256: String
     let candidateSourceSnapshotSHA256: String
+    let baselinePolicy: MemoryPolicyIdentity
+    let candidatePolicy: MemoryPolicyIdentity
     let passed: Bool
     let changedPaths: [String]
     let changedSymbols: [String]
@@ -463,6 +579,8 @@ private struct MemoryReviewAgentPacket: Encodable {
         proposalReference = report.proposalReference
         baseSourceSnapshotSHA256 = report.baseSourceSnapshotSHA256
         candidateSourceSnapshotSHA256 = report.candidateSourceSnapshotSHA256
+        baselinePolicy = report.baselinePolicy
+        candidatePolicy = report.candidatePolicy
         passed = report.passed
         changedPaths = report.changedPaths
         changedSymbols = report.changedSymbols
