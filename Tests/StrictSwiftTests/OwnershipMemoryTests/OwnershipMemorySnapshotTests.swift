@@ -393,6 +393,33 @@ final class OwnershipMemorySnapshotTests: XCTestCase {
         XCTAssertEqual(impact.resolvedCallSites.map(\.relationID), ["a-first", "z-second"])
         XCTAssertFalse(impact.possibleNameMatches.groups.isEmpty)
         XCTAssertTrue(impact.unavailableDimensions.isEmpty)
+
+        let tiedLocation = try XCTUnwrap(impact.resolvedCallSites.first?.location)
+        let tiedIdentity = WorkspaceSemanticIdentity(
+            kind: .structuralNodeID,
+            value: "same-source"
+        )
+        let tiedItems = ["z-relation", "a-relation"].map {
+            ResolvedOwnershipImpactItem(
+                relationID: $0,
+                sourceIdentity: tiedIdentity,
+                destinationIdentity: WorkspaceSemanticIdentity(
+                    kind: .structuralNodeID,
+                    value: "same-destination"
+                ),
+                location: tiedLocation,
+                coverage: .exact,
+                supportingArtifactSHA256: artifact
+            )
+        }
+        let tieBroken = OwnershipImpactReport(
+            resolvedCallSites: tiedItems,
+            resolvedRequirements: [],
+            conformingImplementations: [],
+            possibleNameMatches: impact.possibleNameMatches,
+            unavailableDimensions: []
+        )
+        XCTAssertEqual(tieBroken.resolvedCallSites.map(\.relationID), ["a-relation", "z-relation"])
     }
 
     func testResolvedOwnerPolicyAndUniqueAliasUseTypedSemanticCoverage() async throws {

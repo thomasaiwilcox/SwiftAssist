@@ -35,11 +35,23 @@ public struct OwnershipImpactReport: Codable, Sendable {
     private static func ordered(
         _ items: [ResolvedOwnershipImpactItem]
     ) -> [ResolvedOwnershipImpactItem] {
-        items.sorted {
-            ($0.location?.file.path ?? "", $0.location?.line ?? 0,
-             $0.location?.column ?? 0, $0.sourceIdentity.value, $0.relationID) <
-                ($1.location?.file.path ?? "", $1.location?.line ?? 0,
-                 $1.location?.column ?? 0, $1.sourceIdentity.value, $1.relationID)
+        items.sorted { lhs, rhs in
+            let lhsPath = lhs.location?.file.path ?? ""
+            let rhsPath = rhs.location?.file.path ?? ""
+            if lhsPath != rhsPath { return lhsPath < rhsPath }
+
+            let lhsLine = lhs.location?.line ?? 0
+            let rhsLine = rhs.location?.line ?? 0
+            if lhsLine != rhsLine { return lhsLine < rhsLine }
+
+            let lhsColumn = lhs.location?.column ?? 0
+            let rhsColumn = rhs.location?.column ?? 0
+            if lhsColumn != rhsColumn { return lhsColumn < rhsColumn }
+
+            if lhs.sourceIdentity.value != rhs.sourceIdentity.value {
+                return lhs.sourceIdentity.value < rhs.sourceIdentity.value
+            }
+            return lhs.relationID < rhs.relationID
         }
     }
 }
