@@ -204,19 +204,27 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             let location = sourceFile.location(of: node)
             let operation = node.description.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            let violation = ViolationBuilder(
+            var builder = ViolationBuilder(
                 ruleId: "unsafe-documentation",
                 category: .safety,
                 location: location
             )
-            .message("Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe")
             .severity(.warning)
             .matchedConstruct(operation)
             .addContext(key: "operation", value: "unsafe_pointer_or_function")
             .addContext(key: "expression", value: operation)
-            .build()
+            if isUnsafeBitCast {
+                builder = builder.message(
+                    "Unsafe operation '\(operation)' requires a preceding '// SAFETY:' comment explaining why it is safe"
+                )
+            } else {
+                builder = builder
+                    .message("Pointer API '\(operation)' has no adjacent lifetime or memory invariant rationale")
+                    .suggestFix("Review ownership, bounds, binding, and deallocation; add an adjacent rationale when the invariant is not self-evident")
+                    .advisory(reason: "A pointer constructor spelling does not prove that its use violates memory safety.")
+            }
 
-            violations.append(violation)
+            violations.append(builder.build())
         }
 
         return .visitChildren
@@ -340,13 +348,49 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
             firstMemberTrivia(in: declaration),
         ]
         for candidate in trivia {
-            guard let marker = candidate.uppercased().range(of: "SAFETY:") else { continue }
-            let explanation = candidate[marker.upperBound...]
-                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(
+            if let marker = candidate.uppercased().range(of: "SAFETY:") {
+                let explanation = candidate[marker.upperBound...]
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(
+                        CharacterSet(charactersIn: "/*!"))
+                    )
+                if !explanation.isEmpty {
+                    return String(candidate[marker.upperBound...])
+                }
+            }
+            if let explanation = naturalSafetyExplanation(in: candidate) {
+                return explanation
+            }
+        }
+        return nil
+    }
+
+    private func naturalSafetyExplanation(in trivia: String) -> String? {
+        let signals = [
+            "safe because", "safely sendable because", "guarded by",
+            "protected by", "serialized by", "access is serialized",
+            "immutable after", "no mutable stored state",
+            "confined to copy-on-write", "may only be mutated in",
+            "only ever mutated during initialization",
+            "only contains other sendable types",
+            "assumed that the subclass is sendable",
+            "safe to use from multiple threads", "is thread safe",
+            "is thread-safe", "only used on one thread",
+            "safely sent across concurrency boundaries",
+        ]
+        for line in trivia.components(separatedBy: .newlines).reversed() {
+            let explanation = line.trimmingCharacters(
+                in: CharacterSet.whitespacesAndNewlines.union(
                     CharacterSet(charactersIn: "/*!"))
-                )
-            if !explanation.isEmpty {
-                return String(candidate[marker.upperBound...])
+            )
+            let normalized = explanation.lowercased()
+            let negatesThreadSafety = normalized.contains("not thread safe") ||
+                normalized.contains("not thread-safe") ||
+                normalized.contains("isn't thread safe") ||
+                normalized.contains("is not safe to use from multiple threads")
+            if !explanation.isEmpty,
+               !negatesThreadSafety,
+               signals.contains(where: normalized.contains) {
+                return explanation
             }
         }
         return nil
@@ -404,7 +448,9 @@ private final class UnsafeDocumentationVisitor: SyntaxVisitor {
         while index < characters.count {
             guard characters[index] == "_",
                   index + 1 < characters.count,
-                  characters[index + 1].isLetter else {
+                  (index == 0 || (!characters[index - 1].isLetter &&
+                      !characters[index - 1].isNumber && characters[index - 1] != "_")),
+                  characters[index + 1].isLowercase else {
                 index += 1
                 continue
             }

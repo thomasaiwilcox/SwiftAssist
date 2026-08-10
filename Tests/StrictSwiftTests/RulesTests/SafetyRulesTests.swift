@@ -161,6 +161,10 @@ final class FatalErrorRuleUnitTests: XCTestCase {
         let violations = await rule.analyze(sourceFile, in: context)
         
         XCTAssertGreaterThanOrEqual(violations.count, 1, "Should detect preconditionFailure")
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertFalse(violations.first?.gateable ?? true)
+        XCTAssertEqual(violations.first?.context["terminationKind"], "precondition-contract")
+        XCTAssertFalse(violations.first?.suggestedFixes.joined().contains("Use a precondition") ?? true)
     }
 
     func testCollectionIndexInvariantIsAdvisoryThroughRuleEngine() async throws {
@@ -222,6 +226,7 @@ final class FatalErrorRuleUnitTests: XCTestCase {
 
         XCTAssertEqual(violations.first?.evidence, .deterministic)
         XCTAssertTrue(violations.first?.gateable == true)
+        XCTAssertEqual(violations.first?.context["terminationKind"], "unrecoverable")
     }
 
     func testUnrelatedSwitchInCollectionTypeRemainsDeterministic() async throws {

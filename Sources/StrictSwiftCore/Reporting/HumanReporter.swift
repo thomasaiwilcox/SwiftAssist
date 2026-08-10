@@ -23,6 +23,7 @@ public struct HumanReporter: Reporter {
 
     private func metadataPreamble(_ metadata: AnalysisMetadata) -> String {
         var result = modeHeader(metadata)
+        result += "⚙️ Profile: \(metadata.profile.rawValue)\n"
         result += "🎯 Source scope: \(metadata.analysisScope.rawValue)\n"
         for warning in metadata.classificationWarnings {
             result += "   ⚠️ \(warning)\n"

@@ -2,6 +2,66 @@ import Foundation
 import XCTest
 
 final class CLIInspectionContractTests: XCTestCase {
+    func testCheckReportsActiveProfileAndGuidesUnconfiguredLibraries() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftassist-cli-library-profile-\(UUID().uuidString)")
+        let sources = root.appendingPathComponent("Sources/Fixture")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        addTeardownBlock { await removeTemporaryItem(at: root) }
+
+        try """
+        // swift-tools-version: 6.0
+        import PackageDescription
+        let package = Package(
+            name: "Fixture",
+            products: [.library(name: "Fixture", targets: ["Fixture"])],
+            targets: [.target(name: "Fixture")]
+        )
+        """.write(
+            to: root.appendingPathComponent("Package.swift"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let source = sources.appendingPathComponent("Fixture.swift")
+        try "public struct Fixture {}\n".write(
+            to: source,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let process = Process()
+        process.executableURL = try swiftAssistExecutable()
+        process.arguments = [
+            "check", source.path,
+            "--scope", "production",
+            "--source-role", "production",
+            "--semantic", "off",
+            "--format", "json",
+            "--fail-on-error", "false",
+        ]
+        process.currentDirectoryURL = root
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        try process.run()
+        process.waitUntilExit()
+
+        let diagnostics = String(
+            decoding: stderr.fileHandleForReading.readDataToEndOfFile(),
+            as: UTF8.self
+        )
+        XCTAssertEqual(process.terminationStatus, 0, diagnostics)
+        let report = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: stdout.fileHandleForReading.readDataToEndOfFile()
+            ) as? [String: Any]
+        )
+        XCTAssertEqual(report["profile"] as? String, "standard")
+        let warnings = try XCTUnwrap(report["classificationWarnings"] as? [String])
+        XCTAssertTrue(warnings.contains { $0.contains("--profile library") })
+    }
+
     func testStructuredCheckKeepsOperationalDiagnosticsOffStandardOutput() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiftassist-cli-streams-\(UUID().uuidString)")

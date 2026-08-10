@@ -66,6 +66,21 @@ final class TestingRulesTests: XCTestCase {
         XCTAssertEqual(violations.count, 0)
     }
 
+    func testAssertionCoverageRuleAllowsSwiftTestingConfirmation() async throws {
+        let code = """
+        import Testing
+
+        @Test func observesMessage() async {
+            await confirmation("message observed") { confirmed in
+                postMessage { confirmed() }
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(AssertionCoverageRule(), code: code)
+        XCTAssertTrue(violations.isEmpty, "Unexpected findings: \(violations)")
+    }
+
     func testAssertionCoverageRuleIgnoresNonTestFunctions() async throws {
         let code = """
         class Helper {
@@ -131,6 +146,45 @@ final class TestingRulesTests: XCTestCase {
             workspace: URL(fileURLWithPath: "/tmp"),
             configuration: configuration
         )
+
+        let violations = await AssertionCoverageRule().analyze(test, in: context)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testAssertionCoverageDiscoversHelpersFromImportedSupportTarget() async throws {
+        let supportClassification = SourceClassification(
+            role: .test,
+            targetName: "TestSupport",
+            source: .authoritativeTarget
+        )
+        let testClassification = SourceClassification(
+            role: .test,
+            targetName: "AppTests",
+            source: .authoritativeTarget
+        )
+        let helper = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Tests/TestSupport/Utilities.swift"),
+            source: "func checkValue() { #expect(true) }",
+            moduleName: "TestSupport",
+            classification: supportClassification
+        )
+        let test = SourceFile(
+            url: URL(fileURLWithPath: "/tmp/Tests/AppTests/ValueTests.swift"),
+            source: """
+            import TestSupport
+            @Test func value() { checkValue() }
+            """,
+            moduleName: "AppTests",
+            classification: testClassification
+        )
+        let configuration = Configuration()
+        let context = AnalysisContext(
+            configuration: configuration,
+            projectRoot: URL(fileURLWithPath: "/tmp")
+        )
+        context.addSourceFile(test)
+        context.addAssertionEvidenceSourceFile(helper)
 
         let violations = await AssertionCoverageRule().analyze(test, in: context)
 
@@ -339,6 +393,63 @@ final class TestingRulesTests: XCTestCase {
 
         let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
         XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRulePreservesTemporaryProofThroughPathInterpolation() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testCreatesDirectory() throws {
+                let temporaryDirectory = URL.temporaryDirectory
+                let path = "\\(temporaryDirectory.path)/fixture"
+                try FileManager.default.createDirectory(
+                    at: URL(filePath: path),
+                    withIntermediateDirectories: true
+                )
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty, "Unexpected findings: \(violations)")
+    }
+
+    func testTestIsolationRuleRecognizesFoundationTemporaryDirectoryPath() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testRemovesFixture() throws {
+                let root = String.temporaryDirectoryPath
+                let path = root.appendingPathComponent("fixture")
+                try FileManager.default.removeItem(atPath: path)
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testTestIsolationRuleRejectsInterpolatedTraversalFromTemporaryPath() async throws {
+        let code = """
+        import XCTest
+
+        final class MyTests: XCTestCase {
+            func testCreatesDirectory() throws {
+                let temporaryDirectory = URL.temporaryDirectory
+                let path = "\\(temporaryDirectory.path)/../shared"
+                try FileManager.default.createDirectory(
+                    at: URL(filePath: path),
+                    withIntermediateDirectories: true
+                )
+            }
+        }
+        """
+
+        let violations = try await analyzeWithRule(TestIsolationRule(), code: code)
+        XCTAssertEqual(violations.count, 1)
     }
 
     func testTestIsolationRuleAllowsMutationThroughTemporaryFixtureProperty() async throws {

@@ -75,12 +75,26 @@ private final class FatalErrorVisitor: SyntaxVisitor {
             category: .safety,
             location: location
         )
-        .message("Call uses explicit termination function spelling '\(funcName)'")
-        .suggestFix("Replace with proper error handling: return error, use optional, or throw an exception")
-        .suggestFix("Use a precondition for an API contract, an assertion for a proven internal invariant, or a recoverable error when the caller can respond")
+        .message(message(for: funcName))
         .severity(.error)
         .matchedConstruct(node.trimmedDescription)
         .addSupportingContext(key: "matchedFunctionSpelling", value: funcName)
+        .addContext(key: "terminationKind", value: terminationKind(for: funcName))
+
+        switch funcName {
+        case "preconditionFailure":
+            builder = builder
+                .suggestFix("Confirm this is a caller contract; use a recoverable error when callers can respond")
+                .advisory(reason: "preconditionFailure explicitly models a failed API precondition; syntax cannot prove that the contract is inappropriate.")
+        case "assertionFailure":
+            builder = builder
+                .suggestFix("Confirm this is a debug-only internal invariant; use a recoverable error for expected runtime failures")
+                .advisory(reason: "assertionFailure explicitly models a debug assertion; syntax cannot prove that the invariant is inappropriate.")
+        default:
+            builder = builder
+                .suggestFix("Use a precondition for a caller contract, an assertion for a debug-only internal invariant, or a recoverable error when the caller can respond")
+        }
+
         if let context = collectionInvariantContext(for: node) {
             builder = builder
                 .addContext(key: "terminationContext", value: "collection-invariant")
@@ -93,6 +107,25 @@ private final class FatalErrorVisitor: SyntaxVisitor {
         violations.append(builder.build())
 
         return .visitChildren
+    }
+
+    private func message(for function: String) -> String {
+        switch function {
+        case "preconditionFailure":
+            return "Call terminates execution when an API precondition is violated"
+        case "assertionFailure":
+            return "Call records a debug assertion failure"
+        default:
+            return "Call unconditionally terminates execution with fatalError"
+        }
+    }
+
+    private func terminationKind(for function: String) -> String {
+        switch function {
+        case "preconditionFailure": return "precondition-contract"
+        case "assertionFailure": return "debug-assertion"
+        default: return "unrecoverable"
+        }
     }
 
     private func collectionInvariantContext(

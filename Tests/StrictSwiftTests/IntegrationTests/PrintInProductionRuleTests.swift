@@ -60,6 +60,35 @@ final class PrintInProductionRuleTests: XCTestCase {
         XCTAssertEqual(violations.count, 0)
     }
 
+    func testPrintInProductionRuleIgnoresTextOutputStreamCalls() async throws {
+        let source = """
+        func render<Value>(_ value: Value) -> String {
+            var result = ""
+            print(value, to: &result)
+            debugPrint(value, separator: "", terminator: "", to: &result)
+            dump(value, to: &result)
+            Swift.print(value, to: &result)
+            Swift.debugPrint(value, to: &result)
+            Swift.dump(value, to: &result)
+            return result
+        }
+
+        func log<Value>(_ value: Value) {
+            print(value)
+            debugPrint(value)
+        }
+        """
+
+        let sourceFile = try createSourceFile(content: source, filename: "test.swift")
+        let context = createAnalysisContext(sourceFile: sourceFile)
+        let rule = PrintInProductionRule()
+
+        let violations = await rule.analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.count, 2)
+        XCTAssertEqual(violations.map(\.matchedConstruct), ["print(value)", "debugPrint(value)"])
+    }
+
     func testPrintInProductionRuleDifferentContexts() async throws {
         // Create test source with various print contexts
         let source = """

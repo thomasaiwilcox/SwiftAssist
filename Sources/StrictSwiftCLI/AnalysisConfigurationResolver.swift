@@ -37,6 +37,23 @@ struct CLIAnalysisRuntimeOverrides {
 }
 
 enum CLIAnalysisConfigurationResolver {
+    static func profileGuidance(
+        projectRoot: URL,
+        explicitConfigPath: String?,
+        explicitProfileName: String?,
+        effectiveProfile: Profile
+    ) -> [String] {
+        guard explicitConfigPath == nil,
+              explicitProfileName == nil,
+              Configuration.discover(in: projectRoot) == nil,
+              swiftPackageDeclaresLibrary(at: projectRoot) else {
+            return []
+        }
+        return [
+            "No SwiftAssist configuration was found for a SwiftPM library; the '\(effectiveProfile.rawValue)' profile is active. Consider --profile library or a checked-in .swiftassist.yml."
+        ]
+    }
+
     static func resolve(
         projectRoot: URL,
         explicitConfigPath: String?,
@@ -115,6 +132,17 @@ enum CLIAnalysisConfigurationResolver {
             StrictSwiftLogger.info("Using configuration from \(discovered.path)")
         }
         return discovered
+    }
+
+    private static func swiftPackageDeclaresLibrary(at projectRoot: URL) -> Bool {
+        let manifest = projectRoot.appendingPathComponent("Package.swift")
+        guard let source = try? String(contentsOf: manifest, encoding: .utf8) else {
+            return false
+        }
+        return source.range(
+            of: #"\.library\s*\("#,
+            options: .regularExpression
+        ) != nil
     }
 
     private static func resolvedBaseline(

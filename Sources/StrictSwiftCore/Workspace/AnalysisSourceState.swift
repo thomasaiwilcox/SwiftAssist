@@ -13,6 +13,7 @@ final class AnalysisSourceState: @unchecked Sendable {
     private let projectRoot: URL
 
     private var sourceFiles: [URL: SourceFile] = [:]
+    private var assertionEvidenceSourceFiles: [URL: SourceFile] = [:]
     private var canonicalSourceFile: SourceFile?
     private let sourceLock = NSLock()
 
@@ -65,6 +66,16 @@ final class AnalysisSourceState: @unchecked Sendable {
         invalidateSourceDerivedState()
     }
 
+    func addAssertionEvidenceSourceFile(_ sourceFile: SourceFile) {
+        sourceLock.lock()
+        assertionEvidenceSourceFiles[sourceFile.url] = sourceFile
+        sourceLock.unlock()
+
+        assertionHelperLock.lock()
+        assertionHelperNamesByTarget = nil
+        assertionHelperLock.unlock()
+    }
+
     var canonicalFile: SourceFile? {
         sourceLock.lock()
         defer { sourceLock.unlock() }
@@ -75,6 +86,13 @@ final class AnalysisSourceState: @unchecked Sendable {
         sourceLock.lock()
         defer { sourceLock.unlock() }
         return sourceFiles.values.sorted { $0.url.path < $1.url.path }
+    }
+
+    private var assertionSourceFiles: [SourceFile] {
+        sourceLock.lock()
+        defer { sourceLock.unlock() }
+        return sourceFiles.merging(assertionEvidenceSourceFiles) { selected, _ in selected }
+            .values.sorted { $0.url.path < $1.url.path }
     }
 
     func ownershipSnapshot() -> OwnershipMemorySnapshot {
@@ -238,7 +256,7 @@ final class AnalysisSourceState: @unchecked Sendable {
         defer { assertionHelperLock.unlock() }
         if assertionHelperNamesByTarget == nil {
             assertionHelperNamesByTarget = AssertionFunctionIndex.helperNamesByTarget(
-                in: allSourceFiles
+                in: assertionSourceFiles
             )
         }
         return assertionHelperNamesByTarget?[AssertionFunctionIndex.targetKey(for: sourceFile)] ?? []

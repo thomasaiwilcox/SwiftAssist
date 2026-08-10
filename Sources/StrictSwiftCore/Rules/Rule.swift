@@ -261,6 +261,12 @@ public final class AnalysisContext: @unchecked Sendable {
         sourceState.addSourceFile(sourceFile)
     }
 
+    /// Add source used only to prove imported assertion helpers. It does not
+    /// expand the files analyzed by rules or any other project projection.
+    func addAssertionEvidenceSourceFile(_ sourceFile: SourceFile) {
+        sourceState.addAssertionEvidenceSourceFile(sourceFile)
+    }
+
     /// Stable owner used by rules that analyze a whole-project construct once.
     public var canonicalSourceFile: SourceFile? {
         sourceState.canonicalFile

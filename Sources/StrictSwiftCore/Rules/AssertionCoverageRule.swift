@@ -144,6 +144,12 @@ private final class AssertionChecker: SyntaxVisitor {
         "XCTFail", "XCTSkip", "XCTSkipIf", "XCTSkipUnless",
         "XCTUnwrap", "XCTExpectFailure"
     ]
+
+    /// Swift Testing APIs whose successful completion verifies test behavior
+    /// without using a macro. `confirmation` fails when its expected count is
+    /// not satisfied, so it is assertion evidence rather than a helper-name
+    /// heuristic.
+    static let swiftTestingAssertions: Set<String> = ["confirmation"]
     
     init(assertionHelperNames: Set<String> = []) {
         self.assertionHelperNames = assertionHelperNames
@@ -155,6 +161,7 @@ private final class AssertionChecker: SyntaxVisitor {
         
         // Check XCTest assertions
         if Self.xctestAssertions.contains(functionName) ||
+            Self.swiftTestingAssertions.contains(functionName) ||
             assertionHelperNames.contains(functionName) {
             hasAssertion = true
         }
@@ -219,9 +226,8 @@ enum AssertionFunctionIndex {
     static func helperNamesByTarget(
         in sourceFiles: [SourceFile]
     ) -> [String: Set<String>] {
-        let testSources = sourceFiles.filter(\.isTestSource)
-        let grouped = Dictionary(grouping: testSources, by: targetKey)
-        return grouped.mapValues { files in
+        let grouped = Dictionary(grouping: sourceFiles, by: targetKey)
+        var namesByTarget = grouped.mapValues { files in
             let definitions = files.flatMap { file -> [Definition] in
                 let collector = DefinitionCollector()
                 collector.walk(file.tree)
@@ -240,6 +246,22 @@ enum AssertionFunctionIndex {
             }
             return known
         }
+        let importsByTarget = grouped.mapValues { files in
+            Set(files.flatMap { $0.imports.map(\.moduleName) })
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for (target, imports) in importsByTarget {
+                let importedNames = imports.reduce(into: Set<String>()) { result, module in
+                    result.formUnion(namesByTarget[module] ?? [])
+                }
+                let previousCount = namesByTarget[target, default: []].count
+                namesByTarget[target, default: []].formUnion(importedNames)
+                changed = changed || namesByTarget[target, default: []].count != previousCount
+            }
+        }
+        return namesByTarget
     }
 
     private final class DefinitionCollector: SyntaxVisitor {
@@ -270,6 +292,7 @@ enum AssertionFunctionIndex {
             let name = functionName(node.calledExpression)
             if !name.isEmpty { calledFunctions.insert(name) }
             if AssertionChecker.xctestAssertions.contains(name) ||
+                AssertionChecker.swiftTestingAssertions.contains(name) ||
                 (name == "record" && node.calledExpression.trimmedDescription.contains("Issue")) {
                 directlyAsserts = true
             }

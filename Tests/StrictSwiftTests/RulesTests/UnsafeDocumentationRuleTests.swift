@@ -476,6 +476,8 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
 
         XCTAssertEqual(violations.count, 1)
         XCTAssertTrue(violations.first?.message.contains("UnsafePointer") ?? false)
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertFalse(violations.first?.gateable ?? true)
     }
 
     func testDetectsUnsafeMutablePointerWithoutComment() async throws {
@@ -489,6 +491,8 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
 
         XCTAssertEqual(violations.count, 1)
         XCTAssertTrue(violations.first?.message.contains("UnsafeMutablePointer") ?? false)
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertFalse(violations.first?.gateable ?? true)
     }
 
     func testAllowsUnsafePointerWithSafetyComment() async throws {
@@ -555,6 +559,73 @@ final class UnsafeDocumentationRuleTests: XCTestCase {
         """)
 
         XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testAllowsUncheckedSendableWithNearbyNaturalLanguageRationale() async throws {
+        let violations = try await analyze("""
+        // This type is safely sendable because all state is guarded by `lock`.
+        final class SharedState: @unchecked Sendable {
+            private var state = 0
+            private let lock = NSLock()
+        }
+        """)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testAllowsCommonSendableInvariantWording() async throws {
+        for rationale in [
+            "Mutable state is confined to copy-on-write storage.",
+            "The handle is safe to use from multiple threads after initialization.",
+            "The wrapped value only contains other Sendable types.",
+            "This test delegate is only used on one thread.",
+        ] {
+            let violations = try await analyze("""
+            // \(rationale)
+            final class SharedState: @unchecked Sendable {}
+            """)
+            XCTAssertTrue(violations.isEmpty, rationale)
+        }
+    }
+
+    func testThreadUnsafeWarningIsNotAcceptedAsRationale() async throws {
+        let violations = try await analyze("""
+        // This object is not thread safe.
+        final class SharedState: @unchecked Sendable {}
+        """)
+
+        XCTAssertEqual(violations.count, 1)
+    }
+
+    func testTypeNameInSafetyRationaleIsNotTreatedAsStalePrivateState() async throws {
+        let violations = try await analyze("""
+        /// SAFETY: State is guarded by a lock in `_SharedState`.
+        final class SharedState: @unchecked Sendable {
+            private let lock = NSLock()
+        }
+        """)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testCFunctionSuffixInSafetyRationaleIsNotTreatedAsPrivateState() async throws {
+        let violations = try await analyze("""
+        /// SAFETY: `ulistfmt_format` is thread safe after initialization.
+        final class SharedState: @unchecked Sendable {}
+        """)
+
+        XCTAssertTrue(violations.isEmpty)
+    }
+
+    func testBroadSafeClaimDoesNotDocumentUncheckedSendable() async throws {
+        let violations = try await analyze("""
+        // This type is safe.
+        final class SharedState: @unchecked Sendable {
+            private var state = 0
+        }
+        """)
+
+        XCTAssertEqual(violations.count, 1)
     }
 
     func testDetectsSafetyDocumentationDetachedBySuppressionComment() async throws {

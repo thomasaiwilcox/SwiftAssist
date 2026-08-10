@@ -67,6 +67,13 @@ private final class PrintInProductionVisitor: SyntaxVisitor {
         guard Self.debugFunctions.contains(funcName) else {
             return .visitChildren
         }
+
+        // Swift's print, debugPrint, and dump overloads can render into an
+        // arbitrary TextOutputStream. Those calls are formatting operations,
+        // not console output, so they are outside this rule's logging policy.
+        if node.arguments.contains(where: { $0.label?.text == "to" }) {
+            return .visitChildren
+        }
         
         let location = sourceFile.location(of: node)
 

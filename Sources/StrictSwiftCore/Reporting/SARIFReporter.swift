@@ -125,6 +125,7 @@ public struct SARIFReporter: Reporter {
     ) -> SARIFRun {
         let properties = SARIFInvocationProperties(
             strictSwiftSchemaVersion: 2,
+            profile: metadata?.profile.rawValue ?? Profile.standard.rawValue,
             analysisMode: metadata?.semanticMode.rawValue,
             modeSource: metadata?.modeSource,
             capabilities: metadata?.capabilities.map(\.rawValue).sorted() ?? [],
@@ -369,6 +370,7 @@ public struct SARIFReporter: Reporter {
 
     private struct SARIFInvocationProperties: Codable {
         let strictSwiftSchemaVersion: Int
+        let profile: String
         let analysisMode: String?
         let modeSource: String?
         let capabilities: [String]
