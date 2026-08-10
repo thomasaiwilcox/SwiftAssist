@@ -637,7 +637,7 @@ extension Configuration {
                     (ruleID, RuleSpecificConfiguration(ruleId: ruleID, severity: .warning))
                 }),
                 thresholds: ThresholdConfiguration(
-                    maxCyclomaticComplexity: 10,
+                    maxCyclomaticComplexity: 20,
                     maxMethodLength: 100,
                     maxTypeComplexity: 100,
                     maxNestingDepth: 5,

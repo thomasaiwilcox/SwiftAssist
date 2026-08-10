@@ -32,7 +32,10 @@ final class FatalErrorRuleTests: XCTestCase {
         XCTAssertEqual(firstViolation.category, .safety)
         XCTAssertEqual(firstViolation.severity, .error)
         XCTAssertTrue(firstViolation.message.contains("fatalError"))
-        XCTAssertTrue(firstViolation.suggestedFixes.contains("Replace with proper error handling: return error, use optional, or throw an exception"))
+        XCTAssertTrue(firstViolation.suggestedFixes.contains {
+            $0.contains("recoverable error when the caller can respond")
+        })
+        XCTAssertEqual(firstViolation.context["terminationKind"], "unrecoverable")
     }
 
     func testFatalErrorRuleIgnoresRegularFunctions() async throws {

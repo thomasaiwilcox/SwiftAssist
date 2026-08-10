@@ -205,6 +205,13 @@ final class ConfigurationTests: XCTestCase {
             ),
             8
         )
+        XCTAssertEqual(
+            library.configuration(for: "cyclomatic-complexity").parameter(
+                "maxComplexity",
+                defaultValue: 0
+            ),
+            20
+        )
         for ruleID in [
             "fatal-error", "force-unwrap", "force-try", "force-cast",
             "unsafe-documentation", "unimplemented-code",
@@ -237,6 +244,11 @@ final class ConfigurationTests: XCTestCase {
             library.configuration(for: "parameter-count")
                 .parameter("maxParameterCount", defaultValue: 0),
             8
+        )
+        XCTAssertEqual(
+            library.configuration(for: "cyclomatic-complexity")
+                .parameter("maxComplexity", defaultValue: 0),
+            20
         )
         XCTAssertEqual(library.configuration(for: "force-unwrap").severity, .warning)
         XCTAssertEqual(library.configuration(for: "fatal-error").severity, .warning)

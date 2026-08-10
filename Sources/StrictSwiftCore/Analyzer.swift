@@ -302,6 +302,11 @@ public final class Analyzer: Sendable {
         let context = AnalysisContext(configuration: configuration, projectRoot: projectRoot)
         let includedFiles = sourceFiles.filter { context.isIncluded($0.path) }
         includedFiles.forEach(context.addSourceFile)
+        if role == .test {
+            snapshot.sourceFiles
+                .filter { $0.sourceRole != .test }
+                .forEach(context.addAssertionEvidenceSourceFile)
+        }
 
         try await semanticCoordinator.initialize(context: context)
         let ruleEngine = try await ruleEngineCache.getOrCreate()

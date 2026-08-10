@@ -63,7 +63,7 @@ struct CICommand: AsyncParsableCommand {
             configuration: configuration,
             scopeOptions: resolvedScopeOptions
         )
-        let report = try renderReport(for: analysis)
+        let report = try renderReport(for: analysis, configuration: configuration)
         print(report, terminator: "")
         try enforceExitPolicy(for: analysis.violations)
     }
@@ -107,15 +107,26 @@ struct CICommand: AsyncParsableCommand {
         return try await analyzer.analyzeDetailed(paths: paths)
     }
 
-    private func renderReport(for analysis: AnalyzerResult) throws -> String {
+    private func renderReport(
+        for analysis: AnalyzerResult,
+        configuration: Configuration
+    ) throws -> String {
+        let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let profileGuidance = CLIAnalysisConfigurationResolver.profileGuidance(
+            projectRoot: projectRoot,
+            explicitConfigPath: config,
+            explicitProfileName: profile,
+            effectiveProfile: configuration.profile
+        )
         let metadata = AnalysisMetadata(
+            profile: configuration.profile,
             semanticStatus: analysis.semanticStatus,
             semanticStatuses: analysis.semanticStatuses,
             capabilities: analysis.capabilities,
             skippedRules: analysis.skippedRules,
             analysisScope: analysis.analysisScope,
             sourceCounts: analysis.groups.mapValues(\.sourceCount),
-            classificationWarnings: analysis.classificationWarnings
+            classificationWarnings: analysis.classificationWarnings + profileGuidance
         )
         let reporter: Reporter
         switch format.lowercased() {

@@ -21,6 +21,7 @@ public struct JSONReporter: Reporter {
         let report = JSONReport(
             schemaVersion: 3,
             format: "strictswift-json",
+            profile: metadata?.profile.rawValue ?? Profile.standard.rawValue,
             analysisScope: metadata?.analysisScope.rawValue ?? AnalysisScope.production.rawValue,
             sourceCounts: sourceCounts(from: metadata),
             analysisMode: metadata.map { JSONAnalysisMode(from: $0) },
@@ -126,6 +127,7 @@ public struct JSONReporter: Reporter {
     private struct JSONReport: Codable {
         let schemaVersion: Int
         let format: String
+        let profile: String
         let analysisScope: String
         let sourceCounts: [String: Int]
         let analysisMode: JSONAnalysisMode?

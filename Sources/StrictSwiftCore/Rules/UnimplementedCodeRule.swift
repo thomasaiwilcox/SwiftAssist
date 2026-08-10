@@ -1,7 +1,7 @@
 import Foundation
 import SwiftSyntax
 
-/// Detects exact placeholder comments and exact static placeholder messages.
+/// Inventories exact debt-marker comments and detects exact static placeholder messages.
 ///
 /// This rule deliberately does not search arbitrary source text. Comments are
 /// read from SwiftSyntax trivia, and fatalError messages must be static string
@@ -12,9 +12,9 @@ public final class UnimplementedCodeRule: Rule, @unchecked Sendable {
     public static let version = "2.0.0"
 
     public var id: String { "unimplemented-code" }
-    public var name: String { "Unimplemented Code" }
+    public var name: String { "Unimplemented Code and Debt Markers" }
     public var description: String {
-        "Detects exact TODO:/FIXME: comment markers and exact fatalError placeholder messages"
+        "Inventories TODO:/FIXME: debt markers separately from exact fatalError placeholder messages"
     }
     public var category: RuleCategory { .safety }
     public var defaultSeverity: DiagnosticSeverity { .warning }
@@ -84,7 +84,8 @@ private final class UnimplementedCodeAnalyzer: SyntaxAnyVisitor {
         reportViolation(
             at: node,
             message: "fatalError uses exact placeholder message '\(segment.content.text)'",
-            matchedConstruct: node.trimmedDescription
+            matchedConstruct: node.trimmedDescription,
+            findingKind: "runtime-placeholder"
         )
         return .visitChildren
     }
@@ -125,19 +126,33 @@ private final class UnimplementedCodeAnalyzer: SyntaxAnyVisitor {
             let location = sourceFile.location(for: position)
             guard !isTestOnly(location) else { continue }
             let marker = String(comment[markerRange])
+            let line = comment[comment.lineRange(for: markerRange)]
+            let hasTrackedReference = hasTrackedReference(in: String(line))
             violations.append(
                 ViolationBuilder(
                     ruleId: "unimplemented-code",
                     category: .safety,
                     location: location
                 )
-                .message("\(marker) marker should be resolved before production")
-                .suggestFix("Implement the required functionality or remove the marker")
+                .message("\(marker) debt marker is present")
+                .suggestFix("Review the tracked debt; link it to an issue or remove the marker when resolved")
                 .severity(.warning)
                 .matchedConstruct("\(marker):")
+                .addContext(key: "findingKind", value: "debt-marker")
+                .addSupportingContext(key: "trackedReference", value: hasTrackedReference ? "true" : "false")
+                .advisory(reason: "A comment marker records maintenance intent but does not prove unimplemented runtime behavior.")
                 .build()
             )
         }
+    }
+
+    private func hasTrackedReference(in line: String) -> Bool {
+        let normalized = line.lowercased()
+        if normalized.contains("http://") || normalized.contains("https://") ||
+            normalized.contains("github.com/") || normalized.contains("rdar:") {
+            return true
+        }
+        return line.range(of: #"\b(?:FB|SR)-?\d+\b"#, options: .regularExpression) != nil
     }
 
     private func isFatalErrorSpelling(_ expression: ExprSyntax) -> Bool {
@@ -162,7 +177,8 @@ private final class UnimplementedCodeAnalyzer: SyntaxAnyVisitor {
     private func reportViolation(
         at node: SyntaxProtocol,
         message: String,
-        matchedConstruct: String
+        matchedConstruct: String,
+        findingKind: String
     ) {
         let location = sourceFile.location(of: node)
         guard !isTestOnly(location) else { return }
@@ -177,6 +193,7 @@ private final class UnimplementedCodeAnalyzer: SyntaxAnyVisitor {
             .suggestFix("Implement the functionality or remove the placeholder")
             .severity(.warning)
             .matchedConstruct(matchedConstruct)
+            .addContext(key: "findingKind", value: findingKind)
             .build()
         )
     }

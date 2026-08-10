@@ -263,6 +263,7 @@ final class ProductionScopeTests: XCTestCase {
             sourceRole: .test
         )
         let metadata = AnalysisMetadata(
+            profile: .library,
             semanticMode: .off,
             modeSource: "test",
             analysisScope: .all,
@@ -277,6 +278,7 @@ final class ProductionScopeTests: XCTestCase {
             JSONSerialization.jsonObject(with: data) as? [String: Any]
         )
         XCTAssertEqual(object["schemaVersion"] as? Int, 3)
+        XCTAssertEqual(object["profile"] as? String, "library")
         XCTAssertEqual((object["violations"] as? [[String: Any]])?.count, 2)
         let groups = try XCTUnwrap(object["groups"] as? [String: [String: Any]])
         XCTAssertNotNil(groups["production"])
@@ -311,6 +313,7 @@ final class ProductionScopeTests: XCTestCase {
             targetName: "AppTests"
         )
         let metadata = AnalysisMetadata(
+            profile: .library,
             semanticMode: .off,
             modeSource: "test",
             analysisScope: .all,
@@ -328,6 +331,7 @@ final class ProductionScopeTests: XCTestCase {
             JSONSerialization.jsonObject(with: agentData) as? [String: Any]
         )
         XCTAssertEqual(agent["schemaVersion"] as? Int, 5)
+        XCTAssertEqual(agent["profile"] as? String, "library")
         XCTAssertEqual(
             (agent["sourceCounts"] as? [String: Int])?["test"],
             1
@@ -350,6 +354,11 @@ final class ProductionScopeTests: XCTestCase {
             JSONSerialization.jsonObject(with: sarifData) as? [String: Any]
         )
         let runs = try XCTUnwrap(sarif["runs"] as? [[String: Any]])
+        let invocations = try XCTUnwrap(runs.first?["invocations"] as? [[String: Any]])
+        let invocationProperties = try XCTUnwrap(
+            invocations.first?["properties"] as? [String: Any]
+        )
+        XCTAssertEqual(invocationProperties["profile"] as? String, "library")
         let results = try XCTUnwrap(runs.first?["results"] as? [[String: Any]])
         XCTAssertTrue(results.contains {
             let properties = $0["properties"] as? [String: Any]
@@ -363,6 +372,7 @@ final class ProductionScopeTests: XCTestCase {
         )
         XCTAssertTrue(human.contains("Production"))
         XCTAssertTrue(human.contains("Tests"))
+        XCTAssertTrue(human.contains("Profile: library"))
         XCTAssertTrue(human.contains("classification warning"))
     }
 

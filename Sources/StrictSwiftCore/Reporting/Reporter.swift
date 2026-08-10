@@ -2,6 +2,8 @@ import Foundation
 
 /// Metadata about the analysis run
 public struct AnalysisMetadata: Sendable {
+    /// The analysis policy profile used for this run.
+    public let profile: Profile
     public let semanticStatus: SemanticExecutionStatus
     public let semanticStatuses: [SourceRole: SemanticExecutionStatus]
 
@@ -23,6 +25,7 @@ public struct AnalysisMetadata: Sendable {
     public let classificationWarnings: [String]
 
     public init(
+        profile: Profile = .standard,
         semanticMode: SemanticMode,
         modeSource: String,
         degradedFrom: SemanticMode? = nil,
@@ -34,6 +37,7 @@ public struct AnalysisMetadata: Sendable {
         classificationWarnings: [String] = [],
         semanticStatuses: [SourceRole: SemanticExecutionStatus] = [:]
     ) {
+        self.profile = profile
         self.semanticStatus = SemanticExecutionStatus(
             requestedMode: degradedFrom ?? semanticMode,
             effectiveMode: semanticMode,
@@ -55,6 +59,7 @@ public struct AnalysisMetadata: Sendable {
     /// Create metadata from the runtime result rather than echoing static
     /// configuration.
     public init(
+        profile: Profile = .standard,
         semanticStatus: SemanticExecutionStatus,
         semanticStatuses: [SourceRole: SemanticExecutionStatus] = [:],
         capabilities: Set<AnalysisCapability> = [.syntax, .projectGraph],
@@ -63,6 +68,7 @@ public struct AnalysisMetadata: Sendable {
         sourceCounts: [SourceRole: Int] = [:],
         classificationWarnings: [String] = []
     ) {
+        self.profile = profile
         self.semanticStatus = semanticStatus
         self.semanticStatuses = semanticStatuses
         self.semanticMode = semanticStatus.effectiveMode
@@ -78,6 +84,7 @@ public struct AnalysisMetadata: Sendable {
 
     /// Create from SemanticModeResolver.ResolvedConfiguration
     public init(from resolved: SemanticModeResolver.ResolvedConfiguration) {
+        self.profile = .standard
         self.semanticStatus = SemanticExecutionStatus(
             requestedMode: resolved.requestedMode,
             effectiveMode: resolved.effectiveMode,

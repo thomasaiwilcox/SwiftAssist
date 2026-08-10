@@ -18,6 +18,9 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         XCTAssertEqual(violations.count, 1)
         XCTAssertEqual(violations.first?.ruleId, "unimplemented-code")
         XCTAssertTrue(violations.first?.message.contains("TODO") ?? false)
+        XCTAssertEqual(violations.first?.evidence, .advisory)
+        XCTAssertFalse(violations.first?.gateable ?? true)
+        XCTAssertEqual(violations.first?.context["findingKind"], "debt-marker")
     }
 
     func testDetectsTODOComment() async throws {
@@ -165,7 +168,25 @@ final class UnimplementedCodeRuleTests: XCTestCase {
         let sourceFile = SourceFile(url: tempDir.appendingPathComponent("Source.swift"), source: source)
         let context = AnalysisContext(configuration: Configuration.loadCritical(), projectRoot: tempDir)
 
-        let violations = await UnimplementedCodeRule().analyze(sourceFile, in: context)
+        let engine = try RuleEngine(rules: [UnimplementedCodeRule()])
+        let violations = await engine.analyze(
+            sourceFile,
+            in: context,
+            configuration: context.configuration
+        )
         XCTAssertEqual(violations.count, 2)
+        XCTAssertTrue(violations.allSatisfy { $0.evidence == .deterministic && $0.gateable })
+        XCTAssertTrue(violations.allSatisfy { $0.context["findingKind"] == "runtime-placeholder" })
+    }
+
+    func testRecordsWhetherDebtMarkerHasTrackedReference() async throws {
+        let source = "// TODO: follow https://github.com/apple/swift/issues/12345"
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sourceFile = SourceFile(url: tempDir.appendingPathComponent("Source.swift"), source: source)
+        let context = AnalysisContext(configuration: Configuration.loadCritical(), projectRoot: tempDir)
+
+        let violations = await UnimplementedCodeRule().analyze(sourceFile, in: context)
+
+        XCTAssertEqual(violations.first?.supportingContext["trackedReference"], "true")
     }
 }

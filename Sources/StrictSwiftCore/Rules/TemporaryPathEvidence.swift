@@ -142,7 +142,16 @@ struct TemporaryPathEvidence {
                 .map(names.contains) ?? false
         }
         if let literal = expression.as(StringLiteralExprSyntax.self) {
-            return isTemporaryLiteral(literal)
+            return isTemporaryLiteral(
+                literal,
+                scope: scope,
+                inventory: inventory,
+                names: names,
+                factories: factories,
+                tupleMembers: tupleMembers,
+                projectEvidence: projectEvidence,
+                module: module
+            )
         }
         if let member = expression.as(MemberAccessExprSyntax.self) {
             return isTemporaryMember(
@@ -204,12 +213,56 @@ struct TemporaryPathEvidence {
         return false
     }
 
-    private static func isTemporaryLiteral(_ literal: StringLiteralExprSyntax) -> Bool {
+    private static func isTemporaryLiteral(
+        _ literal: StringLiteralExprSyntax,
+        scope: Int,
+        inventory: TemporaryPathInventory,
+        names: Set<ScopedName>,
+        factories: Set<ScopedName>,
+        tupleMembers: Set<TupleFactoryMember>,
+        projectEvidence: TemporaryPathProjectEvidence?,
+        module: String
+    ) -> Bool {
         let value = literal.trimmedDescription.lowercased()
-        return value == "\"/tmp\""
+        if value == "\"/tmp\""
             || value.hasPrefix("\"/tmp/")
             || value == "\"/private/tmp\""
-            || value.hasPrefix("\"/private/tmp/")
+            || value.hasPrefix("\"/private/tmp/") {
+            return true
+        }
+
+        let interpolations = literal.segments.compactMap {
+            $0.as(ExpressionSegmentSyntax.self)
+        }
+        guard interpolations.count == 1,
+              let interpolation = interpolations.first,
+              interpolation.expressions.count == 1,
+              let expression = interpolation.expressions.first?.expression else {
+            return false
+        }
+        var reachedInterpolation = false
+        var staticSuffix = ""
+        for segment in literal.segments {
+            if segment.is(ExpressionSegmentSyntax.self) {
+                reachedInterpolation = true
+            } else if let text = segment.as(StringSegmentSyntax.self)?.content.text {
+                guard reachedInterpolation || text.isEmpty else { return false }
+                if reachedInterpolation { staticSuffix += text }
+            }
+        }
+        guard !staticSuffix.components(separatedBy: "/").contains("..") else {
+            return false
+        }
+        return isTemporaryDerived(
+            expression,
+            from: scope,
+            inventory: inventory,
+            names: names,
+            factories: factories,
+            tupleMembers: tupleMembers,
+            projectEvidence: projectEvidence,
+            module: module
+        )
     }
 
     private static func isTemporaryMember(
@@ -230,6 +283,10 @@ struct TemporaryPathEvidence {
         ]
         if memberName.lowercased() == "temporarydirectory",
            knownTemporaryRoots.contains(baseDescription) {
+            return true
+        }
+        if memberName == "temporaryDirectoryPath",
+           ["String", "Swift.String"].contains(baseDescription) {
             return true
         }
         if let base = member.base?.as(DeclReferenceExprSyntax.self),

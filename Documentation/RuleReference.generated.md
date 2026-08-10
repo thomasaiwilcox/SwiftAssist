@@ -1211,7 +1211,7 @@ Detects eager Data or String file reads passed to known structured-document deco
 
 ## `unimplemented-code`
 
-Detects exact TODO:/FIXME: comment markers and exact fatalError placeholder messages
+Inventories TODO:/FIXME: debt markers separately from exact fatalError placeholder messages
 
 - Category: `safety`
 - Evidence: `deterministic`

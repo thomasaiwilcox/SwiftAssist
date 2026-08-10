@@ -120,19 +120,26 @@ struct CheckCommand: AsyncParsableCommand {
             cache: analysisCache,
             scopeOptions: resolvedScopeOptions
         )
+        let profileGuidance = CLIAnalysisConfigurationResolver.profileGuidance(
+            projectRoot: projectRoot,
+            explicitConfigPath: config,
+            explicitProfileName: profile,
+            effectiveProfile: effectiveConfiguration.profile
+        )
         let severityFilter = parsedMinimumSeverity()
         let violationsToReport = filteredViolations(
             analysis.violations,
             minimumSeverity: severityFilter
         )
         let metadata = AnalysisMetadata(
+            profile: effectiveConfiguration.profile,
             semanticStatus: analysis.semanticStatus,
             semanticStatuses: analysis.semanticStatuses,
             capabilities: analysis.capabilities,
             skippedRules: analysis.skippedRules,
             analysisScope: analysis.analysisScope,
             sourceCounts: analysis.sourceCounts,
-            classificationWarnings: analysis.classificationWarnings
+            classificationWarnings: analysis.classificationWarnings + profileGuidance
         )
         let report = try generateReport(
             violations: violationsToReport,

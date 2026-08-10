@@ -64,6 +64,7 @@ public struct AgentReporter: Reporter {
         let report = AgentReport(
             schemaVersion: 5,
             format: "agent",
+            profile: metadata?.profile.rawValue ?? Profile.standard.rawValue,
             analysisScope: metadata?.analysisScope.rawValue ?? AnalysisScope.production.rawValue,
             sourceCounts: Dictionary(
                 uniqueKeysWithValues: (metadata?.sourceCounts ?? [:]).map {
@@ -211,6 +212,7 @@ public struct AgentReporter: Reporter {
     private struct AgentReport: Codable {
         let schemaVersion: Int
         let format: String
+        let profile: String
         let analysisScope: String
         let sourceCounts: [String: Int]
         let capabilities: [String]
